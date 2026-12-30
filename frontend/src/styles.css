@@ -1552,3 +1552,37 @@ button:disabled {
 .inventory-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 14px; }
 .inventory-footer p { margin: 0; font-size: 11px; color: #667085; }
 @media (max-width: 900px) { .inventory-page { padding: 14px; } .inventory-rules-guide { grid-template-columns: 1fr; } .inventory-footer { align-items: flex-start; flex-direction: column; } }
+
+/* 独立审计中心: 只读证据页面强调清晰筛选、稳定来源和可核对的表格信息. */
+.audit-page { display: flex; flex-direction: column; gap: 16px; max-width: 1500px; min-height: calc(100vh - 72px); margin: 0 auto; padding: 24px; }
+.audit-hero-actions { flex-wrap: wrap; justify-content: flex-end; }
+.audit-notice { padding: 12px 16px; color: #166534; font-size: 13px; font-weight: 700; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 12px; }
+.audit-guidance { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.audit-guidance div { display: flex; flex-direction: column; gap: 5px; padding: 14px 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; }
+.audit-guidance strong { color: #0f172a; font-size: 13px; }
+.audit-guidance span { color: #64748b; font-size: 12px; line-height: 1.55; }
+.audit-filter-panel { padding: 18px; }
+.audit-filter-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding: 4px 18px 16px; }
+.audit-filter-grid label { display: flex; flex-direction: column; gap: 6px; color: #475569; font-size: 12px; font-weight: 700; }
+.audit-filter-grid input, .audit-filter-grid select { min-width: 0; height: 38px; padding: 0 11px; color: #0f172a; font: inherit; font-weight: 500; background: #fff; border: 1px solid #cbd5e1; border-radius: 9px; outline: none; }
+.audit-filter-grid input:focus, .audit-filter-grid select:focus { border-color: #0284c7; box-shadow: 0 0 0 3px rgb(2 132 199 / 12%); }
+.audit-keyword-field { grid-column: span 2; }
+.audit-filter-actions { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 18px 18px; border-top: 1px solid #e2e8f0; }
+.audit-results-panel { min-height: 260px; }
+.audit-table-wrap { overflow-x: auto; }
+.audit-table { width: 100%; min-width: 1120px; border-collapse: collapse; }
+.audit-table th { padding: 10px 14px; color: #64748b; font-size: 11px; font-weight: 800; text-align: left; text-transform: uppercase; letter-spacing: .04em; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
+.audit-table td { max-width: 310px; padding: 14px; color: #334155; font-size: 12px; line-height: 1.5; vertical-align: top; border-bottom: 1px solid #eef2f7; overflow-wrap: anywhere; }
+.audit-table tbody tr:hover { background: #f8fbff; }
+.audit-table td > strong, .audit-table td > small, .audit-table td > time, .audit-table td > code, .audit-table td > span { display: block; }
+.audit-table td > strong { color: #0f172a; }
+.audit-table td > small { margin-top: 3px; color: #64748b; font-size: 11px; }
+.audit-table td > code { margin-top: 6px; width: fit-content; padding: 2px 6px; color: #475569; font-size: 10px; background: #f1f5f9; border-radius: 5px; }
+.audit-domain { display: inline-flex !important; width: fit-content; margin-bottom: 6px; padding: 3px 8px; font-size: 10px; font-weight: 800; border-radius: 999px; }
+.audit-domain-review { color: #075985; background: #e0f2fe; }
+.audit-domain-execution { color: #6d28d9; background: #ede9fe; }
+.audit-domain-inventory { color: #166534; background: #dcfce7; }
+.audit-resource-link { padding: 6px 9px; color: #0369a1; font-size: 11px; font-weight: 800; white-space: nowrap; background: #e0f2fe; border: 0; border-radius: 8px; }
+.audit-resource-link:hover { background: #bae6fd; }
+.audit-pagination { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 16px; color: #64748b; font-size: 12px; }
+@media (max-width: 900px) { .audit-page { padding: 14px; } .audit-guidance, .audit-filter-grid { grid-template-columns: 1fr; } .audit-keyword-field { grid-column: auto; } .audit-hero-actions { align-items: flex-start; justify-content: flex-start; } }

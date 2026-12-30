@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - SQLite 审核任务、版本和操作事件持久化；
 - React + TypeScript 运营审核工作台；
-- 后端 43 个测试、前端 22 个测试、前端生产构建及本地端到端验证。
+- 后端 48 个测试、前端 27 个测试、前端生产构建及本地端到端验证。
 
 当前明确没有实现的能力：
 
@@ -60,6 +60,10 @@ flowchart LR
 | `execution/store.py` | SQLite 保存执行任务、唯一幂等动作和不可变审计事件 |
 | `execution/service.py` | 审核门禁、先写意图后调用、失败分类、暂停恢复与未知结果对账；恢复确认后清除库存规则暂停来源 |
 | `api/executions.py` | 提供提交、列表、详情、暂停、恢复和对账 HTTP 接口 |
+| `audit/models.py` | 定义统一审计领域、筛选条件、事件和分页响应模型 |
+| `audit/store.py` | 使用只读 SQLite 连接统一查询审核、执行和库存事件，并转成稳定摘要 |
+| `audit/service.py`、`audit/export.py` | 初始化查询所需表、限制导出规模并生成防公式注入的 CSV |
+| `api/audit_events.py` | 提供统一审计分页检索与 CSV 导出接口 |
 
 依赖库中已经声明 `structlog` 和 OpenTelemetry，但当前业务代码尚未接入结构化日志和链路追踪；目前主要使用 Uvicorn 默认访问日志，这是生产化前需要补齐的内容。
 
@@ -82,6 +86,7 @@ flowchart LR
 | `components/ExecutionCenter.tsx` | 平台执行中心: 提交已批准草稿、暂停/恢复/对账、状态与失败原因、幂等动作和审计时间线 |
 | `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
 | `components/InventoryCenter.tsx` | 库存中心: sandbox 模拟库存汇总、暂停来源、规则说明、筛选清单与执行中心入口 |
+| `components/AuditCenter.tsx` | 独立审计中心: 跨领域筛选、只读事件清单、分页和 CSV 导出 |
 
 结构取舍记录在 `docs/adr/0003-internal-review-workbench.md`。
 
@@ -152,6 +157,8 @@ stateDiagram-v2
 | `POST /api/v1/executions/{id}/pause`、`/resume`、`/reconcile` | 200，更新后的执行状态、动作和审计事件 | 404；409 当前状态不允许或幂等键冲突 |
 | `POST /api/v1/executions/{id}/inventory` | 200，更新库存并按规则暂停或恢复 | 404；409 中间状态或幂等键冲突；422 数量无效 |
 | `POST /api/v1/executions/inventory/batch` | 200，逐 SKU 返回规则决策与原因 | 422 清单无效；未知或归属不唯一 SKU 以 skipped 返回 |
+| `GET /api/v1/audit-events` | 200，统一审计事件分页 | 422 筛选格式或时间范围无效 |
+| `GET /api/v1/audit-events/export` | 200，带 UTF-8 BOM 的 CSV | 422 筛选无效或超过 10,000 条导出上限 |
 
 交互式接口文档位于后端 `/docs`。
 

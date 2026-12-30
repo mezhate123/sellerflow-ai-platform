@@ -96,6 +96,8 @@ CREATE INDEX IF NOT EXISTS idx_listing_tasks_status_updated
     ON listing_tasks(status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_listing_task_events_task
     ON listing_task_events(task_id, id);
+CREATE INDEX IF NOT EXISTS idx_listing_task_events_occurred
+    ON listing_task_events(occurred_at DESC, id DESC);
 """
 
 # 数据库里的 facts_json 是事实数组, 用 Pydantic 适配器恢复成强类型对象.
@@ -127,6 +129,11 @@ class ReviewTaskStore:
     def from_environment(cls) -> "ReviewTaskStore":
         """根据环境变量或 .env 创建默认存储."""
         return cls(TaskStoreSettings().database_path)
+
+    def ensure_schema(self) -> None:
+        """在只读审计查询前初始化审核表, 避免数据库为空或尚未产生审核任务时查询失败."""
+        with self._connection():
+            pass
 
     @contextmanager
     def _connection(self) -> Generator[sqlite3.Connection, None, None]:

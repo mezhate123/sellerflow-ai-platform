@@ -1,5 +1,8 @@
 // 统一封装与 FastAPI 后端的 HTTP 交互, 页面组件不直接拼接请求地址.
 import type {
+  AuditCsvDownload,
+  AuditEventListResponse,
+  AuditEventQuery,
   CreateTaskInput,
   DraftEditRequest,
   ExecutionActionRequest,
@@ -234,4 +237,52 @@ export function batchUpdateInventory(
     method: "POST",
     body: JSON.stringify({ items, idempotency_key: idempotencyKey, actor }),
   });
+}
+
+/** 把审计筛选条件转换为查询参数, 省略空字段以保持导出与查询完全一致. */
+function buildAuditSearch(query: AuditEventQuery): URLSearchParams {
+  const search = new URLSearchParams();
+  if (query.domain !== undefined) { search.set("domain", query.domain); }
+  if (query.event_type !== undefined) { search.set("event_type", query.event_type); }
+  if (query.actor !== undefined) { search.set("actor", query.actor); }
+  if (query.q !== undefined) { search.set("q", query.q); }
+  if (query.occurred_from !== undefined) { search.set("occurred_from", query.occurred_from); }
+  if (query.occurred_to !== undefined) { search.set("occurred_to", query.occurred_to); }
+  if (query.limit !== undefined) { search.set("limit", String(query.limit)); }
+  if (query.offset !== undefined) { search.set("offset", String(query.offset)); }
+  return search;
+}
+
+/** 跨审核、执行和库存领域分页检索只读审计事件. */
+export function listAuditEvents(query: AuditEventQuery = {}): Promise<AuditEventListResponse> {
+  const search = buildAuditSearch(query);
+  return request<AuditEventListResponse>(`/api/v1/audit-events?${search.toString()}`);
+}
+
+/** 按当前筛选导出 CSV, 并保留后端中文错误供页面提示. */
+export async function exportAuditEventsCsv(query: AuditEventQuery): Promise<AuditCsvDownload> {
+  const search = buildAuditSearch(query);
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/v1/audit-events/export?${search.toString()}`);
+  } catch {
+    throw new ApiError(0, "无法连接后端服务, 请确认 FastAPI 已启动在 8000 端口");
+  }
+  if (!response.ok) {
+    const rawBody = await response.text();
+    let payload: unknown = null;
+    try {
+      payload = JSON.parse(rawBody) as unknown;
+    } catch {
+      // 非 JSON 错误正文不直接展示, 统一使用不会泄露内部信息的 HTTP 提示.
+      payload = null;
+    }
+    throw new ApiError(
+      response.status,
+      extractErrorDetail(payload, `导出失败 (HTTP ${response.status})`),
+    );
+  }
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "sellerflow-audit-events.csv";
+  return { blob: await response.blob(), filename };
 }

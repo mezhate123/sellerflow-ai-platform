@@ -79,6 +79,10 @@ CREATE INDEX IF NOT EXISTS idx_execution_actions_execution
     ON execution_actions(execution_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_execution_events_execution
     ON execution_events(execution_id, id);
+CREATE INDEX IF NOT EXISTS idx_execution_events_occurred
+    ON execution_events(occurred_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_inventory_observations_created
+    ON inventory_observations(created_at DESC, id DESC);
 """
 
 
@@ -97,6 +101,11 @@ class ExecutionStore:
     def database_path(self) -> Path:
         """返回数据库路径供测试和运行手册确认存储位置."""
         return self._database_path
+
+    def ensure_schema(self) -> None:
+        """在只读审计查询前初始化执行、动作、事件和库存观察表."""
+        with self._connection():
+            pass
 
     @contextmanager
     def _connection(self) -> Generator[sqlite3.Connection, None, None]:

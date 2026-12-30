@@ -235,3 +235,50 @@ export interface InventoryBatchResponse {
   actor: string;
   results: InventoryBatchResult[];
 }
+
+// 独立审计中心使用的跨领域事件字段, 与后端 /api/v1/audit-events 保持一致.
+export type AuditDomain = "review" | "execution" | "inventory";
+
+export interface AuditEvent {
+  /** 跨领域稳定编号, 例如 inventory:12. */
+  id: string;
+  domain: AuditDomain;
+  event_type: string;
+  actor: string;
+  occurred_at: string;
+  resource_type: "listing_task" | "platform_execution";
+  resource_id: string;
+  listing_task_id: string | null;
+  resource_name: string;
+  sku: string | null;
+  external_id: string | null;
+  version: number | null;
+  quantity: number | null;
+  summary: string;
+  detail: string | null;
+}
+
+export interface AuditEventQuery {
+  /** 业务领域, 不传时检索全部来源. */
+  domain?: AuditDomain;
+  event_type?: string;
+  actor?: string;
+  q?: string;
+  /** ISO 时间, 浏览器会把本地 datetime-local 转为 UTC. */
+  occurred_from?: string;
+  occurred_to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AuditEventListResponse {
+  items: AuditEvent[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface AuditCsvDownload {
+  blob: Blob;
+  filename: string;
+}
