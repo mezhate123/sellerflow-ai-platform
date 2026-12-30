@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sellerflow import __version__
 from sellerflow.api.audit_events import create_audit_router
 from sellerflow.api.executions import create_execution_router
+from sellerflow.api.inventory_rules import create_inventory_rule_router
 from sellerflow.api.listing_drafts import create_listing_draft_router
 from sellerflow.audit.service import AuditService
 from sellerflow.execution.sandbox import PlatformAdapter, SandboxPlatformAdapter
@@ -15,6 +16,7 @@ from sellerflow.execution.service import PlatformExecutionService
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.listing.provider import DeepSeekListingGenerator, ListingGenerator
 from sellerflow.listing.task_store import ReviewTaskStore
+from sellerflow.rules.store import InventoryRuleStore
 
 
 class HealthResponse(BaseModel):
@@ -45,10 +47,12 @@ def create_app(
         else ExecutionStore(review_store.database_path)
     )
     adapter = platform_adapter if platform_adapter is not None else SandboxPlatformAdapter()
-    execution_service = PlatformExecutionService(review_store, exec_store, adapter)
+    rule_store = InventoryRuleStore(review_store.database_path)
+    execution_service = PlatformExecutionService(review_store, exec_store, adapter, rule_store)
     application.include_router(create_execution_router(execution_service))
+    application.include_router(create_inventory_rule_router(rule_store))
     # 审计中心读取三类既有不可变记录, 自身只提供只读查询和导出, 不创建第二套影子日志.
-    audit_service = AuditService(review_store, exec_store)
+    audit_service = AuditService(review_store, exec_store, rule_store)
     application.include_router(create_audit_router(audit_service))
 
     @application.get("/health/live", response_model=HealthResponse, tags=["health"])

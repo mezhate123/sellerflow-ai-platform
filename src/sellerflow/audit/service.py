@@ -6,6 +6,7 @@ from sellerflow.audit.models import AuditEventListResponse, AuditEventQuery
 from sellerflow.audit.store import AuditStore
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.listing.task_store import ReviewTaskStore
+from sellerflow.rules.store import InventoryRuleStore
 
 MAX_AUDIT_EXPORT_ROWS = 10_000
 
@@ -17,6 +18,7 @@ class AuditService:
         self,
         review_store: ReviewTaskStore,
         execution_store: ExecutionStore,
+        rule_store: InventoryRuleStore | None = None,
         store: AuditStore | None = None,
     ) -> None:
         # 统一查询必须读取同一个 SQLite 文件; 路径不一致时拒绝静默漏掉某个领域的记录.
@@ -24,12 +26,16 @@ class AuditService:
             raise ValueError("审核、执行与审计查询必须使用同一个数据库")
         self._review_store = review_store
         self._execution_store = execution_store
+        self._rule_store = (
+            rule_store if rule_store is not None else InventoryRuleStore(review_store.database_path)
+        )
         self._store = store if store is not None else AuditStore(review_store.database_path)
 
     def list_events(self, query: AuditEventQuery) -> AuditEventListResponse:
         """初始化空库表结构后返回筛选后的审计事件页."""
         self._review_store.ensure_schema()
         self._execution_store.ensure_schema()
+        self._rule_store.ensure_schema()
         return self._store.list_events(query)
 
     def export_csv(self, query: AuditEventQuery) -> bytes:

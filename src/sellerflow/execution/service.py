@@ -26,6 +26,8 @@ from sellerflow.execution.sandbox import PlatformAdapter
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.listing.task_models import ListingTaskStatus
 from sellerflow.listing.task_store import ReviewTaskStore
+from sellerflow.rules.models import InventoryRuleConfig
+from sellerflow.rules.store import InventoryRuleStore
 
 
 class PlatformExecutionService:
@@ -36,10 +38,16 @@ class PlatformExecutionService:
         task_store: ReviewTaskStore,
         execution_store: ExecutionStore,
         adapter: PlatformAdapter,
+        rule_store: InventoryRuleStore | None = None,
     ) -> None:
         self._tasks = task_store
         self._store = execution_store
         self._adapter = adapter
+        self._rules = (
+            rule_store
+            if rule_store is not None
+            else InventoryRuleStore(execution_store.database_path)
+        )
 
     def list_executions(self, limit: int, offset: int) -> ExecutionListResponse:
         """返回执行任务列表, 便于运营查看平台真实状态."""
@@ -53,6 +61,16 @@ class PlatformExecutionService:
         self, execution_id: str, request: InventoryUpdateRequest
     ) -> ExecutionDetail:
         """接收库存事实并按确定性规则自动暂停或恢复 sandbox 商品."""
+        rule = self._rules.get_current()
+        return await self._update_inventory_with_rule(execution_id, request, rule)
+
+    async def _update_inventory_with_rule(
+        self,
+        execution_id: str,
+        request: InventoryUpdateRequest,
+        rule: InventoryRuleConfig,
+    ) -> ExecutionDetail:
+        """使用调用方固定的规则版本处理库存观察, 保证批量导入在同一版本下完成."""
         detail = self._store.get_execution(execution_id)
         if detail.status not in {ExecutionStatus.ACTIVE, ExecutionStatus.PAUSED}:
             raise InvalidExecutionStateError(
@@ -65,7 +83,11 @@ class PlatformExecutionService:
             return self._store.get_execution(execution_id)
 
         rule_actor = "库存规则引擎"
-        if request.quantity == 0 and detail.status == ExecutionStatus.ACTIVE:
+        if (
+            rule.enabled
+            and request.quantity <= rule.threshold
+            and detail.status == ExecutionStatus.ACTIVE
+        ):
             result = await self.pause_listing(
                 execution_id,
                 ExecutionActionRequest(
@@ -79,7 +101,8 @@ class PlatformExecutionService:
 
         # 只有库存规则自己暂停的商品才允许补货自动恢复, 人工暂停必须由人确认恢复.
         if (
-            request.quantity > 0
+            rule.enabled
+            and request.quantity > rule.threshold
             and detail.status == ExecutionStatus.PAUSED
             and detail.paused_by_inventory
         ):
@@ -99,6 +122,8 @@ class PlatformExecutionService:
     ) -> InventoryBatchResponse:
         """按 SKU 批量应用库存规则; 不存在或归属不唯一的 SKU 给出明确跳过原因."""
         results: list[InventoryBatchResult] = []
+        # 一整批导入只读取一次规则版本, 防止配置在执行中途变化导致同一批标准不一致.
+        rule = self._rules.get_current()
         for item in request.items:
             ids = self._store.find_rule_execution_ids_by_sku(item.sku)
             if not ids:
@@ -127,13 +152,14 @@ class PlatformExecutionService:
                 f"{execution_id}:{request.idempotency_key}:{item.sku}:{item.quantity}".encode()
             ).hexdigest()[:32]
             try:
-                after = await self.update_inventory(
+                after = await self._update_inventory_with_rule(
                     execution_id,
                     InventoryUpdateRequest(
                         quantity=item.quantity,
                         idempotency_key=f"inventory-batch-{digest}",
                         actor=request.actor,
                     ),
+                    rule,
                 )
             except ExecutionError as exc:
                 results.append(
@@ -150,23 +176,34 @@ class PlatformExecutionService:
             decision: Literal["auto_paused", "auto_resumed", "unchanged", "skipped"]
             message: str
             if (
-                item.quantity == 0
+                rule.enabled
+                and item.quantity <= rule.threshold
                 and after.paused_by_inventory
                 and after.status == ExecutionStatus.PAUSED
             ):
-                decision, message = "auto_paused", "库存为 0, 已自动暂停并读回确认"
+                decision, message = (
+                    "auto_paused",
+                    f"库存 {item.quantity} 不高于阈值 {rule.threshold}, 已自动暂停并读回确认",
+                )
             elif (
-                item.quantity > 0
+                rule.enabled
+                and item.quantity > rule.threshold
                 and before.paused_by_inventory
                 and after.status == ExecutionStatus.ACTIVE
             ):
-                decision, message = "auto_resumed", "补货到账, 已自动恢复可售并读回确认"
+                decision, message = (
+                    "auto_resumed",
+                    f"库存 {item.quantity} 高于阈值 {rule.threshold}, 已自动恢复可售并读回确认",
+                )
             elif (
                 before.status == ExecutionStatus.PAUSED
                 and not before.paused_by_inventory
-                and item.quantity > 0
+                and rule.enabled
+                and item.quantity > rule.threshold
             ):
                 decision, message = "unchanged", "人工暂停保持不变, 库存规则不会自动恢复"
+            elif not rule.enabled:
+                decision, message = "unchanged", "库存规则已停用, 仅保存库存事实"
             else:
                 decision, message = "unchanged", f"无需自动动作, 当前状态 {after.status.value}"
             results.append(

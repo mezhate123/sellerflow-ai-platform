@@ -26,6 +26,8 @@ SELECT
     NULL AS external_id,
     e.version AS version,
     NULL AS quantity,
+    NULL AS threshold,
+    NULL AS rule_enabled,
     CASE e.event_type
         WHEN 'created' THEN '创建审核任务'
         WHEN 'draft_edited' THEN '保存人工修改草稿'
@@ -60,6 +62,8 @@ SELECT
     pe.external_id AS external_id,
     NULL AS version,
     NULL AS quantity,
+    NULL AS threshold,
+    NULL AS rule_enabled,
     CASE e.event_type
         WHEN 'submission_requested' THEN '提交已批准草稿'
         WHEN 'submission_confirmed' THEN '模拟平台提交已确认'
@@ -101,12 +105,38 @@ SELECT
     pe.external_id AS external_id,
     NULL AS version,
     i.quantity AS quantity,
+    NULL AS threshold,
+    NULL AS rule_enabled,
     '上报库存' AS summary,
     NULL AS raw_detail,
     CAST(i.quantity AS TEXT) AS search_text
 FROM inventory_observations i
 JOIN platform_executions pe ON pe.id = i.execution_id
 LEFT JOIN listing_tasks t ON t.id = pe.listing_task_id
+
+UNION ALL
+
+SELECT
+    'rules' AS domain,
+    r.version AS source_id,
+    CASE r.version WHEN 1 THEN 'rule_initialized' ELSE 'rule_updated' END AS event_type,
+    r.actor AS actor,
+    r.created_at AS occurred_at,
+    'inventory_rule' AS resource_type,
+    r.rule_key AS resource_id,
+    NULL AS listing_task_id,
+    'sandbox 低库存暂停规则' AS resource_name,
+    NULL AS sku,
+    NULL AS external_id,
+    r.version AS version,
+    NULL AS quantity,
+    r.threshold AS threshold,
+    r.enabled AS rule_enabled,
+    CASE r.version WHEN 1 THEN '初始化库存规则配置' ELSE '更新库存规则配置' END AS summary,
+    r.reason AS raw_detail,
+    r.reason || ' ' || r.rule_key || ' ' || CAST(r.threshold AS TEXT) || ' ' ||
+    CASE r.enabled WHEN 1 THEN '启用' ELSE '停用' END AS search_text
+FROM inventory_rule_versions r
 """
 
 _DRAFT_FIELD_LABELS = {
@@ -222,9 +252,17 @@ class AuditStore:
         quantity = int(row["quantity"]) if row["quantity"] is not None else None
         if domain is AuditDomain.INVENTORY:
             detail = f"库存数量: {quantity}"
+        if domain is AuditDomain.RULES:
+            # 规则原因与阈值属于不可变版本摘要, 导出和页面都直接展示同一内容.
+            enabled = bool(row["rule_enabled"])
+            detail = (
+                f"规则 v{row['version']} · {'启用' if enabled else '停用'} · "
+                f"触发阈值 {int(row['threshold'])} · 变更原因: {raw_detail or '未填写'}"
+            )
         occurred_at = row["occurred_at"]
         resource_type = cast(
-            Literal["listing_task", "platform_execution"], str(row["resource_type"])
+            Literal["listing_task", "platform_execution", "inventory_rule"],
+            str(row["resource_type"]),
         )
         return AuditEvent(
             id=f"{domain.value}:{row['source_id']}",

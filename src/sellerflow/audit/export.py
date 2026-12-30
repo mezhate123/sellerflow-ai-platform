@@ -9,11 +9,13 @@ _DOMAIN_LABELS = {
     AuditDomain.REVIEW: "审核",
     AuditDomain.EXECUTION: "平台执行",
     AuditDomain.INVENTORY: "库存",
+    AuditDomain.RULES: "规则配置",
 }
 
 _RESOURCE_LABELS = {
     "listing_task": "审核任务",
     "platform_execution": "平台执行任务",
+    "inventory_rule": "库存规则",
 }
 
 _HEADERS = [

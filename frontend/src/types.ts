@@ -237,7 +237,7 @@ export interface InventoryBatchResponse {
 }
 
 // 独立审计中心使用的跨领域事件字段, 与后端 /api/v1/audit-events 保持一致.
-export type AuditDomain = "review" | "execution" | "inventory";
+export type AuditDomain = "review" | "execution" | "inventory" | "rules";
 
 export interface AuditEvent {
   /** 跨领域稳定编号, 例如 inventory:12. */
@@ -246,7 +246,7 @@ export interface AuditEvent {
   event_type: string;
   actor: string;
   occurred_at: string;
-  resource_type: "listing_task" | "platform_execution";
+  resource_type: "listing_task" | "platform_execution" | "inventory_rule";
   resource_id: string;
   listing_task_id: string | null;
   resource_name: string;
@@ -281,4 +281,30 @@ export interface AuditEventListResponse {
 export interface AuditCsvDownload {
   blob: Blob;
   filename: string;
+}
+
+// sandbox 库存规则配置及不可变版本历史, 与 /api/v1/inventory-rules 保持一致.
+export interface InventoryRuleConfig {
+  rule_key: string;
+  scope: "sandbox_inventory";
+  version: number;
+  enabled: boolean;
+  threshold: number;
+  actor: string;
+  reason: string;
+  updated_at: string;
+}
+
+export interface InventoryRuleHistory {
+  current: InventoryRuleConfig;
+  history: InventoryRuleConfig[];
+}
+
+export interface InventoryRuleUpdateRequest {
+  expected_version: number;
+  enabled: boolean;
+  threshold: number;
+  actor: string;
+  reason: string;
+  idempotency_key: string;
 }

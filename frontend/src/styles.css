@@ -1582,7 +1582,32 @@ button:disabled {
 .audit-domain-review { color: #075985; background: #e0f2fe; }
 .audit-domain-execution { color: #6d28d9; background: #ede9fe; }
 .audit-domain-inventory { color: #166534; background: #dcfce7; }
+.audit-domain-rules { color: #92400e; background: #fef3c7; }
 .audit-resource-link { padding: 6px 9px; color: #0369a1; font-size: 11px; font-weight: 800; white-space: nowrap; background: #e0f2fe; border: 0; border-radius: 8px; }
 .audit-resource-link:hover { background: #bae6fd; }
 .audit-pagination { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 16px; color: #64748b; font-size: 12px; }
 @media (max-width: 900px) { .audit-page { padding: 14px; } .audit-guidance, .audit-filter-grid { grid-template-columns: 1fr; } .audit-keyword-field { grid-column: auto; } .audit-hero-actions { align-items: flex-start; justify-content: flex-start; } }
+
+/* 规则配置: 当前生效值与追加版本分开呈现, 让运营能看清变更边界和历史证据. */
+.rules-page { display: flex; flex-direction: column; gap: 16px; max-width: 1500px; min-height: calc(100vh - 72px); margin: 0 auto; padding: 24px; }
+.rules-layout { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 16px; }
+.rule-current-body { padding: 4px 18px 20px; }
+.rule-state { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border: 1px solid; border-radius: 12px; }
+.rule-state.enabled { color: #166534; background: #f0fdf4; border-color: #bbf7d0; }
+.rule-state.disabled { color: #991b1b; background: #fef2f2; border-color: #fecaca; }
+.rule-state span { font-size: 12px; opacity: .8; }
+.rule-facts { display: grid; gap: 0; margin: 18px 0; }
+.rule-facts div { display: grid; grid-template-columns: 100px 1fr; gap: 12px; padding: 11px 0; border-bottom: 1px solid #eef2f7; }
+.rule-facts dt { color: #64748b; font-size: 12px; }
+.rule-facts dd { margin: 0; color: #0f172a; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.rule-boundary-note { margin: 0; padding: 12px 14px; color: #92400e; font-size: 12px; line-height: 1.6; background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; }
+.rule-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 4px 18px 18px; }
+.rule-form-grid label { display: flex; flex-direction: column; gap: 6px; color: #475569; font-size: 12px; font-weight: 700; }
+.rule-form-grid input, .rule-form-grid select, .rule-form-grid textarea { box-sizing: border-box; width: 100%; padding: 9px 11px; color: #0f172a; font: inherit; font-weight: 500; background: #fff; border: 1px solid #cbd5e1; border-radius: 9px; outline: none; }
+.rule-form-grid input:focus, .rule-form-grid select:focus, .rule-form-grid textarea:focus { border-color: #0284c7; box-shadow: 0 0 0 3px rgb(2 132 199 / 12%); }
+.rule-reason-field { grid-column: 1 / -1; }
+.rule-form-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px 18px; border-top: 1px solid #e2e8f0; }
+.rule-form-footer p { max-width: 520px; margin: 0; color: #64748b; font-size: 12px; line-height: 1.6; }
+.rule-history-table td:last-child { min-width: 220px; }
+@media (max-width: 950px) { .rules-layout { grid-template-columns: 1fr; } .rule-form-grid { grid-template-columns: 1fr; } .rule-reason-field { grid-column: auto; } .rule-form-footer { align-items: flex-start; flex-direction: column; } }
+@media (max-width: 760px) { .rules-page { padding: 14px; } .rule-state { align-items: flex-start; flex-direction: column; } .rule-facts div { grid-template-columns: 1fr; gap: 4px; } }

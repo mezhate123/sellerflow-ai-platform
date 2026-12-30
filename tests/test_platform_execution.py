@@ -79,12 +79,16 @@ def build_app(tmp_path: Path, adapter: SandboxPlatformAdapter | None = None) -> 
 
 
 async def request(
-    app: Any, method: str, path: str, json: dict[str, Any] | None = None
+    app: Any,
+    method: str,
+    path: str,
+    json: dict[str, Any] | None = None,
+    params: dict[str, str | int] | None = None,
 ) -> httpx.Response:
     """通过内存 ASGI 客户端发送请求."""
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-        return await client.request(method, path, json=json)
+        return await client.request(method, path, json=json, params=params)
 
 
 async def approved_task(app: Any) -> str:
@@ -396,6 +400,116 @@ async def test_manual_resume_clears_inventory_pause_source(tmp_path: Path) -> No
     assert resumed.json()["status"] == "active"
     assert resumed.json()["paused_by_inventory"] is False
     assert resumed.json()["inventory_quantity"] == 0
+
+
+async def test_inventory_rule_versions_drive_threshold_and_appear_in_audit(
+    tmp_path: Path,
+) -> None:
+    """规则版本采用乐观并发和幂等更新, 新阈值真实影响库存动作并进入统一审计."""
+    adapter = SandboxPlatformAdapter()
+    app = build_app(tmp_path, adapter)
+    execution_id = await active_execution(app)
+
+    initial = await request(app, "GET", "/api/v1/inventory-rules/sandbox-low-stock-pause")
+    assert initial.status_code == 200
+    assert initial.json()["current"]["version"] == 1
+    assert initial.json()["current"]["enabled"] is True
+    assert initial.json()["current"]["threshold"] == 0
+
+    update_payload = {
+        "expected_version": 1,
+        "enabled": True,
+        "threshold": 2,
+        "actor": "运营主管",
+        "reason": "低库存预警阈值调整为 2",
+        "idempotency_key": "rule-threshold-2",
+    }
+    updated = await request(
+        app,
+        "PUT",
+        "/api/v1/inventory-rules/sandbox-low-stock-pause",
+        update_payload,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["current"]["version"] == 2
+    assert updated.json()["current"]["threshold"] == 2
+    assert [item["version"] for item in updated.json()["history"]] == [2, 1]
+
+    low_stock = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/inventory",
+        {"quantity": 2, "idempotency_key": "threshold-low", "actor": "ERP同步"},
+    )
+    assert low_stock.json()["status"] == "paused"
+    assert low_stock.json()["paused_by_inventory"] is True
+    restocked = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/inventory",
+        {"quantity": 3, "idempotency_key": "threshold-restock", "actor": "ERP同步"},
+    )
+    assert restocked.json()["status"] == "active"
+    assert restocked.json()["paused_by_inventory"] is False
+
+    audit = await request(
+        app,
+        "GET",
+        "/api/v1/audit-events",
+        params={"domain": "rules", "limit": 100},
+    )
+    assert audit.status_code == 200
+    assert audit.json()["total"] == 2
+    latest_rule_event = audit.json()["items"][0]
+    assert latest_rule_event["event_type"] == "rule_updated"
+    assert latest_rule_event["actor"] == "运营主管"
+    assert "触发阈值 2" in latest_rule_event["detail"]
+    assert "低库存预警阈值调整为 2" in latest_rule_event["detail"]
+
+    # 网络重试复用幂等键必须返回原版本, 即使调用方仍携带旧的预期版本号.
+    replay = await request(
+        app,
+        "PUT",
+        "/api/v1/inventory-rules/sandbox-low-stock-pause",
+        update_payload,
+    )
+    assert replay.status_code == 200
+    assert replay.json()["current"]["version"] == 2
+    assert len(replay.json()["history"]) == 2
+
+    stale = await request(
+        app,
+        "PUT",
+        "/api/v1/inventory-rules/sandbox-low-stock-pause",
+        {**update_payload, "threshold": 5, "idempotency_key": "stale-update"},
+    )
+    assert stale.status_code == 409
+    assert "请刷新后再提交" in stale.json()["detail"]
+
+    disabled = await request(
+        app,
+        "PUT",
+        "/api/v1/inventory-rules/sandbox-low-stock-pause",
+        {
+            "expected_version": 2,
+            "enabled": False,
+            "threshold": 2,
+            "actor": "运营主管",
+            "reason": "暂停自动动作进行演练",
+            "idempotency_key": "rule-disable",
+        },
+    )
+    assert disabled.status_code == 200
+    assert disabled.json()["current"]["enabled"] is False
+    unchanged = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/inventory",
+        {"quantity": 0, "idempotency_key": "disabled-rule-stock", "actor": "ERP同步"},
+    )
+    assert unchanged.json()["status"] == "active"
+    assert unchanged.json()["inventory_quantity"] == 0
+    assert adapter.effect_count == 3
 
 
 async def test_duplicate_inventory_event_does_not_repeat_rule_action(tmp_path: Path) -> None:

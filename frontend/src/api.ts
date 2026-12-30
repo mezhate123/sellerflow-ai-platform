@@ -10,6 +10,8 @@ import type {
   ExecutionListResponse,
   InventoryBatchItem,
   InventoryBatchResponse,
+  InventoryRuleHistory,
+  InventoryRuleUpdateRequest,
   ListingDraft,
   ListingTaskDetail,
   ListingTaskListResponse,
@@ -285,4 +287,19 @@ export async function exportAuditEventsCsv(query: AuditEventQuery): Promise<Audi
   const disposition = response.headers.get("Content-Disposition") ?? "";
   const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "sellerflow-audit-events.csv";
   return { blob: await response.blob(), filename };
+}
+
+/** 读取 sandbox 低库存规则的当前版本和不可变历史. */
+export function getInventoryRule(): Promise<InventoryRuleHistory> {
+  return request<InventoryRuleHistory>("/api/v1/inventory-rules/sandbox-low-stock-pause");
+}
+
+/** 基于预期版本追加规则配置, 幂等键允许网络失败后安全复用请求. */
+export function updateInventoryRule(
+  body: InventoryRuleUpdateRequest,
+): Promise<InventoryRuleHistory> {
+  return request<InventoryRuleHistory>("/api/v1/inventory-rules/sandbox-low-stock-pause", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
 }
