@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 DatabaseTarget = Path | str
+REQUIRED_SCHEMA_REVISION = "20261230_0001"
 _POSTGRES_POOLS: dict[tuple[str, bool], Any] = {}
 
 
@@ -25,6 +26,24 @@ def database_identity(target: DatabaseTarget) -> str:
         # 这里只用于相等比较, 不返回或记录 URL 中的凭据.
         return str(target)
     return str(Path(target).resolve())
+
+
+def database_readiness_error(target: DatabaseTarget) -> str | None:
+    """检查数据库可查询且 PostgreSQL 迁移为当前版本; 返回中文错误, 就绪时返回 None."""
+    try:
+        with database_connection(target, read_only=True) as connection:
+            connection.execute("SELECT 1").fetchone()
+            if not is_postgres_target(target):
+                # SQLite 继续服务测试与本地兼容模式, 其结构由领域存储按需初始化.
+                return None
+            row = connection.execute("SELECT version_num FROM alembic_version").fetchone()
+            revision = str(row["version_num"]) if row is not None else ""
+            if revision != REQUIRED_SCHEMA_REVISION:
+                return "数据库迁移版本不正确, 请先执行 alembic upgrade head"
+    except Exception:
+        # 健康接口不返回底层异常, 避免连接地址或其他内部信息泄露给调用方.
+        return "数据库暂时不可用"
+    return None
 
 
 @contextmanager

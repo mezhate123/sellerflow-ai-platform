@@ -132,6 +132,8 @@ uv run alembic current
 
 `compose.yaml` 中 API 容器也会在启动 Uvicorn 前执行同一迁移命令。读写连接池默认每个进程最多 10 个连接，只读审计池独立限制为 5 个，避免两种会话状态混用。
 
+`/health/live` 只检查进程存活；`/health/ready` 会检查数据库可查询且 PostgreSQL 位于当前 Alembic revision，失败时返回 HTTP 503，便于部署入口停止转发流量。
+
 从旧 SQLite 数据迁移时，先确保 PostgreSQL 目标表为空，再执行：
 
 ```powershell
