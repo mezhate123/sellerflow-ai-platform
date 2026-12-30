@@ -156,9 +156,9 @@ async def test_unified_audit_lists_real_events_without_duplicate_inventory_copy(
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total"] == 8
+    assert payload["total"] == 9
     counts = Counter(item["domain"] for item in payload["items"])
-    assert counts == {"review": 3, "execution": 4, "inventory": 1}
+    assert counts == {"review": 3, "execution": 4, "inventory": 1, "rules": 1}
     assert not any(
         item["domain"] == "execution" and item["event_type"] == "inventory_reported"
         for item in payload["items"]
@@ -175,7 +175,7 @@ async def test_unified_audit_lists_real_events_without_duplicate_inventory_copy(
         app, "GET", "/api/v1/audit-events", params={"limit": 2, "offset": 2}
     )
     assert second_page.status_code == 200
-    assert second_page.json()["total"] == 8
+    assert second_page.json()["total"] == 9
     assert len(second_page.json()["items"]) == 2
     assert second_page.json()["offset"] == 2
 
@@ -214,7 +214,7 @@ async def test_audit_filters_actor_event_type_keyword_and_time(tmp_path: Path) -
         params={"occurred_from": newest.isoformat(), "limit": 100},
     )
     assert since_newest.status_code == 200
-    assert 1 <= since_newest.json()["total"] <= 8
+    assert 1 <= since_newest.json()["total"] <= 9
 
 
 async def test_audit_rejects_invalid_filter_and_exports_filtered_csv(tmp_path: Path) -> None:
@@ -251,14 +251,17 @@ async def test_audit_rejects_invalid_filter_and_exports_filtered_csv(tmp_path: P
     assert rows[1][13] == "0"
 
 
-async def test_empty_database_returns_empty_audit_page(tmp_path: Path) -> None:
-    """全新数据库没有业务事件时返回空页, 审计查询本身不会伪造或写入记录."""
+async def test_empty_database_only_returns_initial_rule_baseline(tmp_path: Path) -> None:
+    """全新数据库只显示明确初始化的规则基线, 不伪造审核、执行或库存业务事件."""
     app = build_app(tmp_path)
 
     response = await request(app, "GET", "/api/v1/audit-events")
 
     assert response.status_code == 200
-    assert response.json() == {"items": [], "total": 0, "limit": 50, "offset": 0}
+    payload = response.json()
+    assert payload["total"] == 1
+    assert payload["items"][0]["domain"] == "rules"
+    assert payload["items"][0]["event_type"] == "rule_initialized"
 
 
 def test_csv_export_neutralizes_spreadsheet_formulas() -> None:

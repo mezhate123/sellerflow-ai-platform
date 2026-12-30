@@ -35,6 +35,7 @@ const DOMAIN_LABELS: Record<AuditDomain, string> = {
   review: "审核",
   execution: "平台执行",
   inventory: "库存",
+  rules: "规则配置",
 };
 
 const EVENT_OPTIONS: Record<AuditDomain, Array<[string, string]>> = {
@@ -62,12 +63,17 @@ const EVENT_OPTIONS: Record<AuditDomain, Array<[string, string]>> = {
     ["reconciliation_completed", "对账完成"],
   ],
   inventory: [["inventory_reported", "上报库存"]],
+  rules: [
+    ["rule_initialized", "初始化规则配置"],
+    ["rule_updated", "更新规则配置"],
+  ],
 };
 
 const DOMAIN_PAGE_LABELS: Record<AuditDomain, string> = {
   review: "去审核工作台",
   execution: "去执行中心",
   inventory: "去库存中心",
+  rules: "去规则配置",
 };
 
 /** 把浏览器本地日期时间输入转成 UTC ISO, 空值或无效值表示不筛选. */
@@ -214,7 +220,7 @@ export default function AuditCenter({ onOpenDomain }: AuditCenterProps) {
       {notice ? <div className="audit-notice" role="status">{notice}</div> : null}
 
       <section className="audit-guidance" aria-label="审计边界说明">
-        <div><strong>统一来源</strong><span>审核 4 类、平台执行 15 类与库存观察直接读取原始表</span></div>
+        <div><strong>统一来源</strong><span>审核、平台执行、库存观察与规则版本直接读取原始表</span></div>
         <div><strong>不重复计数</strong><span>库存上报归入库存域，执行域的镜像事件不重复展示</span></div>
         <div><strong>可核对导出</strong><span>单次最多 10,000 条，超量要求缩小范围；时间显示为本地时区</span></div>
       </section>
@@ -225,7 +231,7 @@ export default function AuditCenter({ onOpenDomain }: AuditCenterProps) {
           <span className="panel-count">输入修改后点击应用，导出使用已应用条件</span>
         </div>
         <div className="audit-filter-grid">
-          <label><span>业务领域</span><select value={filters.domain} onChange={(event) => changeFilter("domain", event.target.value as AuditDomain | "")}><option value="">全部领域</option><option value="review">审核</option><option value="execution">平台执行</option><option value="inventory">库存</option></select></label>
+          <label><span>业务领域</span><select value={filters.domain} onChange={(event) => changeFilter("domain", event.target.value as AuditDomain | "")}><option value="">全部领域</option><option value="review">审核</option><option value="execution">平台执行</option><option value="inventory">库存</option><option value="rules">规则配置</option></select></label>
           <label><span>事件类型</span><select value={filters.eventType} onChange={(event) => changeFilter("eventType", event.target.value)}><option value="">全部事件</option>{eventOptionsFor(filters.domain).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <label><span>操作人包含</span><input value={filters.actor} onChange={(event) => changeFilter("actor", event.target.value)} placeholder="例如：运营小王" maxLength={100} /></label>
           <label className="audit-keyword-field"><span>全文关键词</span><input value={filters.keyword} onChange={(event) => changeFilter("keyword", event.target.value)} placeholder="SKU、资源编号、摘要或详情" maxLength={200} /></label>

@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - SQLite 审核任务、版本和操作事件持久化；
 - React + TypeScript 运营审核工作台；
-- 后端 48 个测试、前端 27 个测试、前端生产构建及本地端到端验证。
+- 后端 49 个测试、前端 31 个测试、前端生产构建及本地端到端验证。
 
 当前明确没有实现的能力：
 
@@ -64,6 +64,8 @@ flowchart LR
 | `audit/store.py` | 使用只读 SQLite 连接统一查询审核、执行和库存事件，并转成稳定摘要 |
 | `audit/service.py`、`audit/export.py` | 初始化查询所需表、限制导出规模并生成防公式注入的 CSV |
 | `api/audit_events.py` | 提供统一审计分页检索与 CSV 导出接口 |
+| `rules/store.py` | 保存 sandbox 库存规则的不可变版本，执行乐观并发和幂等更新检查 |
+| `api/inventory_rules.py` | 提供规则当前配置、版本历史和追加版本接口 |
 
 依赖库中已经声明 `structlog` 和 OpenTelemetry，但当前业务代码尚未接入结构化日志和链路追踪；目前主要使用 Uvicorn 默认访问日志，这是生产化前需要补齐的内容。
 
@@ -87,6 +89,7 @@ flowchart LR
 | `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
 | `components/InventoryCenter.tsx` | 库存中心: sandbox 模拟库存汇总、暂停来源、规则说明、筛选清单与执行中心入口 |
 | `components/AuditCenter.tsx` | 独立审计中心: 跨领域筛选、只读事件清单、分页和 CSV 导出 |
+| `components/RuleConfiguration.tsx` | 规则配置: 当前阈值、启停、未认证身份提示、版本更新与历史 |
 
 结构取舍记录在 `docs/adr/0003-internal-review-workbench.md`。
 

@@ -14,6 +14,7 @@ import AuditCenter from "./components/AuditCenter";
 import ExecutionCenter from "./components/ExecutionCenter";
 import OverviewPage from "./components/OverviewPage";
 import InventoryCenter from "./components/InventoryCenter";
+import RuleConfiguration from "./components/RuleConfiguration";
 import QueueSidebar, { type TaskFilter } from "./components/QueueSidebar";
 import ReviewWorkspace, { type ReviewBusyAction } from "./components/ReviewWorkspace";
 import { formatSearchTerms, parseSearchTerms } from "./format";
@@ -38,7 +39,7 @@ function readStoredOperator(): string {
 
 /** SellerFlow AI 内部审核工作台, 连接真实 FastAPI 接口. */
 export default function App() {
-  const [view, setView] = useState<"overview" | "review" | "executions" | "inventory" | "audit">("overview");
+  const [view, setView] = useState<"overview" | "review" | "executions" | "inventory" | "audit" | "rules">("overview");
   const [filter, setFilter] = useState<TaskFilter>("needs_review");
   const [tasks, setTasks] = useState<ListingTaskSummary[]>([]);
   const [listLoading, setListLoading] = useState(true);
@@ -307,6 +308,7 @@ export default function App() {
           <button type="button" className={view === "executions" ? "active" : ""} onClick={() => setView("executions")}>平台执行中心 <span>SANDBOX</span></button>
           <button type="button" className={view === "inventory" ? "active" : ""} onClick={() => setView("inventory")}>库存中心</button>
           <button type="button" className={view === "audit" ? "active" : ""} onClick={() => setView("audit")}>审计中心</button>
+          <button type="button" className={view === "rules" ? "active" : ""} onClick={() => setView("rules")}>规则配置</button>
         </nav>
         <div className="topbar-meta">
           <span className="market-chip">Amazon US · 英文草稿</span>
@@ -325,7 +327,7 @@ export default function App() {
         </div>
       ) : null}
 
-      {view === "overview" ? <OverviewPage onOpenReview={(nextFilter) => { setFilter(nextFilter); setView("review"); }} onOpenExecutions={() => setView("executions")} onOpenInventory={() => setView("inventory")} onOpenAudit={() => setView("audit")} /> : view === "audit" ? <AuditCenter onOpenDomain={(domain) => setView(domain === "execution" ? "executions" : domain)} /> : view === "inventory" ? <InventoryCenter onOpenExecutions={() => setView("executions")} /> : view === "review" ? <div className="app-body">
+      {view === "overview" ? <OverviewPage onOpenReview={(nextFilter) => { setFilter(nextFilter); setView("review"); }} onOpenExecutions={() => setView("executions")} onOpenInventory={() => setView("inventory")} onOpenAudit={() => setView("audit")} /> : view === "rules" ? <RuleConfiguration operator={operator} /> : view === "audit" ? <AuditCenter onOpenDomain={(domain) => setView(domain === "execution" ? "executions" : domain === "rules" ? "rules" : domain)} /> : view === "inventory" ? <InventoryCenter onOpenExecutions={() => setView("executions")} /> : view === "review" ? <div className="app-body">
         <QueueSidebar
           filter={filter}
           tasks={tasks}
