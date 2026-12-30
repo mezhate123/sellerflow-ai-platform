@@ -253,3 +253,91 @@ async def test_password_hash_and_session_expiry_never_store_plaintext_password(
     assert store.resolve_session(grant.token) is None
     expired = store.create_session(user, ttl_seconds=-1)
     assert store.resolve_session(expired.token) is None
+
+
+async def test_login_failures_are_rate_limited_and_audited(tmp_path: Path) -> None:
+    """同一账号连续失败五次后返回 429, 正确密码在锁定期内也不能绕过, 失败事件可审计."""
+    app = build_secure_app(tmp_path)
+    anonymous = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    )
+    for _ in range(4):
+        failed = await anonymous.post(
+            "/api/v1/auth/login", json={"username": "reviewer1", "password": "wrong-password"}
+        )
+        assert failed.status_code == 401
+    locked = await anonymous.post(
+        "/api/v1/auth/login", json={"username": "reviewer1", "password": "wrong-password"}
+    )
+    blocked_correct = await anonymous.post(
+        "/api/v1/auth/login", json={"username": "reviewer1", "password": USER_PASSWORD}
+    )
+    await anonymous.aclose()
+    assert locked.status_code == 429
+    assert int(locked.headers["retry-after"]) >= 1
+    assert blocked_correct.status_code == 429
+
+    admin, _ = await login_client(app, "admin")
+    audit = await admin.get(
+        "/api/v1/audit-events", params={"domain": "auth", "event_type": "login_failed"}
+    )
+    assert audit.status_code == 200
+    assert audit.json()["total"] == 5
+    assert all("wrong-password" not in item["detail"] for item in audit.json()["items"])
+    await admin.aclose()
+
+
+async def test_admin_manages_accounts_protects_last_admin_and_records_audit(tmp_path: Path) -> None:
+    """仅管理员可管理账号, 最后管理员受保护, 创建和变更记录认证审计且不泄露密码."""
+    app = build_secure_app(tmp_path)
+    admin, csrf = await login_client(app, "admin")
+    reviewer, _reviewer_csrf = await login_client(app, "reviewer1")
+    forbidden = await reviewer.get("/api/v1/auth/users")
+    assert forbidden.status_code == 403
+
+    created_response = await admin.post(
+        "/api/v1/auth/users",
+        json={
+            "username": "managed1",
+            "display_name": "新运营",
+            "password": USER_PASSWORD,
+            "role": "operator",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert created_response.status_code == 201
+    created = created_response.json()
+    assert "password" not in created
+    users = await admin.get("/api/v1/auth/users")
+    assert any(item["username"] == "managed1" for item in users.json())
+
+    updated = await admin.patch(
+        f"/api/v1/auth/users/{created['id']}",
+        json={"role": "auditor", "active": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["role"] == "auditor"
+    assert updated.json()["active"] is False
+    disabled_login = await reviewer.post(
+        "/api/v1/auth/login", json={"username": "managed1", "password": USER_PASSWORD}
+    )
+    assert disabled_login.status_code == 401
+
+    admin_user = next(item for item in users.json() if item["username"] == "admin")
+    last_admin = await admin.patch(
+        f"/api/v1/auth/users/{admin_user['id']}",
+        json={"active": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert last_admin.status_code == 409
+    assert "最后一个启用的管理员" in last_admin.json()["detail"]
+
+    audit = await admin.get(
+        "/api/v1/audit-events", params={"domain": "auth", "q": "managed1", "limit": 100}
+    )
+    event_types = {item["event_type"] for item in audit.json()["items"]}
+    assert {"user_created", "user_updated"}.issubset(event_types)
+    assert all(USER_PASSWORD not in str(item) for item in audit.json()["items"])
+    await admin.aclose()
+    await reviewer.aclose()

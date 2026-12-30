@@ -36,6 +36,7 @@ const DOMAIN_LABELS: Record<AuditDomain, string> = {
   execution: "平台执行",
   inventory: "库存",
   rules: "规则配置",
+  auth: "认证与账号",
 };
 
 const EVENT_OPTIONS: Record<AuditDomain, Array<[string, string]>> = {
@@ -67,6 +68,13 @@ const EVENT_OPTIONS: Record<AuditDomain, Array<[string, string]>> = {
     ["rule_initialized", "初始化规则配置"],
     ["rule_updated", "更新规则配置"],
   ],
+  auth: [
+    ["login_succeeded", "登录成功"],
+    ["login_failed", "登录失败"],
+    ["logout", "退出登录"],
+    ["user_created", "创建本地账号"],
+    ["user_updated", "更新本地账号"],
+  ],
 };
 
 const DOMAIN_PAGE_LABELS: Record<AuditDomain, string> = {
@@ -74,6 +82,7 @@ const DOMAIN_PAGE_LABELS: Record<AuditDomain, string> = {
   execution: "去执行中心",
   inventory: "去库存中心",
   rules: "去规则配置",
+  auth: "去账号管理",
 };
 
 /** 把浏览器本地日期时间输入转成 UTC ISO, 空值或无效值表示不筛选. */
@@ -231,7 +240,7 @@ export default function AuditCenter({ onOpenDomain }: AuditCenterProps) {
           <span className="panel-count">输入修改后点击应用，导出使用已应用条件</span>
         </div>
         <div className="audit-filter-grid">
-          <label><span>业务领域</span><select value={filters.domain} onChange={(event) => changeFilter("domain", event.target.value as AuditDomain | "")}><option value="">全部领域</option><option value="review">审核</option><option value="execution">平台执行</option><option value="inventory">库存</option><option value="rules">规则配置</option></select></label>
+          <label><span>业务领域</span><select value={filters.domain} onChange={(event) => changeFilter("domain", event.target.value as AuditDomain | "")}><option value="">全部领域</option><option value="review">审核</option><option value="execution">平台执行</option><option value="inventory">库存</option><option value="rules">规则配置</option><option value="auth">认证与账号</option></select></label>
           <label><span>事件类型</span><select value={filters.eventType} onChange={(event) => changeFilter("eventType", event.target.value)}><option value="">全部事件</option>{eventOptionsFor(filters.domain).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <label><span>操作人包含</span><input value={filters.actor} onChange={(event) => changeFilter("actor", event.target.value)} placeholder="例如：运营小王" maxLength={100} /></label>
           <label className="audit-keyword-field"><span>全文关键词</span><input value={filters.keyword} onChange={(event) => changeFilter("keyword", event.target.value)} placeholder="SKU、资源编号、摘要或详情" maxLength={200} /></label>

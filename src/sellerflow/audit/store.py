@@ -137,6 +137,37 @@ SELECT
     r.reason || ' ' || r.rule_key || ' ' || CAST(r.threshold AS TEXT) || ' ' ||
     CASE r.enabled WHEN 1 THEN '启用' ELSE '停用' END AS search_text
 FROM inventory_rule_versions r
+
+UNION ALL
+
+SELECT
+    'auth' AS domain,
+    e.id AS source_id,
+    e.event_type AS event_type,
+    e.actor AS actor,
+    e.occurred_at AS occurred_at,
+    'auth_account' AS resource_type,
+    COALESCE(e.target_user_id, e.target_username) AS resource_id,
+    NULL AS listing_task_id,
+    e.target_display_name AS resource_name,
+    NULL AS sku,
+    NULL AS external_id,
+    NULL AS version,
+    NULL AS quantity,
+    NULL AS threshold,
+    NULL AS rule_enabled,
+    CASE e.event_type
+        WHEN 'login_succeeded' THEN '登录成功'
+        WHEN 'login_failed' THEN '登录失败'
+        WHEN 'logout' THEN '退出登录'
+        WHEN 'user_created' THEN '创建本地账号'
+        WHEN 'user_updated' THEN '更新本地账号'
+        ELSE '认证事件'
+    END AS summary,
+    e.detail AS raw_detail,
+    e.detail || ' ' || e.target_username || ' ' || e.target_display_name || ' ' || e.actor
+        AS search_text
+FROM auth_events e
 """
 
 _DRAFT_FIELD_LABELS = {
@@ -261,7 +292,7 @@ class AuditStore:
             )
         occurred_at = row["occurred_at"]
         resource_type = cast(
-            Literal["listing_task", "platform_execution", "inventory_rule"],
+            Literal["listing_task", "platform_execution", "inventory_rule", "auth_account"],
             str(row["resource_type"]),
         )
         return AuditEvent(

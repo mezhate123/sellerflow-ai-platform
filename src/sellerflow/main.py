@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from sellerflow import __version__
 from sellerflow.api.audit_events import create_audit_router
-from sellerflow.api.auth import create_auth_router
+from sellerflow.api.auth import create_auth_router, create_user_admin_router
 from sellerflow.api.executions import create_execution_router
 from sellerflow.api.inventory_rules import create_inventory_rule_router
 from sellerflow.api.listing_drafts import create_listing_draft_router
@@ -48,7 +48,8 @@ def create_app(
     auth_store = AuthStore(review_store.database_path)
     auth_store.ensure_schema()
     access = AccessControl(auth_store, enabled=auth_enabled)
-    application.include_router(create_auth_router(auth_store, cookie_secure=cookie_secure))
+    application.include_router(create_auth_router(auth_store, access, cookie_secure=cookie_secure))
+    application.include_router(create_user_admin_router(auth_store, access))
     application.include_router(create_listing_draft_router(listing_generator, review_store, access))
     # 执行表与审核任务共用 SQLite 文件, 当前只装配模拟平台, 不包含任何真实店铺凭据.
     exec_store = (

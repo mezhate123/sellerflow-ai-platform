@@ -27,6 +27,7 @@ class Permission(StrEnum):
     RULE_READ = "rule:read"
     RULE_WRITE = "rule:write"
     AUDIT_READ = "audit:read"
+    USERS_MANAGE = "users:manage"
 
 
 _READ_PERMISSIONS = frozenset(
@@ -95,3 +96,24 @@ class SessionGrant(BaseModel):
     csrf_token: str
     user: User
     expires_at: datetime
+
+
+class UserCreateRequest(BaseModel):
+    """管理员创建本地账号的请求, 密码只进入哈希函数且不会写日志或审计详情."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    username: str = Field(min_length=3, max_length=50)
+    display_name: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=12, max_length=128)
+    role: Role
+
+
+class UserUpdateRequest(BaseModel):
+    """管理员调整账号角色、显示名或启停状态; 未提供字段保持不变."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=100)
+    role: Role | None = None
+    active: bool | None = None
