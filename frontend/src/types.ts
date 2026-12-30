@@ -237,7 +237,7 @@ export interface InventoryBatchResponse {
 }
 
 // 独立审计中心使用的跨领域事件字段, 与后端 /api/v1/audit-events 保持一致.
-export type AuditDomain = "review" | "execution" | "inventory" | "rules";
+export type AuditDomain = "review" | "execution" | "inventory" | "rules" | "auth";
 
 export interface AuditEvent {
   /** 跨领域稳定编号, 例如 inventory:12. */
@@ -246,7 +246,7 @@ export interface AuditEvent {
   event_type: string;
   actor: string;
   occurred_at: string;
-  resource_type: "listing_task" | "platform_execution" | "inventory_rule";
+  resource_type: "listing_task" | "platform_execution" | "inventory_rule" | "auth_account";
   resource_id: string;
   listing_task_id: string | null;
   resource_name: string;
@@ -326,4 +326,17 @@ export interface AuthSession {
   /** 仅保存在页面内存并随写请求发送, 不写入浏览器本地存储. */
   csrf_token: string;
   expires_at: string;
+}
+
+export interface UserCreateInput {
+  username: string;
+  display_name: string;
+  password: string;
+  role: UserRole;
+}
+
+export interface UserUpdateInput {
+  display_name?: string;
+  role?: UserRole;
+  active?: boolean;
 }

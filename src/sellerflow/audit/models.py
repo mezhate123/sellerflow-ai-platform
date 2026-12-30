@@ -14,6 +14,7 @@ class AuditDomain(StrEnum):
     EXECUTION = "execution"
     INVENTORY = "inventory"
     RULES = "rules"
+    AUTH = "auth"
 
 
 class AuditEventQuery(BaseModel):
@@ -60,7 +61,7 @@ class AuditEvent(BaseModel):
     event_type: str
     actor: str
     occurred_at: datetime
-    resource_type: Literal["listing_task", "platform_execution", "inventory_rule"]
+    resource_type: Literal["listing_task", "platform_execution", "inventory_rule", "auth_account"]
     resource_id: str
     listing_task_id: str | None = None
     resource_name: str

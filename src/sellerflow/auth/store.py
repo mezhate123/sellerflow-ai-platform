@@ -10,8 +10,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from sellerflow.auth.errors import InvalidCredentialsError, UserAlreadyExistsError
-from sellerflow.auth.models import Role, SessionGrant, SessionRecord, User
+from sellerflow.auth.errors import (
+    InvalidCredentialsError,
+    LastAdminProtectionError,
+    UserAlreadyExistsError,
+    UserNotFoundError,
+)
+from sellerflow.auth.models import Role, SessionGrant, SessionRecord, User, UserUpdateRequest
 from sellerflow.auth.password import hash_password, validate_password_strength, verify_password
 
 _USERNAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{2,49}$")
@@ -37,6 +42,23 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     FOREIGN KEY (user_id) REFERENCES auth_users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id, expires_at DESC);
+CREATE TABLE IF NOT EXISTS auth_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    target_user_id TEXT,
+    target_username TEXT NOT NULL,
+    target_display_name TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_events_occurred ON auth_events(occurred_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS auth_login_attempts (
+    attempt_key TEXT PRIMARY KEY,
+    failure_count INTEGER NOT NULL,
+    first_failed_at TEXT NOT NULL,
+    locked_until TEXT
+);
 """
 
 
@@ -186,6 +208,175 @@ class AuthStore:
                 "AND revoked_at IS NULL",
                 (_now().isoformat(), _digest(token)),
             )
+
+    def list_users(self) -> list[User]:
+        """按创建时间返回全部账号, 供管理员页面查看角色与启停状态."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM auth_users ORDER BY created_at, username"
+            ).fetchall()
+        return [self._build_user(row) for row in rows]
+
+    def update_user(self, user_id: str, update: UserUpdateRequest, actor: str) -> User:
+        """更新角色、显示名或启停状态, 禁止停用或降级最后一个启用管理员."""
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT * FROM auth_users WHERE id = ?", (user_id,)
+                ).fetchone()
+                if row is None:
+                    raise UserNotFoundError("账号不存在")
+                old_role = Role(str(row["role"]))
+                old_active = bool(row["active"])
+                new_role = update.role if update.role is not None else old_role
+                new_active = update.active if update.active is not None else old_active
+                new_display = update.display_name or str(row["display_name"])
+                if (
+                    old_role is Role.ADMIN
+                    and old_active
+                    and (new_role is not Role.ADMIN or not new_active)
+                ):
+                    other_admins = connection.execute(
+                        "SELECT COUNT(*) AS total FROM auth_users WHERE role = 'admin' "
+                        "AND active = 1 AND id != ?",
+                        (user_id,),
+                    ).fetchone()
+                    if other_admins is None or int(other_admins["total"]) == 0:
+                        raise LastAdminProtectionError("不能停用或降级最后一个启用的管理员")
+                try:
+                    connection.execute(
+                        "UPDATE auth_users SET display_name = ?, role = ?, active = ?, "
+                        "updated_at = ? WHERE id = ?",
+                        (
+                            new_display,
+                            new_role.value,
+                            1 if new_active else 0,
+                            _now().isoformat(),
+                            user_id,
+                        ),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise UserAlreadyExistsError("显示名已存在") from exc
+                active_label = "启用" if new_active else "停用"
+                detail = f"显示名 {new_display}; 角色 {new_role.value}; {active_label}"
+                self._insert_event(
+                    connection,
+                    "user_updated",
+                    actor,
+                    user_id,
+                    str(row["username"]),
+                    new_display,
+                    detail,
+                )
+                connection.execute("COMMIT")
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+        return self._get_user(user_id)
+
+    def record_event(
+        self,
+        event_type: str,
+        actor: str,
+        target_user_id: str | None,
+        target_username: str,
+        target_display_name: str,
+        detail: str,
+    ) -> None:
+        """追加认证或账号管理事件, 详情不得包含密码、Cookie 或原始令牌."""
+        with self._connection() as connection:
+            self._insert_event(
+                connection,
+                event_type,
+                actor,
+                target_user_id,
+                target_username,
+                target_display_name,
+                detail,
+            )
+
+    def login_retry_after(self, attempt_key: str) -> int:
+        """返回登录锁定的剩余秒数, 未锁定或已过期时返回零."""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT locked_until FROM auth_login_attempts WHERE attempt_key = ?",
+                (_digest(attempt_key),),
+            ).fetchone()
+        if row is None or row["locked_until"] is None:
+            return 0
+        remaining = (datetime.fromisoformat(str(row["locked_until"])) - _now()).total_seconds()
+        return max(0, int(remaining))
+
+    def record_login_failure(self, attempt_key: str) -> int:
+        """记录失败次数; 15 分钟窗口内累计 5 次后锁定 15 分钟并返回剩余秒数."""
+        key = _digest(attempt_key)
+        now = _now()
+        window_start = now - timedelta(minutes=15)
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT * FROM auth_login_attempts WHERE attempt_key = ?", (key,)
+                ).fetchone()
+                count = 1
+                if (
+                    row is not None
+                    and datetime.fromisoformat(str(row["first_failed_at"])) > window_start
+                ):
+                    count = int(row["failure_count"]) + 1
+                locked_until = now + timedelta(minutes=15) if count >= 5 else None
+                connection.execute(
+                    "INSERT INTO auth_login_attempts "
+                    "(attempt_key, failure_count, first_failed_at, locked_until) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT(attempt_key) DO UPDATE SET "
+                    "failure_count = excluded.failure_count, "
+                    "first_failed_at = excluded.first_failed_at, "
+                    "locked_until = excluded.locked_until",
+                    (
+                        key,
+                        count,
+                        now.isoformat(),
+                        locked_until.isoformat() if locked_until else None,
+                    ),
+                )
+                connection.execute("COMMIT")
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+        return 900 if locked_until is not None else 0
+
+    def clear_login_failures(self, attempt_key: str) -> None:
+        """成功登录后清除该账号与来源组合的失败计数."""
+        with self._connection() as connection:
+            connection.execute(
+                "DELETE FROM auth_login_attempts WHERE attempt_key = ?", (_digest(attempt_key),)
+            )
+
+    @staticmethod
+    def _insert_event(
+        connection: sqlite3.Connection,
+        event_type: str,
+        actor: str,
+        target_user_id: str | None,
+        target_username: str,
+        target_display_name: str,
+        detail: str,
+    ) -> None:
+        """在当前连接中写入不可变认证事件."""
+        connection.execute(
+            "INSERT INTO auth_events (event_type, actor, target_user_id, target_username, "
+            "target_display_name, occurred_at, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                event_type,
+                actor,
+                target_user_id,
+                target_username,
+                target_display_name,
+                _now().isoformat(),
+                detail,
+            ),
+        )
 
     @staticmethod
     def _build_user(row: sqlite3.Row) -> User:

@@ -20,6 +20,9 @@ import type {
   ReviewDecisionRequest,
   SubmitListingRequest,
   TaskStatus,
+  AuthUser,
+  UserCreateInput,
+  UserUpdateInput,
 } from "./types";
 
 // 开发环境默认为空字符串, 请求 /api 会由 Vite 代理到 FastAPI; 部署时可用环境变量指定后端地址.
@@ -341,4 +344,25 @@ export async function getAuthSession(): Promise<AuthSession> {
 export async function logoutSession(): Promise<void> {
   await request<null>("/api/v1/auth/logout", { method: "POST" });
   rememberCsrfToken(null);
+}
+
+/** 管理员查询本地账号; 后端仍会拒绝非管理员调用. */
+export function listAuthUsers(): Promise<AuthUser[]> {
+  return request<AuthUser[]>("/api/v1/auth/users");
+}
+
+/** 管理员创建账号, 密码只随本次 HTTPS/本地请求发送. */
+export function createAuthUser(input: UserCreateInput): Promise<AuthUser> {
+  return request<AuthUser>("/api/v1/auth/users", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** 管理员调整账号角色、显示名或启停状态. */
+export function updateAuthUser(userId: string, input: UserUpdateInput): Promise<AuthUser> {
+  return request<AuthUser>(`/api/v1/auth/users/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
 }

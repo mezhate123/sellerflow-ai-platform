@@ -4,6 +4,7 @@ from sellerflow.audit.errors import AuditExportTooLargeError
 from sellerflow.audit.export import build_audit_csv
 from sellerflow.audit.models import AuditEventListResponse, AuditEventQuery
 from sellerflow.audit.store import AuditStore
+from sellerflow.auth.store import AuthStore
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.rules.store import InventoryRuleStore
@@ -29,6 +30,7 @@ class AuditService:
         self._rule_store = (
             rule_store if rule_store is not None else InventoryRuleStore(review_store.database_path)
         )
+        self._auth_store = AuthStore(review_store.database_path)
         self._store = store if store is not None else AuditStore(review_store.database_path)
 
     def list_events(self, query: AuditEventQuery) -> AuditEventListResponse:
@@ -36,6 +38,7 @@ class AuditService:
         self._review_store.ensure_schema()
         self._execution_store.ensure_schema()
         self._rule_store.ensure_schema()
+        self._auth_store.ensure_schema()
         return self._store.list_events(query)
 
     def export_csv(self, query: AuditEventQuery) -> bytes:

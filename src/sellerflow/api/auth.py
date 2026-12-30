@@ -2,16 +2,29 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Cookie, HTTPException, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 
-from sellerflow.auth.access import SESSION_COOKIE, authenticate_request
-from sellerflow.auth.errors import InvalidCredentialsError
-from sellerflow.auth.models import LoginRequest, SessionResponse
+from sellerflow.auth.access import SESSION_COOKIE, AccessControl, authenticate_request
+from sellerflow.auth.errors import (
+    InvalidCredentialsError,
+    LastAdminProtectionError,
+    UserAlreadyExistsError,
+    UserNotFoundError,
+)
+from sellerflow.auth.models import (
+    LoginRequest,
+    Permission,
+    SessionResponse,
+    User,
+    UserCreateRequest,
+    UserUpdateRequest,
+)
 from sellerflow.auth.store import AuthStore
 
 
 def create_auth_router(
     store: AuthStore,
+    access: AccessControl,
     *,
     session_ttl_seconds: int = 43_200,
     cookie_secure: bool = False,
@@ -20,16 +33,50 @@ def create_auth_router(
     router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
     @router.post("/login", response_model=SessionResponse, summary="登录本地账号")
-    def login(request: LoginRequest, response: Response) -> SessionResponse:
+    def login(request: LoginRequest, http_request: Request, response: Response) -> SessionResponse:
         """验证密码并签发随机会话; 失败统一返回 401, 不泄露账号是否存在."""
+        # 仅使用直连客户端地址, 不信任任意 X-Forwarded-For, 避免攻击者伪造来源绕过限流.
+        client = http_request.client.host if http_request.client is not None else "unknown"
+        attempt_key = f"{request.username.strip().lower()}:{client}"
+        retry_after = store.login_retry_after(attempt_key)
+        if retry_after > 0:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="登录失败次数过多, 请稍后再试",
+                headers={"Retry-After": str(retry_after)},
+            )
         try:
             user = store.authenticate(request.username, request.password)
         except InvalidCredentialsError as exc:
+            locked_seconds = store.record_login_failure(attempt_key)
+            store.record_event(
+                "login_failed",
+                request.username.strip().lower(),
+                None,
+                request.username.strip().lower(),
+                "未验证登录用户",
+                "凭据无效或账号已停用",
+            )
+            if locked_seconds > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="登录失败次数过多, 请稍后再试",
+                    headers={"Retry-After": str(locked_seconds)},
+                ) from exc
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=str(exc),
             ) from exc
         grant = store.create_session(user, ttl_seconds=session_ttl_seconds)
+        store.clear_login_failures(attempt_key)
+        store.record_event(
+            "login_succeeded",
+            user.audit_actor,
+            user.id,
+            user.username,
+            user.display_name,
+            "本地密码登录成功",
+        )
         response.set_cookie(
             key=SESSION_COOKIE,
             value=grant.token,
@@ -65,11 +112,74 @@ def create_auth_router(
         session_token: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
     ) -> Response:
         """校验 CSRF 后撤销服务端会话并清除浏览器 Cookie."""
-        authenticate_request(store, request, session_token)
+        record = authenticate_request(store, request, session_token)
         if session_token is not None:
             store.revoke_session(session_token)
+        store.record_event(
+            "logout",
+            record.user.audit_actor,
+            record.user.id,
+            record.user.username,
+            record.user.display_name,
+            "用户主动注销",
+        )
         response.delete_cookie(SESSION_COOKIE, path="/", samesite="lax", secure=cookie_secure)
         response.status_code = status.HTTP_204_NO_CONTENT
         return response
+
+    return router
+
+
+def create_user_admin_router(store: AuthStore, access: AccessControl) -> APIRouter:
+    """创建仅管理员可用的账号管理接口, 所有变更写入认证审计."""
+    router = APIRouter(prefix="/api/v1/auth/users", tags=["auth-users"])
+
+    @router.get("", response_model=list[User], summary="查看本地账号")
+    def list_users(
+        user: Annotated[User, Depends(access.require(Permission.USERS_MANAGE))],
+    ) -> list[User]:
+        """返回公开用户字段, 不包含密码哈希或会话信息."""
+        del user
+        return store.list_users()
+
+    @router.post(
+        "", response_model=User, status_code=status.HTTP_201_CREATED, summary="创建本地账号"
+    )
+    def create_user(
+        request: UserCreateRequest,
+        actor: Annotated[User, Depends(access.require(Permission.USERS_MANAGE))],
+    ) -> User:
+        """创建账号并记录创建人; 密码不会进入事件详情或响应."""
+        try:
+            created = store.create_user(
+                request.username, request.display_name, request.password, request.role
+            )
+        except (ValueError, UserAlreadyExistsError) as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        store.record_event(
+            "user_created",
+            actor.audit_actor,
+            created.id,
+            created.username,
+            created.display_name,
+            f"创建账号, 角色 {created.role.value}",
+        )
+        return created
+
+    @router.patch("/{user_id}", response_model=User, summary="更新账号角色与状态")
+    def update_user(
+        user_id: str,
+        request: UserUpdateRequest,
+        actor: Annotated[User, Depends(access.require(Permission.USERS_MANAGE))],
+    ) -> User:
+        """调整角色、显示名或启停状态, 最后一名启用管理员受保护."""
+        try:
+            return store.update_user(user_id, request, actor.audit_actor)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except LastAdminProtectionError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except UserAlreadyExistsError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     return router

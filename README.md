@@ -107,7 +107,9 @@ uv run python -m sellerflow.auth.cli create-user --username admin --display-name
 
 角色包括 `admin`（全部权限）、`reviewer`（起草、编辑和审核）、`operator`（sandbox 执行与库存写入）和 `auditor`（只读及审计）。登录页不保存密码；会话 Cookie 设置为 HttpOnly 和 SameSite=Lax，写请求还需携带页面内存中的 CSRF 令牌。所有业务写接口用服务端身份覆盖请求体中的操作人，最近修改草稿的人不能批准自己的修改。
 
-本地 HTTP 调试保持 `SELLERFLOW_COOKIE_SECURE=false`；生产 HTTPS 部署必须设为 `true`。当前是单机 SQLite 认证基线，登录限流、账号管理界面、外部身份、多租户、生产数据库备份和正式部署尚未完成。
+同一账号与直连来源在 15 分钟内连续失败 5 次会锁定 15 分钟，正确密码在锁定期内也不能绕过。管理员可在“账号管理”页面或 `/api/v1/auth/users` 创建、启停和调整角色；最后一名启用管理员不能被停用或降级。登录、注销和账号变更进入统一审计，密码和原始令牌不会进入事件。
+
+本地 HTTP 调试保持 `SELLERFLOW_COOKIE_SECURE=false`；生产 HTTPS 部署必须设为 `true`。当前是单机 SQLite 认证基线，外部身份、多租户、密码自助重置、生产数据库备份和正式部署尚未完成。
 
 执行中心还提供库存规则演练：模拟库存为 0 时自动暂停可售商品；补货大于 0 时只恢复由库存规则暂停的商品。人工暂停不会被补货自动恢复。库存上报 `POST /api/v1/executions/{id}/inventory` 保存数量、幂等键、操作人和审计事件，自动动作使用派生幂等键并复用失败与对账机制。当前库存是人工模拟，不来自真实 ERP 或仓库。
 
