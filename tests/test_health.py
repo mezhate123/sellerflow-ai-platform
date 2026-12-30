@@ -5,6 +5,8 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 
+import sellerflow.main as main_module
+from sellerflow.database import DatabaseTarget
 from sellerflow.main import app
 
 
@@ -30,3 +32,21 @@ async def test_ready_returns_ok(client: httpx.AsyncClient) -> None:
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+async def test_ready_returns_503_when_database_is_unavailable(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """数据库不可用时就绪接口返回 503, 存活接口仍保持正常."""
+
+    def unavailable(_target: DatabaseTarget) -> str:
+        """模拟数据库连接失败."""
+        return "数据库暂时不可用"
+
+    monkeypatch.setattr(main_module, "database_readiness_error", unavailable)
+
+    response = await client.get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "数据库暂时不可用"
+    assert (await client.get("/health/live")).status_code == 200

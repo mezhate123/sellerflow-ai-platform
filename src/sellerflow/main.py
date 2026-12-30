@@ -3,7 +3,7 @@
 import os
 from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel
 
 from sellerflow import __version__
@@ -15,6 +15,7 @@ from sellerflow.api.listing_drafts import create_listing_draft_router
 from sellerflow.audit.service import AuditService
 from sellerflow.auth.access import AccessControl
 from sellerflow.auth.store import AuthStore
+from sellerflow.database import database_readiness_error
 from sellerflow.execution.sandbox import PlatformAdapter, SandboxPlatformAdapter
 from sellerflow.execution.service import PlatformExecutionService
 from sellerflow.execution.store import ExecutionStore
@@ -70,7 +71,13 @@ def create_app(
 
     @application.get("/health/ready", response_model=HealthResponse, tags=["health"])
     async def ready() -> HealthResponse:
-        """就绪检查: 当前版本不依赖外部资源, 因此启动后即可接收请求."""
+        """就绪检查: 数据库可访问且 PostgreSQL 迁移为当前版本时才接收业务流量."""
+        error = database_readiness_error(database_target)
+        if error is not None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=error,
+            )
         return HealthResponse()
 
     return application
