@@ -10,6 +10,7 @@ import {
   reconcileExecution,
   saveListingDraft,
   submitListingReview,
+  updateExecutionInventory,
 } from "../api";
 import type { ListingDraft } from "../types";
 
@@ -127,6 +128,21 @@ describe("审核工作台 API 客户端", () => {
     expect(JSON.parse(String(reconcileCall[1].body))).toEqual({
       idempotency_key: "reconcile-key-1",
       actor: "主管李",
+    });
+  });
+
+  it("库存规则上报提交数量、幂等键和操作人", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await updateExecutionInventory("exec-1", 0, "stock-zero", "ERP同步");
+
+    const call = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(call[0]).toBe("/api/v1/executions/exec-1/inventory");
+    expect(JSON.parse(String(call[1].body))).toEqual({
+      quantity: 0,
+      idempotency_key: "stock-zero",
+      actor: "ERP同步",
     });
   });
 });

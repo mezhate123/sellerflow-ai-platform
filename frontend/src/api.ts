@@ -201,3 +201,23 @@ export function resumeExecution(executionId: string, key: string, actor: string)
 export function reconcileExecution(executionId: string, key: string, actor: string): Promise<ExecutionDetail> {
   return executeAction(executionId, "reconcile", key, actor);
 }
+
+/** 上报库存事实并执行确定性上下架规则. */
+export function updateExecutionInventory(
+  executionId: string,
+  quantity: number,
+  idempotencyKey: string,
+  actor: string,
+): Promise<ExecutionDetail> {
+  return request<ExecutionDetail>(
+    `/api/v1/executions/${encodeURIComponent(executionId)}/inventory`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        quantity,
+        idempotency_key: idempotencyKey,
+        actor,
+      }),
+    },
+  );
+}

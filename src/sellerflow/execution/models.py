@@ -57,6 +57,12 @@ class ExecutionActionRequest(BaseModel):
     actor: str = Field(min_length=1, max_length=100)
 
 
+class InventoryUpdateRequest(ExecutionActionRequest):
+    """上报商品库存并触发确定性上下架规则."""
+
+    quantity: int = Field(ge=0, le=10_000_000)
+
+
 class ExecutionAuditEvent(BaseModel):
     """平台执行过程中追加的不可变审计事件."""
 
@@ -92,6 +98,8 @@ class ExecutionDetail(BaseModel):
     status: ExecutionStatus
     actor: str
     last_error: str | None
+    inventory_quantity: int | None
+    paused_by_inventory: bool
     created_at: datetime
     updated_at: datetime
     actions: list[ExecutionActionRecord]
