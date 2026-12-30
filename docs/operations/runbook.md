@@ -158,6 +158,8 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 
 当前只装配 `sandbox` 模拟平台，不接收真实店铺凭据。先在工作台把一条审核任务“通过”，然后打开 `http://127.0.0.1:8000/docs`：
 
+浏览器验证路径：打开 `http://127.0.0.1:5173`，在顶部进入“平台执行中心”，选择已批准草稿并点击“提交到模拟平台”。页面会显示 `SANDBOX · 模拟平台`、外部编号和当前状态；处于可售时可暂停，暂停后可恢复，处于待对账时必须点击“读回平台结果并核账”。下方可查看每次幂等动作和审计时间线。
+
 1. `POST /api/v1/executions/listings`，提交 `listing_task_id`、`platform: sandbox`、唯一的 `idempotency_key`、`actor`；应进入 `active` 并返回 `sandbox-` 外部编号。
 2. 相同幂等键重复提交返回同一执行编号，不产生第二次模拟平台效果。
 3. `POST /api/v1/executions/{id}/pause` 应经过 `pausing` 后确认 `paused`；`resume` 恢复 `active`。

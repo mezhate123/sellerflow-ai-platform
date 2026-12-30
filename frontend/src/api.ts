@@ -2,11 +2,15 @@
 import type {
   CreateTaskInput,
   DraftEditRequest,
+  ExecutionActionRequest,
+  ExecutionDetail,
+  ExecutionListResponse,
   ListingDraft,
   ListingTaskDetail,
   ListingTaskListResponse,
   ReviewAction,
   ReviewDecisionRequest,
+  SubmitListingRequest,
   TaskStatus,
 } from "./types";
 
@@ -143,4 +147,57 @@ export function submitListingReview(
 /** 把 unknown 异常转换为页面可以显示的中文消息. */
 export function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "操作失败, 请稍后重试";
+}
+
+/** 查询平台执行任务列表, 当前均为受控 sandbox 执行记录. */
+export function listExecutions(limit = 50, offset = 0): Promise<ExecutionListResponse> {
+  const search = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  return request<ExecutionListResponse>(`/api/v1/executions?${search.toString()}`);
+}
+
+/** 将已批准草稿提交到模拟平台, 幂等键用于安全重试. */
+export function submitListingToPlatform(
+  listingTaskId: string,
+  idempotencyKey: string,
+  actor: string,
+): Promise<ExecutionDetail> {
+  const body: SubmitListingRequest = {
+    listing_task_id: listingTaskId,
+    platform: "sandbox",
+    idempotency_key: idempotencyKey,
+    actor,
+  };
+  return request<ExecutionDetail>("/api/v1/executions/listings", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** 对执行任务发送暂停、恢复或对账动作. */
+function executeAction(
+  executionId: string,
+  action: "pause" | "resume" | "reconcile",
+  idempotencyKey: string,
+  actor: string,
+): Promise<ExecutionDetail> {
+  const body: ExecutionActionRequest = { idempotency_key: idempotencyKey, actor };
+  return request<ExecutionDetail>(
+    `/api/v1/executions/${encodeURIComponent(executionId)}/${action}`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+/** 幂等暂停指定平台执行任务. */
+export function pauseExecution(executionId: string, key: string, actor: string): Promise<ExecutionDetail> {
+  return executeAction(executionId, "pause", key, actor);
+}
+
+/** 幂等恢复指定平台执行任务. */
+export function resumeExecution(executionId: string, key: string, actor: string): Promise<ExecutionDetail> {
+  return executeAction(executionId, "resume", key, actor);
+}
+
+/** 对未知平台结果执行读回对账. */
+export function reconcileExecution(executionId: string, key: string, actor: string): Promise<ExecutionDetail> {
+  return executeAction(executionId, "reconcile", key, actor);
 }
