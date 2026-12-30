@@ -225,7 +225,7 @@ docker exec sellerflow-postgres pg_dump -U sellerflow -d sellerflow --format=cus
 docker cp sellerflow-postgres:/tmp/sellerflow.dump .\artifacts\sellerflow.dump
 ```
 
-当前备份为人工命令，尚未自动化，也没有完成恢复演练。连接失败时先确认容器健康、端口只绑定本机及 `.env` 中 URL 与 `POSTGRES_*` 一致；日志和命令输出不得打印完整数据库 URL。
+备份优先使用 `uv run python -m sellerflow.db_backup backup --keep 7`，生成带 SHA-256、Alembic 版本和逐表行数清单的自定义格式转储。恢复演练使用 `restore-verify <manifest> --target-database sellerflow_restore_verify`，工具拒绝覆盖原业务库并在校验通过后删除隔离库。当前仍需接入 Windows 计划任务实现定时自动执行。连接失败时先确认容器健康、端口只绑定本机及 `.env` 中 URL 与 `POSTGRES_*` 一致；日志和命令输出不得打印完整数据库 URL。
 
 数据库结构升级使用：
 

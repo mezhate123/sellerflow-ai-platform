@@ -140,7 +140,16 @@ uv run alembic current
 uv run python -m sellerflow.sqlite_to_postgres --source data/sellerflow.db
 ```
 
-迁移在单个 PostgreSQL 事务中复制固定表清单并逐表核对行数；目标表已有业务数据时会拒绝覆盖。迁移前建议停止旧服务并备份 `data/sellerflow.db`。数据库连接与迁移不会把密码写入日志。结构变更必须新增 Alembic revision，不能在已共享数据库上直接改表；自动备份与恢复演练仍需补齐。
+迁移在单个 PostgreSQL 事务中复制固定表清单并逐表核对行数；目标表已有业务数据时会拒绝覆盖。迁移前建议停止旧服务并备份 `data/sellerflow.db`。数据库连接与迁移不会把密码写入日志。结构变更必须新增 Alembic revision，不能在已共享数据库上直接改表。
+
+备份与隔离恢复校验：
+
+```powershell
+uv run python -m sellerflow.db_backup backup --keep 7
+uv run python -m sellerflow.db_backup restore-verify artifacts/backups/清单.json --target-database sellerflow_restore_verify
+```
+
+备份使用容器内 `pg_dump` 自定义格式，配套 JSON 清单包含 UTC 时间、Alembic revision、各表行数、大小和 SHA-256。恢复只允许 `sellerflow_restore_` 前缀的隔离库，校验通过后默认删除隔离库；已有目标必须显式 `--replace`。备份默认保留最近 7 份，尚未接入 Windows 计划任务，仍需配置定时执行。
 
 PostgreSQL 集成测试默认跳过，使用独立测试库时可以运行：
 
