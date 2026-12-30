@@ -1,0 +1,14 @@
+# <type>(<scope>): <中文摘要，不超过 50 个汉字>
+#
+# type 使用 feat / fix / docs / test / refactor / perf / build / ci / chore / revert
+# 冒号后的说明与以下正文全部使用中文。
+#
+# 为什么需要这次改动？
+#
+# 做了什么？
+#
+# 如何验证？
+#
+# 未验证什么或有什么风险？
+#
+# 删除本行及上方提示后再提交；破坏性变更使用 BREAKING CHANGE: 中文说明。
