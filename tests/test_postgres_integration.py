@@ -1,0 +1,199 @@
+"""PostgreSQL 集成测试: 仅在显式提供隔离测试库时运行, 普通 CI 不依赖外部容器."""
+
+import os
+
+import httpx
+import psycopg
+import pytest
+from psycopg import sql
+
+from sellerflow.auth.models import Role
+from sellerflow.auth.store import AuthStore
+from sellerflow.execution.sandbox import SandboxPlatformAdapter
+from sellerflow.execution.store import ExecutionStore
+from sellerflow.listing.models import (
+    DraftAttribute,
+    GeneratedListingContent,
+    GroundedText,
+    ListingDraft,
+    ListingFact,
+    ProductSource,
+)
+from sellerflow.listing.task_store import ReviewTaskStore
+from sellerflow.main import create_app
+
+TEST_DATABASE_URL = os.getenv("SELLERFLOW_TEST_DATABASE_URL")
+PASSWORD = "postgres-integration-password"
+SOURCE = {
+    "sku": "PG-BTL-001",
+    "product_name": "PostgreSQL 测试保温杯",
+    "target_marketplace": "amazon_us",
+    "source_text": "品牌: ExampleBrand\n材质: 304 stainless steel",
+}
+
+pytestmark = pytest.mark.skipif(
+    not TEST_DATABASE_URL,
+    reason="设置 SELLERFLOW_TEST_DATABASE_URL 后才运行 PostgreSQL 集成测试",
+)
+
+
+class FakeGenerator:
+    """返回可核验固定草稿, 不访问真实模型."""
+
+    @property
+    def model_name(self) -> str:
+        """返回固定模型名称."""
+        return "postgres-fake-model"
+
+    async def generate(self, source: ProductSource) -> GeneratedListingContent:
+        """生成与原文一致的简单事实和草稿."""
+        del source
+        return GeneratedListingContent(
+            facts=[
+                ListingFact(field="brand", value="ExampleBrand", evidence="品牌: ExampleBrand"),
+                ListingFact(
+                    field="material",
+                    value="304 stainless steel",
+                    evidence="材质: 304 stainless steel",
+                ),
+            ],
+            draft=ListingDraft(
+                title=GroundedText(text="ExampleBrand Bottle", source_fields=["brand"]),
+                key_points=[GroundedText(text="Steel bottle.", source_fields=["material"])],
+                description=GroundedText(text="A steel bottle.", source_fields=["material"]),
+                search_terms=["steel bottle"],
+                attributes=[
+                    DraftAttribute(
+                        name="material", value="304 stainless steel", source_fields=["material"]
+                    )
+                ],
+            ),
+        )
+
+
+def reset_database(url: str) -> None:
+    """清空隔离测试库中的业务表, 防止测试数据或序列影响结果."""
+    tables = [
+        "auth_login_attempts",
+        "auth_events",
+        "auth_sessions",
+        "auth_users",
+        "inventory_rule_versions",
+        "audit_events",
+        "inventory_observations",
+        "execution_events",
+        "execution_actions",
+        "platform_executions",
+        "listing_task_events",
+        "listing_task_versions",
+        "listing_tasks",
+    ]
+    with psycopg.connect(url, autocommit=True) as connection:
+        for table in tables:
+            connection.execute(
+                sql.SQL("DROP TABLE IF EXISTS {} CASCADE").format(sql.Identifier(table))
+            )
+
+
+@pytest.mark.asyncio
+async def test_postgres_full_business_flow_uses_real_database() -> None:
+    """真实 PostgreSQL 完成建表、审核版本、审批、执行、库存、规则和审计链路."""
+    assert TEST_DATABASE_URL is not None
+    reset_database(TEST_DATABASE_URL)
+    app = create_app(
+        generator=FakeGenerator(),
+        task_store=ReviewTaskStore(TEST_DATABASE_URL),
+        execution_store=ExecutionStore(TEST_DATABASE_URL),
+        platform_adapter=SandboxPlatformAdapter(),
+    )
+    auth = AuthStore(TEST_DATABASE_URL)
+    auth.create_user("pgadmin", "数据库管理员", PASSWORD, Role.ADMIN)
+    auth.create_user("pgreviewer", "数据库审核员", PASSWORD, Role.REVIEWER)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as admin:
+        login = await admin.post(
+            "/api/v1/auth/login", json={"username": "pgadmin", "password": PASSWORD}
+        )
+        assert login.status_code == 200
+        csrf = login.json()["csrf_token"]
+        created = await admin.post(
+            "/api/v1/listing-drafts", json=SOURCE, headers={"X-CSRF-Token": csrf}
+        )
+        assert created.status_code == 200
+        task = created.json()
+        edited_draft = dict(task["draft"])
+        edited_draft["title"] = {"text": "PostgreSQL Updated Bottle", "source_fields": ["brand"]}
+        edited = await admin.patch(
+            f"/api/v1/listing-drafts/{task['id']}",
+            json={"editor_name": "伪造", "draft": edited_draft},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert edited.status_code == 200
+        assert edited.json()["history"][-1]["actor"] == "数据库管理员 (pgadmin)"
+        self_approval = await admin.post(
+            f"/api/v1/listing-drafts/{task['id']}/review",
+            json={"action": "approve", "reviewer_name": "伪造"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert self_approval.status_code == 409
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as reviewer:
+        login = await reviewer.post(
+            "/api/v1/auth/login", json={"username": "pgreviewer", "password": PASSWORD}
+        )
+        reviewer_csrf = login.json()["csrf_token"]
+        approved = await reviewer.post(
+            f"/api/v1/listing-drafts/{task['id']}/review",
+            json={"action": "approve", "reviewer_name": "伪造"},
+            headers={"X-CSRF-Token": reviewer_csrf},
+        )
+        assert approved.status_code == 200
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as admin:
+        login = await admin.post(
+            "/api/v1/auth/login", json={"username": "pgadmin", "password": PASSWORD}
+        )
+        csrf = login.json()["csrf_token"]
+        submitted = await admin.post(
+            "/api/v1/executions/listings",
+            json={
+                "listing_task_id": task["id"],
+                "platform": "sandbox",
+                "idempotency_key": "pg-submit",
+                "actor": "伪造",
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert submitted.status_code == 200
+        execution_id = submitted.json()["id"]
+        paused = await admin.post(
+            f"/api/v1/executions/{execution_id}/inventory",
+            json={"quantity": 0, "idempotency_key": "pg-stock", "actor": "伪造"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert paused.json()["status"] == "paused"
+        rule = await admin.put(
+            "/api/v1/inventory-rules/sandbox-low-stock-pause",
+            json={
+                "expected_version": 1,
+                "enabled": True,
+                "threshold": 2,
+                "actor": "伪造",
+                "reason": "PostgreSQL 集成验证",
+                "idempotency_key": "pg-rule-update",
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert rule.status_code == 200
+        assert rule.json()["current"]["version"] == 2
+        audit = await admin.get("/api/v1/audit-events", params={"limit": 100})
+        assert audit.status_code == 200
+        assert audit.json()["total"] >= 10
+        domains = {item["domain"] for item in audit.json()["items"]}
+        assert {"review", "execution", "inventory", "rules", "auth"}.issubset(domains)
+    reset_database(TEST_DATABASE_URL)

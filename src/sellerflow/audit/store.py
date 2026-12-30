@@ -5,10 +5,10 @@ import sqlite3
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime
-from pathlib import Path
 from typing import Literal, cast
 
 from sellerflow.audit.models import AuditDomain, AuditEvent, AuditEventListResponse, AuditEventQuery
+from sellerflow.database import DatabaseTarget, database_connection
 
 # 三类事件使用同一组字段对齐. 库存上报的执行域副本会被排除, 统一归入 inventory, 避免重复计数.
 _UNIFIED_EVENTS_SQL = """
@@ -25,9 +25,9 @@ SELECT
     t.sku AS sku,
     NULL AS external_id,
     e.version AS version,
-    NULL AS quantity,
-    NULL AS threshold,
-    NULL AS rule_enabled,
+    CAST(NULL AS INTEGER) AS quantity,
+    CAST(NULL AS INTEGER) AS threshold,
+    CAST(NULL AS INTEGER) AS rule_enabled,
     CASE e.event_type
         WHEN 'created' THEN '创建审核任务'
         WHEN 'draft_edited' THEN '保存人工修改草稿'
@@ -60,10 +60,10 @@ SELECT
     COALESCE(t.product_name, pe.sku) AS resource_name,
     pe.sku AS sku,
     pe.external_id AS external_id,
-    NULL AS version,
-    NULL AS quantity,
-    NULL AS threshold,
-    NULL AS rule_enabled,
+    CAST(NULL AS INTEGER) AS version,
+    CAST(NULL AS INTEGER) AS quantity,
+    CAST(NULL AS INTEGER) AS threshold,
+    CAST(NULL AS INTEGER) AS rule_enabled,
     CASE e.event_type
         WHEN 'submission_requested' THEN '提交已批准草稿'
         WHEN 'submission_confirmed' THEN '模拟平台提交已确认'
@@ -103,10 +103,10 @@ SELECT
     COALESCE(t.product_name, pe.sku) AS resource_name,
     pe.sku AS sku,
     pe.external_id AS external_id,
-    NULL AS version,
+    CAST(NULL AS INTEGER) AS version,
     i.quantity AS quantity,
-    NULL AS threshold,
-    NULL AS rule_enabled,
+    CAST(NULL AS INTEGER) AS threshold,
+    CAST(NULL AS INTEGER) AS rule_enabled,
     '上报库存' AS summary,
     NULL AS raw_detail,
     CAST(i.quantity AS TEXT) AS search_text
@@ -129,7 +129,7 @@ SELECT
     NULL AS sku,
     NULL AS external_id,
     r.version AS version,
-    NULL AS quantity,
+    CAST(NULL AS INTEGER) AS quantity,
     r.threshold AS threshold,
     r.enabled AS rule_enabled,
     CASE r.version WHEN 1 THEN '初始化库存规则配置' ELSE '更新库存规则配置' END AS summary,
@@ -152,10 +152,10 @@ SELECT
     e.target_display_name AS resource_name,
     NULL AS sku,
     NULL AS external_id,
-    NULL AS version,
-    NULL AS quantity,
-    NULL AS threshold,
-    NULL AS rule_enabled,
+    CAST(NULL AS INTEGER) AS version,
+    CAST(NULL AS INTEGER) AS quantity,
+    CAST(NULL AS INTEGER) AS threshold,
+    CAST(NULL AS INTEGER) AS rule_enabled,
     CASE e.event_type
         WHEN 'login_succeeded' THEN '登录成功'
         WHEN 'login_failed' THEN '登录失败'
@@ -182,19 +182,14 @@ _DRAFT_FIELD_LABELS = {
 class AuditStore:
     """以只读连接检索审核、执行和库存事件, 不从展示层反写业务表."""
 
-    def __init__(self, database_path: Path) -> None:
-        self._database_path = database_path
+    def __init__(self, database_path: DatabaseTarget) -> None:
+        self._database_target = database_path
 
     @contextmanager
     def _connection(self) -> Generator[sqlite3.Connection, None, None]:
         """打开禁止写入的 SQLite 连接, 让审计查询无法误改原始证据."""
-        connection = sqlite3.connect(self._database_path, timeout=5.0, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA query_only = ON")
-        try:
+        with database_connection(self._database_target, read_only=True) as connection:
             yield connection
-        finally:
-            connection.close()
 
     def list_events(self, query: AuditEventQuery) -> AuditEventListResponse:
         """按筛选条件统一排序和分页, 总数与列表在同一数据库快照式查询流程内计算."""

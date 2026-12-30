@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from sellerflow.database import DatabaseTarget, database_connection, is_postgres_target
 from sellerflow.execution.errors import (
     ExecutionNotFoundError,
     IdempotencyConflictError,
@@ -94,13 +95,18 @@ def _now() -> str:
 class ExecutionStore:
     """保存本地执行意图、每个幂等动作和不可变审计事件."""
 
-    def __init__(self, database_path: Path) -> None:
-        self._database_path = database_path
+    def __init__(self, database_path: DatabaseTarget) -> None:
+        self._database_target = database_path
 
     @property
     def database_path(self) -> Path:
         """返回数据库路径供测试和运行手册确认存储位置."""
-        return self._database_path
+        return Path(self._database_target)
+
+    @property
+    def database_target(self) -> DatabaseTarget:
+        """返回与其他领域共享的 SQLite 路径或 PostgreSQL URL."""
+        return self._database_target
 
     def ensure_schema(self) -> None:
         """在只读审计查询前初始化执行、动作、事件和库存观察表."""
@@ -110,16 +116,12 @@ class ExecutionStore:
     @contextmanager
     def _connection(self) -> Generator[sqlite3.Connection, None, None]:
         """打开连接并确保执行相关表存在."""
-        self._database_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self._database_path, timeout=5.0, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        try:
+        with database_connection(self._database_target) as connection:
             connection.executescript(_SCHEMA)
-            self._migrate(connection)
+            # PostgreSQL 新库由完整 CREATE TABLE 直接创建; 旧 SQLite 文件才需要补列迁移.
+            if not is_postgres_target(self._database_target):
+                self._migrate(connection)
             yield connection
-        finally:
-            connection.close()
 
     @staticmethod
     def _migrate(connection: sqlite3.Connection) -> None:

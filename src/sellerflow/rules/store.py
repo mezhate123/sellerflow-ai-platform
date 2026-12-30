@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sellerflow.database import DatabaseTarget, database_connection
 from sellerflow.rules.errors import (
     RuleIdempotencyConflictError,
     RuleNotFoundError,
@@ -43,29 +44,34 @@ def _now() -> str:
 class InventoryRuleStore:
     """保存规则版本并检查并发版本和幂等键, 配置历史只追加不覆盖."""
 
-    def __init__(self, database_path: Path) -> None:
-        self._database_path = database_path
+    def __init__(self, database_path: DatabaseTarget) -> None:
+        self._database_target = database_path
 
     @property
     def database_path(self) -> Path:
         """返回数据库路径, 供应用装配时确认各存储使用同一文件."""
-        return self._database_path
+        return Path(self._database_target)
+
+    @property
+    def database_target(self) -> DatabaseTarget:
+        """返回与其他领域共享的 SQLite 路径或 PostgreSQL URL."""
+        return self._database_target
 
     @contextmanager
     def _connection(self) -> Generator[sqlite3.Connection, None, None]:
         """确保规则版本表存在并返回启用外键的连接."""
-        self._database_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self._database_path, timeout=5.0, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        try:
+        with database_connection(self._database_target) as connection:
             connection.executescript(_SCHEMA)
             yield connection
-        finally:
-            connection.close()
+
+    def create_schema(self) -> None:
+        """只创建规则表结构, 不写默认数据; 供数据迁移先建空目标表."""
+        with self._connection():
+            pass
 
     def ensure_schema(self) -> None:
         """初始化规则表并写入默认版本, 让空库也有明确且可审计的规则基线."""
+        self.create_schema()
         with self._connection() as connection:
             existing = connection.execute(
                 "SELECT version FROM inventory_rule_versions WHERE rule_key = ? LIMIT 1",

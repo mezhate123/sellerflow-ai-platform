@@ -46,7 +46,7 @@ class PlatformExecutionService:
         self._rules = (
             rule_store
             if rule_store is not None
-            else InventoryRuleStore(execution_store.database_path)
+            else InventoryRuleStore(execution_store.database_target)
         )
 
     def list_executions(self, limit: int, offset: int) -> ExecutionListResponse:

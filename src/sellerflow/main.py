@@ -45,20 +45,17 @@ def create_app(
     )
     # 未传入任务存储时使用本地 SQLite 文件; 数据库只有真正发生请求时才会创建.
     review_store = task_store if task_store is not None else ReviewTaskStore.from_environment()
-    auth_store = AuthStore(review_store.database_path)
+    database_target = review_store.database_target
+    auth_store = AuthStore(database_target)
     auth_store.ensure_schema()
     access = AccessControl(auth_store, enabled=auth_enabled)
     application.include_router(create_auth_router(auth_store, access, cookie_secure=cookie_secure))
     application.include_router(create_user_admin_router(auth_store, access))
     application.include_router(create_listing_draft_router(listing_generator, review_store, access))
     # 执行表与审核任务共用 SQLite 文件, 当前只装配模拟平台, 不包含任何真实店铺凭据.
-    exec_store = (
-        execution_store
-        if execution_store is not None
-        else ExecutionStore(review_store.database_path)
-    )
+    exec_store = execution_store if execution_store is not None else ExecutionStore(database_target)
     adapter = platform_adapter if platform_adapter is not None else SandboxPlatformAdapter()
-    rule_store = InventoryRuleStore(review_store.database_path)
+    rule_store = InventoryRuleStore(database_target)
     execution_service = PlatformExecutionService(review_store, exec_store, adapter, rule_store)
     application.include_router(create_execution_router(execution_service, access))
     application.include_router(create_inventory_rule_router(rule_store, access))
