@@ -80,6 +80,7 @@ flowchart LR
 | `components/ReviewWorkspace.tsx` | 原文与事实依据、可编辑英文草稿、检查报告、人工审核面板和操作历史 |
 | `components/StatusBadge.tsx` | 待审核、已通过、已退回状态徽标 |
 | `components/ExecutionCenter.tsx` | 平台执行中心: 提交已批准草稿、暂停/恢复/对账、状态与失败原因、幂等动作和审计时间线 |
+| `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
 
 结构取舍记录在 `docs/adr/0003-internal-review-workbench.md`。
 

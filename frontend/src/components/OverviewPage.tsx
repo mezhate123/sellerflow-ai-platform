@@ -1,0 +1,165 @@
+// 运营总览: 用现有审核任务和执行记录计算全流程待办, 作为各业务页面的统一入口.
+import { useEffect, useState } from "react";
+
+import { getErrorMessage, listExecutions, listListingTasks } from "../api";
+import { executionStatusLabel, formatDateTime } from "../format";
+import type { ExecutionDetail, ListingTaskSummary, TaskStatus } from "../types";
+import StatusBadge from "./StatusBadge";
+
+interface OverviewPageProps {
+  /** 跳转到审核工作台并指定审核状态筛选. */
+  onOpenReview: (filter: TaskStatus) => void;
+  /** 跳转到平台执行中心. */
+  onOpenExecutions: () => void;
+}
+
+const ATTENTION_STATUSES = new Set(["submitting", "pausing", "resuming", "reconciling", "failed"]);
+
+/** 展示端到端运营流程、关键数量和需要处理的异常. */
+export default function OverviewPage({ onOpenReview, onOpenExecutions }: OverviewPageProps) {
+  const [tasks, setTasks] = useState<ListingTaskSummary[]>([]);
+  const [executions, setExecutions] = useState<ExecutionDetail[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  /** 并行读取全部审核摘要和平台执行记录, 汇总页面指标. */
+  async function load() {
+    setLoading(true);
+    setError(null);
+    try {
+      const [taskPage, executionPage] = await Promise.all([
+        listListingTasks(null, 100, 0),
+        listExecutions(100, 0),
+      ]);
+      setTasks(taskPage.items);
+      setExecutions(executionPage.items);
+    } catch (caught) {
+      setError(getErrorMessage(caught));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const pendingReview = tasks.filter((task) => task.status === "needs_review");
+  const approved = tasks.filter((task) => task.status === "approved");
+  const waitingExecution = approved.filter(
+    (task) => !executions.some((item) => item.listing_task_id === task.id && item.status !== "failed"),
+  );
+  const active = executions.filter((item) => item.status === "active");
+  const paused = executions.filter((item) => item.status === "paused");
+  const attention = executions.filter((item) => ATTENTION_STATUSES.has(item.status));
+  const autoPaused = paused.filter((item) => item.paused_by_inventory);
+
+  return (
+    <main className="overview-page">
+      <header className="overview-hero">
+        <div>
+          <p className="eyebrow">OPERATIONS OVERVIEW</p>
+          <h2>运营总览</h2>
+          <p>从商品资料、AI 起草、人工审核到平台执行与库存规则，一页看清当前待办和异常。</p>
+        </div>
+        <div className="overview-hero-actions">
+          <span className="sandbox-banner">当前执行：SANDBOX 模拟平台</span>
+          <button className="secondary-button" type="button" onClick={() => void load()} disabled={loading}>
+            {loading ? "刷新中…" : "刷新数据"}
+          </button>
+        </div>
+      </header>
+
+      {error ? <div className="action-error" role="alert">{error}</div> : null}
+
+      <section className="overview-metrics" aria-label="关键运营数量">
+        <Metric label="待人工审核" value={pendingReview.length} hint="等待运营核对和修改" tone="amber" />
+        <Metric label="已定稿待执行" value={waitingExecution.length} hint="审核通过但尚未提交平台" tone="blue" />
+        <Metric label="沙箱可售中" value={active.length} hint="模拟平台状态 active" tone="green" />
+        <Metric label="已暂停" value={paused.length} hint={`其中库存规则暂停 ${autoPaused.length}`} tone="red" />
+        <Metric label="需要关注" value={attention.length} hint="待对账、处理中或失败" tone="amber" />
+      </section>
+
+      <section className="overview-flow" aria-labelledby="flow-heading">
+        <div className="panel-head">
+          <div><p className="eyebrow">END-TO-END FLOW</p><h3 id="flow-heading">业务流程导航</h3></div>
+          <span className="panel-count">共 {tasks.length} 条审核任务 · {executions.length} 条执行任务</span>
+        </div>
+        <div className="flow-steps">
+          <article className="flow-step">
+            <span className="flow-number">01</span><h4>商品资料与 AI 起草</h4>
+            <p>提交 SKU、商品名称和供应商资料，AI 提取事实并生成英文草稿。</p>
+            <strong>{tasks.filter((task) => task.status === "returned").length} 条已退回 · {pendingReview.length} 条待审核</strong>
+            <button className="secondary-button" type="button" onClick={() => onOpenReview("needs_review")}>进入审核工作台</button>
+          </article>
+          <article className="flow-step">
+            <span className="flow-number">02</span><h4>人工审核与定稿</h4>
+            <p>对照原始资料、事实依据和检查报告，修改草稿、通过或退回。</p>
+            <strong>{approved.length} 条已通过 · {pendingReview.length} 条待处理</strong>
+            <button className="secondary-button" type="button" onClick={() => onOpenReview("approved")}>查看已通过</button>
+          </article>
+          <article className="flow-step">
+            <span className="flow-number">03</span><h4>平台执行与对账</h4>
+            <p>把内部定稿提交到模拟平台，读回外部编号，执行暂停、恢复或对账。</p>
+            <strong>{waitingExecution.length} 条待提交 · {attention.length} 条需关注</strong>
+            <button className="secondary-button" type="button" onClick={onOpenExecutions}>进入执行中心</button>
+          </article>
+          <article className="flow-step">
+            <span className="flow-number">04</span><h4>库存规则自动化</h4>
+            <p>库存为 0 自动暂停，补货只恢复规则暂停商品；支持批量 SKU 导入。</p>
+            <strong>{active.length} 条可售 · {autoPaused.length} 条由库存规则暂停</strong>
+            <button className="secondary-button" type="button" onClick={onOpenExecutions}>演练库存规则</button>
+          </article>
+        </div>
+      </section>
+
+      <div className="overview-lists">
+        <section className="panel">
+          <div className="panel-head"><div><p className="eyebrow">TODO</p><h3>待人工审核</h3></div><span className="panel-count">{pendingReview.length} 条</span></div>
+          {pendingReview.length === 0 ? <div className="check-ok">当前没有待审核任务</div> : null}
+          <div className="overview-list">
+            {pendingReview.slice(0, 5).map((task) => (
+              <button key={task.id} type="button" className="overview-row" onClick={() => onOpenReview("needs_review")}>
+                <div><strong>{task.product_name}</strong><span>{task.sku} · 草稿 v{task.current_version}</span></div>
+                <div className="overview-row-right"><StatusBadge status={task.status} /><small>缺失 {task.missing_fields.length} · 风险 {task.risk_finding_count}</small></div>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-head"><div><p className="eyebrow">EXECUTION WATCH</p><h3>执行任务与异常</h3></div><span className="panel-count">{executions.length} 条</span></div>
+          {executions.length === 0 ? <div className="check-ok">还没有平台执行任务</div> : null}
+          <div className="overview-list">
+            {executions.slice(0, 5).map((item) => (
+              <button key={item.id} type="button" className="overview-row" onClick={onOpenExecutions}>
+                <div><strong>{item.sku} · {executionStatusLabel(item.status)}</strong><span>{item.external_id ?? "等待平台外部编号"} · {formatDateTime(item.updated_at)}</span></div>
+                <div className="overview-row-right">{ATTENTION_STATUSES.has(item.status) ? <span className="count-chip danger">需关注</span> : <span className="count-chip ok">正常</span>}</div>
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+}
+
+interface MetricProps {
+  /** 指标中文名称. */
+  label: string;
+  /** 当前真实数量. */
+  value: number;
+  /** 指标解释. */
+  hint: string;
+  /** 卡片颜色语义. */
+  tone: "amber" | "blue" | "green" | "red";
+}
+
+/** 显示单个总览指标卡. */
+function Metric({ label, value, hint, tone }: MetricProps) {
+  return (
+    <article className={`overview-metric tone-${tone}`}>
+      <span>{label}</span><strong>{value}</strong><small>{hint}</small>
+    </article>
+  );
+}
