@@ -1,5 +1,11 @@
 // 页面展示用的中文标签和时间格式, 与后端枚举值保持稳定映射.
-import type { ReviewEventType, TaskStatus } from "./types";
+import type {
+  ExecutionActionStatus,
+  ExecutionActionType,
+  ExecutionStatus,
+  ReviewEventType,
+  TaskStatus,
+} from "./types";
 
 /** 审核任务状态的中文名称. */
 export const STATUS_LABELS: Record<TaskStatus, string> = {
@@ -109,4 +115,62 @@ export function sectionLabel(section: string): string {
     return `卖点 ${Number(pointMatch[1]) + 1}`;
   }
   return section;
+}
+
+/** 把平台执行状态转换为运营可读中文. */
+export function executionStatusLabel(status: ExecutionStatus): string {
+  const labels: Record<ExecutionStatus, string> = {
+    submitting: "提交中",
+    active: "可售中",
+    pausing: "暂停中",
+    paused: "已暂停",
+    resuming: "恢复中",
+    reconciling: "待对账",
+    failed: "执行失败",
+  };
+  return labels[status];
+}
+
+/** 返回平台动作类型的中文名称. */
+export function executionActionLabel(action: ExecutionActionType): string {
+  const labels: Record<ExecutionActionType, string> = {
+    submit_listing: "提交上架",
+    pause_listing: "暂停商品",
+    resume_listing: "恢复商品",
+    reconcile: "结果对账",
+  };
+  return labels[action];
+}
+
+/** 返回单个平台动作结果的中文名称. */
+export function executionActionStatusLabel(status: ExecutionActionStatus): string {
+  const labels: Record<ExecutionActionStatus, string> = {
+    pending: "处理中",
+    succeeded: "已确认",
+    failed: "失败",
+    unknown: "结果未知",
+  };
+  return labels[status];
+}
+
+/** 把后端审计事件编码转换为中文, 未登记事件保留原值. */
+export function executionEventLabel(eventType: string): string {
+  const labels: Record<string, string> = {
+    submission_requested: "已记录提交意图",
+    submission_confirmed: "提交成功并读回确认",
+    submission_failed: "提交被明确拒绝",
+    submission_unknown: "提交结果未知, 等待对账",
+    pause_requested: "已记录暂停意图",
+    pause_confirmed: "暂停成功并读回确认",
+    pause_failed: "暂停被明确拒绝",
+    pause_unknown: "暂停结果未知, 等待对账",
+    resume_requested: "已记录恢复意图",
+    resume_confirmed: "恢复成功并读回确认",
+    resume_failed: "恢复被明确拒绝",
+    resume_unknown: "恢复结果未知, 等待对账",
+    reconciliation_started: "开始读回平台状态",
+    reconciliation_completed: "对账完成",
+    reconciliation_deferred: "暂时无法读回, 继续待对账",
+  };
+  return labels[eventType] ?? eventType;
 }

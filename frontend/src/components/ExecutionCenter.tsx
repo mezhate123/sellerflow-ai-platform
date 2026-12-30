@@ -1,0 +1,253 @@
+// 平台执行中心: 在页面中操作 sandbox 提交、暂停、恢复、对账并查看审计时间线.
+import { useEffect, useRef, useState } from "react";
+
+import {
+  getErrorMessage,
+  listExecutions,
+  listListingTasks,
+  pauseExecution,
+  reconcileExecution,
+  resumeExecution,
+  submitListingToPlatform,
+} from "../api";
+import {
+  executionActionLabel,
+  executionActionStatusLabel,
+  executionEventLabel,
+  executionStatusLabel,
+  formatDateTime,
+} from "../format";
+import type { ExecutionDetail, ExecutionStatus, ListingTaskSummary } from "../types";
+
+interface ExecutionCenterProps {
+  /** 当前操作人, 与审核工作台共享, 用于后端审计. */
+  operator: string;
+  /** 修改当前操作人. */
+  onOperatorChange: (value: string) => void;
+}
+
+/** 生成带业务前缀的幂等键; 网络失败时沿用同一个键, 避免用户重试产生重复平台动作. */
+function createIdempotencyKey(prefix: string): string {
+  const random =
+    typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return `${prefix}-${random}`;
+}
+
+const UNCERTAIN: ExecutionStatus[] = ["submitting", "pausing", "resuming", "reconciling"];
+
+export default function ExecutionCenter({ operator, onOperatorChange }: ExecutionCenterProps) {
+  const [executions, setExecutions] = useState<ExecutionDetail[]>([]);
+  const [approvedTasks, setApprovedTasks] = useState<ListingTaskSummary[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // 幂等键只在成功收到后端响应后移除; 超时重试继续使用同一键.
+  const pendingKeys = useRef<Record<string, string>>({});
+
+  const selected = executions.find((item) => item.id === selectedId) ?? null;
+
+  /** 加载执行列表和已经审核通过的草稿. */
+  async function load() {
+    setLoading(true);
+    setError(null);
+    try {
+      const [executionPage, approvedPage] = await Promise.all([
+        listExecutions(),
+        listListingTasks("approved"),
+      ]);
+      setExecutions(executionPage.items);
+      setApprovedTasks(approvedPage.items);
+      setSelectedId((current) =>
+        current && executionPage.items.some((item) => item.id === current)
+          ? current
+          : (executionPage.items[0]?.id ?? null),
+      );
+      setSelectedTaskId((current) =>
+        current || (approvedPage.items[0]?.id ?? ""),
+      );
+    } catch (caught) {
+      setError(getErrorMessage(caught));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  /** 从待执行草稿中排除已经有有效平台任务的记录, 防止页面误重复提交. */
+  const availableTasks = approvedTasks.filter(
+    (task) => !executions.some((item) => item.listing_task_id === task.id && item.status !== "failed"),
+  );
+
+  /** 获取或创建某个操作的稳定幂等键. */
+  function keyFor(operation: string, prefix: string): string {
+    const existing = pendingKeys.current[operation];
+    if (existing) {
+      return existing;
+    }
+    const created = createIdempotencyKey(prefix);
+    pendingKeys.current[operation] = created;
+    return created;
+  }
+
+  /** 将选中已批准草稿提交到模拟平台. */
+  async function handleSubmit() {
+    if (!selectedTaskId || !operator.trim()) {
+      setError("请选择已批准草稿并填写当前操作人。");
+      return;
+    }
+    setBusy("submit");
+    setError(null);
+    setNotice(null);
+    const operation = `submit:${selectedTaskId}`;
+    try {
+      const result = await submitListingToPlatform(
+        selectedTaskId,
+        keyFor(operation, "submit"),
+        operator.trim(),
+      );
+      delete pendingKeys.current[operation];
+      setExecutions((items) => [result, ...items.filter((item) => item.id !== result.id)]);
+      setSelectedId(result.id);
+      setNotice(
+        result.status === "active"
+          ? `模拟平台已确认上架，外部编号 ${result.external_id ?? "-"}。`
+          : `平台结果状态为 ${executionStatusLabel(result.status)}，请按页面提示继续处理。`,
+      );
+    } catch (caught) {
+      setError(`${getErrorMessage(caught)} 可以直接重试，本次操作会复用同一个幂等键。`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** 执行暂停、恢复或对账动作并更新当前详情. */
+  async function handleAction(action: "pause" | "resume" | "reconcile") {
+    if (!selected || !operator.trim()) {
+      setError("请选择执行任务并填写当前操作人。");
+      return;
+    }
+    setBusy(action);
+    setError(null);
+    setNotice(null);
+    const operation = `${action}:${selected.id}`;
+    try {
+      const key = keyFor(operation, action);
+      const result =
+        action === "pause"
+          ? await pauseExecution(selected.id, key, operator.trim())
+          : action === "resume"
+            ? await resumeExecution(selected.id, key, operator.trim())
+            : await reconcileExecution(selected.id, key, operator.trim());
+      delete pendingKeys.current[operation];
+      setExecutions((items) => items.map((item) => (item.id === result.id ? result : item)));
+      setNotice(`平台状态已更新为：${executionStatusLabel(result.status)}。`);
+    } catch (caught) {
+      setError(`${getErrorMessage(caught)} 可重试，本次操作会复用同一个幂等键。`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section className="execution-center" aria-labelledby="execution-heading">
+      <header className="execution-hero">
+        <div>
+          <p className="eyebrow">SANDBOX EXECUTION CENTER</p>
+          <h2 id="execution-heading">平台执行中心</h2>
+          <p>提交已批准草稿、暂停、恢复并读回平台真实状态。当前只连接内存模拟平台，不会操作真实店铺。</p>
+        </div>
+        <div className="execution-hero-right">
+          <span className="sandbox-banner">SANDBOX · 模拟平台</span>
+          <label className="operator-inline">
+            <span>当前操作人</span>
+            <input value={operator} onChange={(event) => onOperatorChange(event.target.value)} maxLength={100} />
+          </label>
+        </div>
+      </header>
+
+      {notice ? <div className="toast" role="status"><span>{notice}</span><button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">✕</button></div> : null}
+      {error ? <div className="action-error" role="alert">{error}</div> : null}
+
+      <section className="execution-submit-panel">
+        <div>
+          <h3>提交内部定稿到模拟平台</h3>
+          <p>只有审核通过并形成内部定稿的草稿可以提交。同一幂等键重试不会重复创建平台商品。</p>
+        </div>
+        <div className="execution-submit-controls">
+          <select value={selectedTaskId} onChange={(event) => setSelectedTaskId(event.target.value)} disabled={busy !== null || availableTasks.length === 0} aria-label="选择已批准草稿">
+            {availableTasks.length === 0 ? <option value="">暂无可提交的已批准草稿</option> : null}
+            {availableTasks.map((task) => <option key={task.id} value={task.id}>{task.sku} · {task.product_name}</option>)}
+          </select>
+          <button className="primary-button" type="button" onClick={() => void handleSubmit()} disabled={busy !== null || !selectedTaskId || !operator.trim()}>{busy === "submit" ? "正在提交…" : "提交到模拟平台"}</button>
+          <button className="secondary-button" type="button" onClick={() => void load()} disabled={loading || busy !== null}>{loading ? "刷新中…" : "刷新"}</button>
+        </div>
+      </section>
+
+      <div className="execution-layout">
+        <aside className="execution-list" aria-label="平台执行任务列表">
+          <div className="execution-list-head"><h3>执行任务</h3><span>{executions.length} 条</span></div>
+          {!loading && executions.length === 0 ? <div className="queue-placeholder"><strong>还没有平台执行任务</strong><span>先在上方选择一条已批准草稿提交到模拟平台。</span></div> : null}
+          {executions.map((item) => (
+            <button key={item.id} type="button" className={item.id === selectedId ? "execution-card selected" : "execution-card"} onClick={() => setSelectedId(item.id)}>
+              <div className="execution-card-top"><span className="sku-chip">{item.sku}</span><span className={`execution-status status-${item.status}`}>{executionStatusLabel(item.status)}</span></div>
+              <strong>{item.external_id ?? "等待平台外部编号"}</strong>
+              <small>草稿 v{item.listing_version} · {formatDateTime(item.updated_at)}</small>
+            </button>
+          ))}
+        </aside>
+
+        <div className="execution-detail">
+          {selected ? (
+            <>
+              <header className="execution-detail-head">
+                <div>
+                  <p className="eyebrow">EXECUTION · {selected.id.slice(0, 8).toUpperCase()}</p>
+                  <h3>{selected.sku} · {executionStatusLabel(selected.status)}</h3>
+                  <div className="execution-meta"><span>平台 {selected.platform}</span><span>外部编号 {selected.external_id ?? "待确认"}</span><span>草稿版本 v{selected.listing_version}</span></div>
+                </div>
+                <div className="execution-buttons">
+                  {selected.status === "active" ? <button className="return-button" type="button" onClick={() => void handleAction("pause")} disabled={busy !== null || !operator.trim()}>{busy === "pause" ? "暂停中…" : "暂停商品"}</button> : null}
+                  {selected.status === "paused" ? <button className="approve-button" type="button" onClick={() => void handleAction("resume")} disabled={busy !== null || !operator.trim()}>{busy === "resume" ? "恢复中…" : "恢复商品"}</button> : null}
+                  {UNCERTAIN.includes(selected.status) ? <button className="primary-button" type="button" onClick={() => void handleAction("reconcile")} disabled={busy !== null || !operator.trim()}>{busy === "reconcile" ? "对账中…" : "读回平台结果并核账"}</button> : null}
+                </div>
+              </header>
+              {selected.last_error ? <div className="action-error">最近错误：{selected.last_error}</div> : null}
+              {UNCERTAIN.includes(selected.status) ? <div className="reconcile-warning">平台结果未知，系统不会自动重发写入命令。请先点击“读回平台结果并核账”。</div> : null}
+              <div className="execution-history-grid">
+                <section className="panel">
+                  <div className="panel-head"><h3>幂等动作记录</h3><span className="panel-count">{selected.actions.length} 个动作</span></div>
+                  <div className="execution-action-list">
+                    {selected.actions.map((action) => (
+                      <div className="execution-action-card" key={action.id}>
+                        <div><strong>{executionActionLabel(action.action_type)}</strong><span className={`action-result result-${action.status}`}>{executionActionStatusLabel(action.status)}</span></div>
+                        <p>{action.actor} · {formatDateTime(action.updated_at)}</p>
+                        <code>{action.idempotency_key}</code>
+                        {action.error ? <small>错误：{action.error}</small> : null}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+                <section className="panel">
+                  <div className="panel-head"><h3>执行审计时间线</h3><span className="panel-count">{selected.events.length} 条事件</span></div>
+                  <ol className="execution-timeline">
+                    {selected.events.map((event) => (
+                      <li key={event.id}><span className="history-dot" aria-hidden="true" /><div><strong>{executionEventLabel(event.event_type)}</strong><p>{event.actor} · {formatDateTime(event.occurred_at)}</p>{event.detail ? <small>{event.detail}</small> : null}</div></li>
+                    ))}
+                  </ol>
+                </section>
+              </div>
+            </>
+          ) : <div className="center-state"><strong>选择或提交一条执行任务</strong><span>这里会显示平台外部编号、真实状态、失败原因和审计时间线。</span></div>}
+        </div>
+      </div>
+    </section>
+  );
+}

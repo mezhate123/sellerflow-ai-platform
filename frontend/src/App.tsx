@@ -10,6 +10,7 @@ import {
   submitListingReview,
 } from "./api";
 import NewTaskDialog from "./components/NewTaskDialog";
+import ExecutionCenter from "./components/ExecutionCenter";
 import QueueSidebar, { type TaskFilter } from "./components/QueueSidebar";
 import ReviewWorkspace, { type ReviewBusyAction } from "./components/ReviewWorkspace";
 import { formatSearchTerms, parseSearchTerms } from "./format";
@@ -34,6 +35,7 @@ function readStoredOperator(): string {
 
 /** SellerFlow AI 内部审核工作台, 连接真实 FastAPI 接口. */
 export default function App() {
+  const [view, setView] = useState<"review" | "executions">("review");
   const [filter, setFilter] = useState<TaskFilter>("needs_review");
   const [tasks, setTasks] = useState<ListingTaskSummary[]>([]);
   const [listLoading, setListLoading] = useState(true);
@@ -296,6 +298,10 @@ export default function App() {
             <p>跨境电商运营审核工作台</p>
           </div>
         </div>
+        <nav className="primary-nav" aria-label="主导航">
+          <button type="button" className={view === "review" ? "active" : ""} onClick={() => setView("review")}>审核工作台</button>
+          <button type="button" className={view === "executions" ? "active" : ""} onClick={() => setView("executions")}>平台执行中心 <span>SANDBOX</span></button>
+        </nav>
         <div className="topbar-meta">
           <span className="market-chip">Amazon US · 英文草稿</span>
           <span className="environment-chip">
@@ -304,7 +310,7 @@ export default function App() {
         </div>
       </header>
 
-      {notice ? (
+      {view === "review" && notice ? (
         <div className="toast" role="status">
           <span>{notice}</span>
           <button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">
@@ -313,7 +319,7 @@ export default function App() {
         </div>
       ) : null}
 
-      <div className="app-body">
+      {view === "review" ? <div className="app-body">
         <QueueSidebar
           filter={filter}
           tasks={tasks}
@@ -380,7 +386,7 @@ export default function App() {
             </div>
           ) : null}
         </main>
-      </div>
+      </div> : <main className="execution-page"><ExecutionCenter operator={operator} onOperatorChange={setOperator} /></main>}
 
       {newTaskOpen ? <NewTaskDialog onClose={() => setNewTaskOpen(false)} onCreate={handleCreate} /> : null}
     </div>

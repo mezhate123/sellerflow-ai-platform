@@ -71,7 +71,7 @@ flowchart LR
 | --- | --- |
 | `main.tsx` | 挂载 React 应用 |
 | `App.tsx` | 管理任务队列、筛选、当前详情、草稿副本、操作人、审核动作、错误和成功提示 |
-| `api.ts` | 统一封装 `/api/v1/listing-drafts` 的 HTTP 请求和中文错误提取 |
+| `api.ts` | 统一封装审核任务与平台执行接口的 HTTP 请求和中文错误提取 |
 | `types.ts` | 与后端 JSON 对应的 TypeScript 类型 |
 | `format.ts` | 状态、字段、事件、时间和风险位置的中文展示转换 |
 | `sampleTask.ts` | 本地试运行用保温杯样例 |
@@ -79,6 +79,7 @@ flowchart LR
 | `components/NewTaskDialog.tsx` | 新建审核任务表单，支持填入样例和生成中状态 |
 | `components/ReviewWorkspace.tsx` | 原文与事实依据、可编辑英文草稿、检查报告、人工审核面板和操作历史 |
 | `components/StatusBadge.tsx` | 待审核、已通过、已退回状态徽标 |
+| `components/ExecutionCenter.tsx` | 平台执行中心: 提交已批准草稿、暂停/恢复/对账、状态与失败原因、幂等动作和审计时间线 |
 
 结构取舍记录在 `docs/adr/0003-internal-review-workbench.md`。
 

@@ -143,3 +143,72 @@ export interface ReviewDecisionRequest {
   reviewer_name: string;
   comment: string;
 }
+
+// 平台执行中心使用的状态与后端 /api/v1/executions 返回字段保持一致.
+export type ExecutionStatus =
+  | "submitting"
+  | "active"
+  | "pausing"
+  | "paused"
+  | "resuming"
+  | "reconciling"
+  | "failed";
+export type ExecutionActionType = "submit_listing" | "pause_listing" | "resume_listing" | "reconcile";
+export type ExecutionActionStatus = "pending" | "succeeded" | "failed" | "unknown";
+
+export interface ExecutionAuditEvent {
+  /** 自增审计事件编号. */
+  id: number;
+  /** 后端稳定事件类型. */
+  event_type: string;
+  /** 触发动作的操作人或系统. */
+  actor: string;
+  occurred_at: string;
+  detail: string | null;
+}
+
+export interface ExecutionActionRecord {
+  id: string;
+  action_type: ExecutionActionType;
+  idempotency_key: string;
+  status: ExecutionActionStatus;
+  actor: string;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExecutionDetail {
+  id: string;
+  listing_task_id: string;
+  listing_version: number;
+  sku: string;
+  platform: string;
+  external_id: string | null;
+  status: ExecutionStatus;
+  actor: string;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+  actions: ExecutionActionRecord[];
+  events: ExecutionAuditEvent[];
+}
+
+export interface ExecutionListResponse {
+  items: ExecutionDetail[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface SubmitListingRequest {
+  listing_task_id: string;
+  platform: "sandbox";
+  idempotency_key: string;
+  actor: string;
+}
+
+export interface ExecutionActionRequest {
+  idempotency_key: string;
+  actor: string;
+}

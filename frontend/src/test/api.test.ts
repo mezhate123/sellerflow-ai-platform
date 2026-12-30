@@ -6,6 +6,8 @@ import {
   getErrorMessage,
   getListingTask,
   listListingTasks,
+  pauseExecution,
+  reconcileExecution,
   saveListingDraft,
   submitListingReview,
 } from "../api";
@@ -105,5 +107,26 @@ describe("审核工作台 API 客户端", () => {
     );
     expect(getErrorMessage(new Error("测试错误"))).toBe("测试错误");
     expect(getErrorMessage("unknown")).toBe("操作失败, 请稍后重试");
+  });
+
+  it("暂停与对账动作提交幂等键并访问正确执行任务路径", async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response("{}", { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await pauseExecution("exec-1", "pause-key-1", "运营小王");
+    await reconcileExecution("exec-1", "reconcile-key-1", "主管李");
+
+    const pauseCall = fetchMock.mock.calls[0] as [string, RequestInit];
+    const reconcileCall = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(pauseCall[0]).toBe("/api/v1/executions/exec-1/pause");
+    expect(JSON.parse(String(pauseCall[1].body))).toEqual({
+      idempotency_key: "pause-key-1",
+      actor: "运营小王",
+    });
+    expect(reconcileCall[0]).toBe("/api/v1/executions/exec-1/reconcile");
+    expect(JSON.parse(String(reconcileCall[1].body))).toEqual({
+      idempotency_key: "reconcile-key-1",
+      actor: "主管李",
+    });
   });
 });

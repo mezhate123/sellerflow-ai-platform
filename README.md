@@ -74,6 +74,8 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 
 执行接口位于 `/api/v1/executions`：`POST /listings` 提交已批准草稿，`GET` 查询列表，`GET /{id}` 查看详情，`POST /{id}/pause`、`/resume` 和 `/reconcile` 分别暂停、恢复与对账。请求必须携带 `idempotency_key` 和 `actor`。当前 `platform` 只接受 `sandbox`；模拟平台状态仅保存在进程内存，服务重启后不保留外部商品，执行任务与审计仍保存在 SQLite。
 
+审核工作台顶部提供“平台执行中心”页面入口。运营可在页面中选择已批准草稿提交模拟平台，查看外部编号、当前状态与失败原因，执行暂停、恢复或对账，并查看幂等动作与审计时间线。页面持续显示 `SANDBOX · 模拟平台` 标识；网络异常重试会复用同一幂等键，避免重复平台动作。
+
 ## 运营审核工作台
 
 `frontend/` 是面向运营人员的 React + TypeScript 内部工作台，提供：
