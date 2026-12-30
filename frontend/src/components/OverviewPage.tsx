@@ -11,12 +11,14 @@ interface OverviewPageProps {
   onOpenReview: (filter: TaskStatus) => void;
   /** 跳转到平台执行中心. */
   onOpenExecutions: () => void;
+  /** 跳转到库存中心. */
+  onOpenInventory: () => void;
 }
 
 const ATTENTION_STATUSES = new Set(["submitting", "pausing", "resuming", "reconciling", "failed"]);
 
 /** 展示端到端运营流程、关键数量和需要处理的异常. */
-export default function OverviewPage({ onOpenReview, onOpenExecutions }: OverviewPageProps) {
+export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInventory }: OverviewPageProps) {
   const [tasks, setTasks] = useState<ListingTaskSummary[]>([]);
   const [executions, setExecutions] = useState<ExecutionDetail[]>([]);
   const [loading, setLoading] = useState(true);
@@ -108,7 +110,7 @@ export default function OverviewPage({ onOpenReview, onOpenExecutions }: Overvie
             <span className="flow-number">04</span><h4>库存规则自动化</h4>
             <p>库存为 0 自动暂停，补货只恢复规则暂停商品；支持批量 SKU 导入。</p>
             <strong>{active.length} 条可售 · {autoPaused.length} 条由库存规则暂停</strong>
-            <button className="secondary-button" type="button" onClick={onOpenExecutions}>演练库存规则</button>
+            <button className="secondary-button" type="button" onClick={onOpenInventory}>进入库存中心</button>
           </article>
         </div>
       </section>

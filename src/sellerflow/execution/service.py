@@ -83,15 +83,14 @@ class PlatformExecutionService:
             and detail.status == ExecutionStatus.PAUSED
             and detail.paused_by_inventory
         ):
-            result = await self.resume_listing(
+            # 统一的恢复流程会清除规则暂停标记, 这里只负责触发补货恢复.
+            await self.resume_listing(
                 execution_id,
                 ExecutionActionRequest(
                     idempotency_key=self._rule_key("resume", execution_id, request.idempotency_key),
                     actor=rule_actor,
                 ),
             )
-            if result.status == ExecutionStatus.ACTIVE:
-                self._store.mark_paused_by_inventory(execution_id, False)
             return self._store.get_execution(execution_id)
         return self._store.get_execution(execution_id)
 
@@ -349,7 +348,7 @@ class PlatformExecutionService:
                 detail="恢复结果未知, 等待读回平台状态",
                 last_error="平台响应超时或连接中断, 结果待对账",
             )
-        return self._store.finish_action(
+        resumed = self._store.finish_action(
             execution_id=execution_id,
             action_id=action_id,
             status=ExecutionStatus.ACTIVE,
@@ -358,6 +357,10 @@ class PlatformExecutionService:
             actor=request.actor,
             detail=f"平台已确认 {receipt.state}, 外部编号 {receipt.external_id}",
         )
+        # 无论人工恢复还是补货恢复, 只要平台已确认 active, 就不再处于“库存规则暂停”.
+        # 在统一出口清除标记, 避免人工恢复后页面仍把已可售商品统计为自动暂停.
+        self._store.mark_paused_by_inventory(execution_id, False)
+        return self._store.get_execution(resumed.id)
 
     async def reconcile(
         self, execution_id: str, request: ExecutionActionRequest

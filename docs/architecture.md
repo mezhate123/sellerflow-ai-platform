@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - SQLite 审核任务、版本和操作事件持久化；
 - React + TypeScript 运营审核工作台；
-- 后端 30 个测试、前端 13 个测试及本地端到端验证。
+- 后端 43 个测试、前端 22 个测试、前端生产构建及本地端到端验证。
 
 当前明确没有实现的能力：
 
@@ -58,7 +58,7 @@ flowchart LR
 | `execution/models.py` | 定义执行状态、动作、审计事件、适配器回执和接口请求响应 |
 | `execution/sandbox.py` | 定义平台适配器协议和内存模拟平台，不连接真实店铺 |
 | `execution/store.py` | SQLite 保存执行任务、唯一幂等动作和不可变审计事件 |
-| `execution/service.py` | 审核门禁、先写意图后调用、失败分类、暂停恢复与未知结果对账 |
+| `execution/service.py` | 审核门禁、先写意图后调用、失败分类、暂停恢复与未知结果对账；恢复确认后清除库存规则暂停来源 |
 | `api/executions.py` | 提供提交、列表、详情、暂停、恢复和对账 HTTP 接口 |
 
 依赖库中已经声明 `structlog` 和 OpenTelemetry，但当前业务代码尚未接入结构化日志和链路追踪；目前主要使用 Uvicorn 默认访问日志，这是生产化前需要补齐的内容。
@@ -81,6 +81,7 @@ flowchart LR
 | `components/StatusBadge.tsx` | 待审核、已通过、已退回状态徽标 |
 | `components/ExecutionCenter.tsx` | 平台执行中心: 提交已批准草稿、暂停/恢复/对账、状态与失败原因、幂等动作和审计时间线 |
 | `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
+| `components/InventoryCenter.tsx` | 库存中心: sandbox 模拟库存汇总、暂停来源、规则说明、筛选清单与执行中心入口 |
 
 结构取舍记录在 `docs/adr/0003-internal-review-workbench.md`。
 
