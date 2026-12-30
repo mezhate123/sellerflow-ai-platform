@@ -6,17 +6,17 @@
 
 ## 当前快照
 
-- 当前阶段：新仓库治理基线已建立；`main` 和默认分支 `develop` 仅含治理文档，应用代码位于 `feat/listing-review-workbench`，等待推送和 PR。
+- 当前阶段：M0 工程基线已完成；M1 AI 上架助手进行中。新仓库 `main` 和默认分支 `develop` 仅含治理文档，应用代码位于 `feat/listing-review-workbench`，PR #1 已通过全部托管检查，等待 Squash 合入 `develop`。
 - 项目现状：已有可运行 FastAPI 服务、DeepSeek 草稿生成、原文依据核对、基础检查规则、SQLite 审核任务与版本/事件持久化、完整人工审核接口和 React + TypeScript 审核工作台。后端 30 个测试、前端 13 个测试全部通过，真实模型和 SQLite 已完成生成、修改、通过、重复审核拦截、重启读取及前端代理联调；尚未由真实运营用真实商品长期试用，也尚未实现正式登录、角色权限和生产级部署。
 - 当前重点：在真实运营审核工作台中试用真实商品资料，评估 AI 草稿准确性、人工修改量和审核效率；继续完善 Amazon US 完整性与风险检查规则。
-- 下一项任务：将 `feat/listing-review-workbench` 推送到 `https://github.com/mezhate123/sellerflow-ai-platform` 并创建目标为 `develop` 的中文 PR；通过托管 CI 后 Squash 合入 `develop`，首版稳定前不把应用代码合入 `main`。
-- 当前阻塞：新仓库是 GitHub Free 私有仓库，服务端分支保护与 rulesets 返回 403，需要升级套餐或改为公开仓库才能启用强制保护；当前通过 `main` 仅治理、`develop` PR 流程和 CI 自律执行。本地 Docker 镜像构建因 Docker Hub 拉取 anonymous token 超时未完成，待托管 Runner 验证。
+- 下一项任务：确认最新状态提交的 CI 仍通过后，将 PR #1 以 Squash 合入 `develop` 并删除远程任务分支；首版稳定后再创建发布 PR 合入 `main`。
+- 当前阻塞：新仓库是 GitHub Free 私有仓库，服务端分支保护与 rulesets 返回 403，需要升级套餐或改为公开仓库才能启用强制保护；当前通过 `main` 仅治理、`develop` PR 流程和 CI 自律执行。M1 真实运营试用和量化指标仍待完成。
 
 ## 里程碑总览
 
 | 阶段 | 目标 | 状态 |
 | --- | --- | --- |
-| M0 工程基线 | 服务可运行，质量检查和测试可执行，文档与实际一致 | 进行中 |
+| M0 工程基线 | 服务可运行，质量检查和测试可执行，文档与实际一致 | 已完成 |
 | M1 AI 上架助手 | 从商品资料生成经过检查、可由运营审核的商品页面草稿 | 进行中 |
 | M2 受控的真实上架 | 对接真实平台和上游资料，经批准后提交并可靠跟踪结果 | 待办 |
 | M3 规则驱动的自动上下架 | 库存、补货、季节和风险规则触发受控上下架 | 待办 |
@@ -34,10 +34,10 @@
 | M0-03 | 依赖、质量工具与测试目录基线 | 已完成 | `pyproject.toml`、`uv.lock` 与 `tests/` 已配置；ruff、格式、pyright 和 pytest 均已通过，详见验证记录 |
 | M0-04 | 可运行服务与健康检查 | 已完成 | `src/sellerflow/main.py` 已建立；实际启动服务后 `/health/live`、`/health/ready` 和 `/docs` 均返回 HTTP 200 |
 | M0-05 | 测试基线 | 已完成 | `tests/test_health.py` 覆盖两个健康检查接口；`uv run --frozen pytest` 收集 2 个测试并全部通过 |
-| M0-06 | 持续集成 | 进行中 | 新仓库 `.github/workflows/ci.yml` 已包含 Python、前端和容器质量门禁；本地等价 Python/前端命令通过，但代码分支尚未推送，GitHub 托管运行结果尚未验证 |
+| M0-06 | 持续集成 | 已完成 | PR #1 的 GitHub Actions run `52685609985` 在提交 `085c12a` 上三项通过：Python quality gates 18s、Frontend quality gates 14s、Container build smoke check 27s；托管 CI 弥补了本地 Docker Hub 网络限制 |
 | M0-07 | 架构、ADR 与运行手册 | 已完成 | `docs/architecture.md`、`docs/adr/0002-technology-stack.md`、`docs/adr/0003-internal-review-workbench.md`、`docs/operations/runbook.md` 已建立；新仓库另有 `docs/governance.md` 与 `docs/adr/0001-branch-and-pr-governance.md` 记录分支、PR 和发布规则 |
 
-M0 的完成条件是 M0-03 至 M0-07 全部完成并通过验证。当前已完成 M0-03、M0-04、M0-05、M0-07；仅剩 M0-06 等待 GitHub 托管 CI 运行证据。
+M0 的完成条件是 M0-03 至 M0-07 全部完成并通过验证。当前 M0-03 至 M0-07 均已完成，M0 工程基线关闭用于继续推进 M1。
 
 ## M1 任务看板
 
@@ -74,6 +74,7 @@ M0 的完成条件是 M0-03 至 M0-07 全部完成并通过验证。当前已完
 | `npm test`（`frontend/`） | 通过 | 4 个测试文件、13 个测试全部通过；覆盖中文标签、搜索词解析、API 请求与错误、审核工作区渲染与编辑、根组件队列/详情加载和错误状态 |
 | `npm run build`（`frontend/`） | 通过 | Vite 生产构建成功，输出 JS 和 CSS；验证后保留构建产物在已被 Git 忽略的 `frontend/dist/` |
 | `docker build --tag sellerflow-ai:ci .` | 未完成（环境网络） | Docker 29.6.1 可用，但解析 `docker/dockerfile:1.7` 时访问 `auth.docker.io` 超时，镜像尚未真正构建；需由 GitHub 托管 Runner 验证 |
+| GitHub Actions run `52685609985` | 通过 | PR #1 上 Python quality gates、Frontend quality gates、Container build smoke check 全部 pass；容器运行时镜像已由托管 Runner 构建成功 |
 | 真实模型 + SQLite 完整审核链路 | 通过 | 通过真实 DeepSeek 创建任务 `b96bd1c3-a616-4f33-ab6f-764116822dc8`，返回 `needs_review` v1；PATCH 修改标题生成人工 v2，原 AI 标题保持不变；通过后状态 `approved`、`approved_version=2`，审核人和意见写入历史；重复审核返回 409；停止并重启服务后仍能读取 approved v2 和 3 条事件 |
 | Vite 代理与真实页面渲染 | 通过 | Vite 5173 代理的 GET 和 POST 均可访问本地 FastAPI；通过前端代理创建待审核任务 `0e4e7c61-4c8c-47ab-9ac3-ed9568341f78`；无头 Chrome 用真实任务渲染页面并截图到已忽略的 `artifacts/review-workbench-full.png`，确认三栏对照、检查报告、审核按钮和操作历史正常显示 |
 | 用户手工试用新样例 | 通过（用户反馈） | 用户使用新 SKU `VAC-BOTTLE-A102` 和替换后的保温杯供应商资料在工作台完成一次手工测试并反馈通过；本次未提供单任务耗时、人工修改比例、误报或漏报明细，因此不替代 M1-01、M1-06 的量化试用，也不代表真实运营已长期使用 |
@@ -93,11 +94,12 @@ M0 的完成条件是 M0-03 至 M0-07 全部完成并通过验证。当前已完
 | 2026-12-30 | 用户完成新样例手工验证并反馈通过 | 用户使用 `VAC-BOTTLE-A102` 和新的供应商资料进行操作；记录为用户反馈，未采集量化效率和质量指标 |
 | 2026-12-30 | 完成 M0-07 并准备 M0-06 持续集成 | 补齐架构、技术栈 ADR、运行手册；保留远程 PR 模板、贡献规范和容器构建文件，CI 增加 Python、容器和前端质量任务；本地等价门禁通过，托管运行待 PR 推送 |
 | 2026-12-30 | 创建新仓库并建立治理基线 | 新建私有仓库 `mezhate123/sellerflow-ai-platform`；`main` 根提交 `7e42651` 仅含治理文档和 CI；创建并设为默认的 `develop` 同样不含应用代码；仓库只能 Squash、合并后自动删分支 |
+| 2026-12-30 | 推送功能分支、创建 PR #1 并通过托管 CI，完成 M0-06 与 M0 | `feat/listing-review-workbench` 提交 `9243d7e` 初始化工作台，`085c12a` 补齐 `.python-version`；PR #1 目标 `develop`；GitHub Actions run `52685609985` 三项通过 |
 
 ## 下一步
 
-1. 推送 `feat/listing-review-workbench`，创建目标为 `develop` 的中文 PR；等待并修复 Python、前端和容器检查，使用 Squash 合并并删除远程任务分支。
-2. 托管 CI 通过并记录运行证据后，将 M0-06 标为已完成并关闭 M0；`main` 继续保持治理和发布基线，版本稳定后另开 release PR。
+1. 等待本次状态提交的 CI 通过，将 PR #1 使用 Squash 合入 `develop` 并删除远程任务分支；`main` 继续保持治理和发布基线。
+2. 首版稳定后创建 release PR，将 `develop` 的已验证版本合入 `main` 并打语义化标签。
 3. 如需服务端强制分支保护，将新仓库升级为支持规则集的套餐或与用户确认后改为公开仓库，再绑定 `main` 与 `develop` 保护规则。
 4. 找一位真实运营使用审核工作台审核真实商品资料，记录耗时、修改比例、误报和漏报，推进 M1-01、M1-04、M1-06；正式多人使用前实施 M1-10。
 
