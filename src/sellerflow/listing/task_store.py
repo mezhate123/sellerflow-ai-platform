@@ -300,6 +300,24 @@ class ReviewTaskStore:
             ).fetchall()
         return self._build_detail(task_row, current_row, original_row, event_rows)
 
+    def get_review_metric_rows(self) -> tuple[list[dict[str, object]], list[str]]:
+        """读取指标计算所需的最小字段, 避免为统计接口反序列化每版完整草稿."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT t.id, t.status, t.created_at, t.reviewed_at, v.review_json,
+                       (SELECT COUNT(*) FROM listing_task_versions hv
+                        WHERE hv.task_id = t.id AND hv.author_type = 'human') AS human_versions
+                FROM listing_tasks t JOIN listing_task_versions v
+                  ON v.task_id = t.id AND v.version = t.current_version
+                """
+            ).fetchall()
+            edit_rows = connection.execute(
+                "SELECT details_json FROM listing_task_events WHERE event_type = ?",
+                (ReviewEventType.DRAFT_EDITED.value,),
+            ).fetchall()
+        return ([dict(row) for row in rows], [str(row["details_json"]) for row in edit_rows])
+
     def save_human_version(
         self,
         task_id: str,

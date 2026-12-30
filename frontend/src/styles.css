@@ -1626,3 +1626,11 @@ button:disabled {
 .login-submit { width: 100%; min-height: 42px; }
 .login-footnote { margin: 20px 0 0; padding-top: 16px; color: #64748b; font-size: 11px; line-height: 1.6; border-top: 1px solid #e2e8f0; }
 .logout-button { padding: 6px 9px; color: #fecaca; font-size: 11px; font-weight: 800; background: rgb(127 29 29 / 35%); border: 1px solid rgb(254 202 202 / 25%); border-radius: 8px; }
+
+/* 审核实际试用指标: 只呈现系统可观测数据, 帮助判断是否达到业务试点目标. */
+.review-outcome-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 16px 18px 18px; }
+.review-outcome-grid div { display: flex; flex-direction: column; gap: 5px; padding: 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; }
+.review-outcome-grid span { color: #64748b; font-size: 11px; font-weight: 800; }
+.review-outcome-grid strong { color: #0f172a; font-size: 24px; }
+.review-outcome-grid small { color: #64748b; font-size: 11px; line-height: 1.5; }
+@media (max-width: 900px) { .review-outcome-grid { grid-template-columns: repeat(2, 1fr); } }

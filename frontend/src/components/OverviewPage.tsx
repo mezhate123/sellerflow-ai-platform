@@ -1,9 +1,9 @@
 // 运营总览: 用现有审核任务和执行记录计算全流程待办, 作为各业务页面的统一入口.
 import { useEffect, useState } from "react";
 
-import { getErrorMessage, listExecutions, listListingTasks } from "../api";
+import { getErrorMessage, getReviewMetrics, listExecutions, listListingTasks } from "../api";
 import { executionStatusLabel, formatDateTime } from "../format";
-import type { ExecutionDetail, ListingTaskSummary, TaskStatus } from "../types";
+import type { ExecutionDetail, ListingTaskSummary, ReviewMetricsSummary, TaskStatus } from "../types";
 import StatusBadge from "./StatusBadge";
 
 interface OverviewPageProps {
@@ -23,6 +23,7 @@ const ATTENTION_STATUSES = new Set(["submitting", "pausing", "resuming", "reconc
 export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInventory, onOpenAudit }: OverviewPageProps) {
   const [tasks, setTasks] = useState<ListingTaskSummary[]>([]);
   const [executions, setExecutions] = useState<ExecutionDetail[]>([]);
+  const [metrics, setMetrics] = useState<ReviewMetricsSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,12 +32,14 @@ export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInv
     setLoading(true);
     setError(null);
     try {
-      const [taskPage, executionPage] = await Promise.all([
+      const [taskPage, executionPage, reviewMetrics] = await Promise.all([
         listListingTasks(null, 100, 0),
         listExecutions(100, 0),
+        getReviewMetrics(),
       ]);
       setTasks(taskPage.items);
       setExecutions(executionPage.items);
+      setMetrics(reviewMetrics);
     } catch (caught) {
       setError(getErrorMessage(caught));
     } finally {
@@ -83,6 +86,16 @@ export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInv
         <Metric label="沙箱可售中" value={active.length} hint="模拟平台状态 active" tone="green" />
         <Metric label="已暂停" value={paused.length} hint={`其中库存规则暂停 ${autoPaused.length}`} tone="red" />
         <Metric label="需要关注" value={attention.length} hint="待对账、处理中或失败" tone="amber" />
+      </section>
+
+      <section className="panel review-outcomes-panel" aria-label="审核效率与质量指标">
+        <div className="panel-head"><div><p className="eyebrow">M1 REVIEW OUTCOMES</p><h3>审核效率与质量</h3></div><span className="panel-count">来自真实任务、版本和操作事件</span></div>
+        {metrics && metrics.total_tasks > 0 ? <div className="review-outcome-grid">
+          <div><span>平均审核周期</span><strong>{metrics.average_cycle_seconds === null ? "待样本" : `${Math.round(metrics.average_cycle_seconds / 60)} 分钟`}</strong><small>创建到首次通过或退回</small></div>
+          <div><span>人工编辑任务率</span><strong>{Math.round(metrics.human_edited_task_rate * 100)}%</strong><small>{metrics.human_edited_tasks} / {metrics.total_tasks} 个任务保存过修改</small></div>
+          <div><span>每次编辑涉及字段</span><strong>{metrics.average_changed_fields_per_edit === null ? "待样本" : metrics.average_changed_fields_per_edit.toFixed(1)}</strong><small>共 {metrics.draft_edit_events} 次人工保存</small></div>
+          <div><span>带风险提示任务</span><strong>{metrics.tasks_with_risk_findings}</strong><small>另有 {metrics.tasks_with_missing_fields} 个任务存在缺失字段</small></div>
+        </div> : <div className="check-ok">还没有审核任务样本，完成实际试用后将在这里形成指标。</div>}
       </section>
 
       <section className="overview-flow" aria-labelledby="flow-heading">
