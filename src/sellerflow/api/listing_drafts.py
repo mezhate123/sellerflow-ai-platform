@@ -1,0 +1,117 @@
+"""上架草稿生成、人工修改和审核结论的 HTTP 接口."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query, status
+
+from sellerflow.listing.errors import (
+    AIProviderNotConfiguredError,
+    AIProviderRequestError,
+    InvalidAIResponseError,
+    InvalidDraftEditError,
+    InvalidTaskStateError,
+    ListingTaskNotFoundError,
+)
+from sellerflow.listing.models import ProductSource
+from sellerflow.listing.provider import ListingGenerator
+from sellerflow.listing.task_models import (
+    DraftEditRequest,
+    ListingTaskDetail,
+    ListingTaskListResponse,
+    ListingTaskStatus,
+    ReviewDecisionRequest,
+)
+from sellerflow.listing.task_service import ListingTaskService
+from sellerflow.listing.task_store import ReviewTaskStore
+
+
+def create_listing_draft_router(
+    generator: ListingGenerator,
+    task_store: ReviewTaskStore,
+) -> APIRouter:
+    """使用模型生成器和任务存储创建路由, 便于正式运行和测试时分别替换."""
+    router = APIRouter(prefix="/api/v1/listing-drafts", tags=["listing-drafts"])
+    service = ListingTaskService(generator=generator, store=task_store)
+
+    @router.post(
+        "",
+        response_model=ListingTaskDetail,
+        summary="生成并保存待审核的 Amazon US 商品上架草稿",
+    )
+    async def generate_listing_draft(source: ProductSource) -> ListingTaskDetail:
+        """接收商品原始资料, 生成草稿后保存为审核任务并返回任务详情."""
+        try:
+            return await service.generate_task(source)
+        except AIProviderNotConfiguredError as exc:
+            # 服务自身缺少模型凭据, 用 503 表示当前不可用, 此时不会创建任务.
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+            ) from exc
+        except (AIProviderRequestError, InvalidAIResponseError) as exc:
+            # 上游模型故障或输出无法通过核验时返回 502, 失败草稿不会进入数据库.
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    @router.get(
+        "",
+        response_model=ListingTaskListResponse,
+        summary="分页查询上架审核任务列表",
+    )
+    def list_listing_tasks(
+        status_filter: Annotated[
+            ListingTaskStatus | None,
+            Query(alias="status", description="按任务状态筛选, 不传时返回全部任务"),
+        ] = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> ListingTaskListResponse:
+        """按最近更新时间倒序返回任务摘要, 供运营审核队列展示."""
+        return service.list_tasks(status=status_filter, limit=limit, offset=offset)
+
+    @router.get(
+        "/{task_id}",
+        response_model=ListingTaskDetail,
+        summary="查看单个上架审核任务详情",
+    )
+    def get_listing_task(task_id: str) -> ListingTaskDetail:
+        """返回当前草稿、AI 原稿、依据、检查报告和操作历史."""
+        try:
+            return service.get_task(task_id)
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @router.patch(
+        "/{task_id}",
+        response_model=ListingTaskDetail,
+        summary="保存运营对草稿的人工修改",
+    )
+    def edit_listing_task(task_id: str, request: DraftEditRequest) -> ListingTaskDetail:
+        """把运营修改保存为新的草稿版本, 并返回重新计算后的检查报告."""
+        try:
+            return service.edit_draft(task_id, request)
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except InvalidDraftEditError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+
+    @router.post(
+        "/{task_id}/review",
+        response_model=ListingTaskDetail,
+        summary="提交运营审核结论: 通过或退回修改",
+    )
+    def review_listing_task(
+        task_id: str,
+        request: ReviewDecisionRequest,
+    ) -> ListingTaskDetail:
+        """记录审核人、时间、意见和最终版本; 审核通过不会写入真实店铺."""
+        try:
+            return service.submit_review(task_id, request)
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    return router

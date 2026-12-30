@@ -1,0 +1,41 @@
+name: 缺陷报告
+description: 报告可复现的缺陷；请勿提交密钥、Token 或真实店铺敏感数据。
+title: "[缺陷] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请先移除日志、截图和配置中的密钥、Token、Cookie、客户信息和私有店铺数据。安全漏洞不要公开提交 Issue。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 发生了什么
+      description: 描述实际行为、期望行为和影响范围。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 如何复现
+      description: 给出最小步骤、输入和命令；不要粘贴真实凭据或原始敏感负载。
+      placeholder: |
+        1. 运行……
+        2. 调用……
+        3. 观察到……
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本或提交
+      placeholder: 例如 66d7f8a 或 M0
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 脱敏证据
+      description: 可附 request_id、trace_id、脱敏日志或失败测试。
+    validations:
+      required: false

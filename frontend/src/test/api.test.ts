@@ -1,0 +1,109 @@
+// HTTP 客户端测试: 使用模拟 fetch 验证请求地址、方法、请求体和中文错误提取.
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  ApiError,
+  getErrorMessage,
+  getListingTask,
+  listListingTasks,
+  saveListingDraft,
+  submitListingReview,
+} from "../api";
+import type { ListingDraft } from "../types";
+
+const DRAFT: ListingDraft = {
+  title: { text: "Example title", source_fields: ["brand"] },
+  key_points: [{ text: "Example point", source_fields: ["brand"] }],
+  description: { text: "Example description", source_fields: ["brand"] },
+  search_terms: ["example keyword"],
+  attributes: [{ name: "brand", value: "ExampleBrand", source_fields: ["brand"] }],
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("审核工作台 API 客户端", () => {
+  it("查询待审核队列时带上状态和分页参数", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ items: [], total: 0, limit: 50, offset: 0 }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await listListingTasks("needs_review");
+
+    expect(result.total).toBe(0);
+    const requestedUrl = String(fetchMock.mock.calls[0]?.[0]);
+    expect(requestedUrl).toContain("/api/v1/listing-drafts?");
+    expect(requestedUrl).toContain("limit=50");
+    expect(requestedUrl).toContain("offset=0");
+    expect(requestedUrl).toContain("status=needs_review");
+  });
+
+  it("读取详情时对任务编号进行 URL 编码", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await getListingTask("task/with space");
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/listing-drafts/task%2Fwith%20space");
+  });
+
+  it("保存修改使用 PATCH 并提交中文操作人和完整草稿", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await saveListingDraft("task-1", "运营小王", DRAFT);
+
+    const firstCall = fetchMock.mock.calls[0] as [string, RequestInit] | undefined;
+    expect(firstCall?.[0]).toBe("/api/v1/listing-drafts/task-1");
+    expect(firstCall?.[1].method).toBe("PATCH");
+    expect(JSON.parse(String(firstCall?.[1].body))).toEqual({
+      editor_name: "运营小王",
+      draft: DRAFT,
+    });
+  });
+
+  it("提交审核结论使用 review 子路径并传递审核意见", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await submitListingReview("task-1", "return", "主管李", "缺少包装清单");
+
+    const firstCall = fetchMock.mock.calls[0] as [string, RequestInit] | undefined;
+    expect(firstCall?.[0]).toBe("/api/v1/listing-drafts/task-1/review");
+    expect(firstCall?.[1].method).toBe("POST");
+    expect(JSON.parse(String(firstCall?.[1].body))).toEqual({
+      action: "return",
+      reviewer_name: "主管李",
+      comment: "缺少包装清单",
+    });
+  });
+
+  it("把 FastAPI 校验错误数组整理为可读中文消息", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ detail: [{ msg: "退回修改时必须填写原因" }] }), {
+          status: 422,
+        }),
+      ),
+    );
+
+    await expect(saveListingDraft("task-1", "运营小王", DRAFT)).rejects.toMatchObject({
+      status: 422,
+      message: "退回修改时必须填写原因",
+    });
+  });
+
+  it("后端未启动时给出连接失败提示", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+
+    await expect(getListingTask("task-1")).rejects.toEqual(
+      new ApiError(0, "无法连接后端服务, 请确认 FastAPI 已启动在 8000 端口"),
+    );
+    expect(getErrorMessage(new Error("测试错误"))).toBe("测试错误");
+    expect(getErrorMessage("unknown")).toBe("操作失败, 请稍后重试");
+  });
+});

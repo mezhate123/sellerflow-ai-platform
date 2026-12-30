@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 参与贡献与分支约定
+    url: https://github.com/mezhate123/sellerflow-ai-platform/blob/develop/CONTRIBUTING.md
+    about: 提交代码前请先阅读中文协作指南。
+  - name: 查看仓库治理与当前进度
+    url: https://github.com/mezhate123/sellerflow-ai-platform/blob/develop/docs/governance.md
+    about: 了解分支、PR 和发布规则。

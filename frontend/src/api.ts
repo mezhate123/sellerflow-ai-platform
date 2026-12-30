@@ -1,0 +1,146 @@
+// 统一封装与 FastAPI 后端的 HTTP 交互, 页面组件不直接拼接请求地址.
+import type {
+  CreateTaskInput,
+  DraftEditRequest,
+  ListingDraft,
+  ListingTaskDetail,
+  ListingTaskListResponse,
+  ReviewAction,
+  ReviewDecisionRequest,
+  TaskStatus,
+} from "./types";
+
+// 开发环境默认为空字符串, 请求 /api 会由 Vite 代理到 FastAPI; 部署时可用环境变量指定后端地址.
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
+
+/** 后端返回非 2xx 状态码或网络不可用时抛出的可读错误. */
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+/** 从后端错误响应中提取中文 detail, 兼容 FastAPI 默认的数组型校验错误. */
+function extractErrorDetail(payload: unknown, fallback: string): string {
+  if (typeof payload === "object" && payload !== null && "detail" in payload) {
+    const detail = (payload as { detail: unknown }).detail;
+    if (typeof detail === "string") {
+      return detail;
+    }
+    if (Array.isArray(detail)) {
+      const messages = detail
+        .map((item) => {
+          if (typeof item === "object" && item !== null && "msg" in item) {
+            const message = (item as { msg: unknown }).msg;
+            return typeof message === "string" ? message : "";
+          }
+          return "";
+        })
+        .filter((message) => message.length > 0);
+      if (messages.length > 0) {
+        return messages.join("; ");
+      }
+    }
+  }
+  return fallback;
+}
+
+/** 发送 JSON 请求, 统一处理网络错误、HTTP 错误和空响应. */
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json; charset=utf-8");
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+  } catch {
+    throw new ApiError(0, "无法连接后端服务, 请确认 FastAPI 已启动在 8000 端口");
+  }
+
+  const rawBody = await response.text();
+  let payload: unknown = null;
+  if (rawBody.length > 0) {
+    try {
+      payload = JSON.parse(rawBody) as unknown;
+    } catch {
+      // 非 JSON 响应在错误分支中统一显示为可读提示, 不把整段 HTML 暴露给运营.
+      payload = null;
+    }
+  }
+
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      extractErrorDetail(payload, `请求失败 (HTTP ${response.status})`),
+    );
+  }
+  return payload as T;
+}
+
+/** 生成一份新草稿并保存为待审核任务. */
+export function createListingTask(input: CreateTaskInput): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>("/api/v1/listing-drafts", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** 按状态查询审核队列, status 为空时返回全部任务. */
+export function listListingTasks(
+  status: TaskStatus | null,
+  limit = 50,
+  offset = 0,
+): Promise<ListingTaskListResponse> {
+  const search = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  if (status !== null) {
+    search.set("status", status);
+  }
+  return request<ListingTaskListResponse>(`/api/v1/listing-drafts?${search.toString()}`);
+}
+
+/** 读取单个任务的当前草稿、AI 原稿、检查报告和操作历史. */
+export function getListingTask(taskId: string): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(`/api/v1/listing-drafts/${encodeURIComponent(taskId)}`);
+}
+
+/** 保存运营修改, 后端会追加新版本并重新计算风险提示. */
+export function saveListingDraft(
+  taskId: string,
+  editorName: string,
+  draft: ListingDraft,
+): Promise<ListingTaskDetail> {
+  const body: DraftEditRequest = { editor_name: editorName, draft };
+  return request<ListingTaskDetail>(`/api/v1/listing-drafts/${encodeURIComponent(taskId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+/** 提交通过或退回结论, 后端会记录审核人、时间、意见和最终版本. */
+export function submitListingReview(
+  taskId: string,
+  action: ReviewAction,
+  reviewerName: string,
+  comment: string,
+): Promise<ListingTaskDetail> {
+  const body: ReviewDecisionRequest = {
+    action,
+    reviewer_name: reviewerName,
+    comment,
+  };
+  return request<ListingTaskDetail>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/review`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+/** 把 unknown 异常转换为页面可以显示的中文消息. */
+export function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "操作失败, 请稍后重试";
+}

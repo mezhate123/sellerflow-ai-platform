@@ -1,0 +1,332 @@
+"""人工审核任务保存、修改、通过、退回和留痕接口的自动化测试."""
+
+from collections.abc import AsyncIterator
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from sellerflow.listing.models import (
+    DraftAttribute,
+    GeneratedListingContent,
+    GroundedText,
+    ListingDraft,
+    ListingFact,
+    ProductSource,
+)
+from sellerflow.listing.task_store import ReviewTaskStore
+from sellerflow.main import create_app
+
+# 测试提交的商品资料, 资料中故意没有包装清单以验证缺失提示.
+SOURCE_PAYLOAD: dict[str, Any] = {
+    "sku": "BTL-500-BLK",
+    "product_name": "Insulated Bottle",
+    "target_marketplace": "amazon_us",
+    "source_text": (
+        "品牌: ExampleBrand\n材质: 304 stainless steel\n颜色: Matte Black\n容量: 500ml"
+    ),
+}
+
+
+def make_content() -> GeneratedListingContent:
+    """构造固定且可通过原文依据核对的模拟模型输出."""
+    return GeneratedListingContent(
+        facts=[
+            ListingFact(field="brand", value="ExampleBrand", evidence="品牌: ExampleBrand"),
+            ListingFact(
+                field="material",
+                value="304 stainless steel",
+                evidence="材质: 304 stainless steel",
+            ),
+            ListingFact(field="color", value="Matte Black", evidence="颜色: Matte Black"),
+            ListingFact(field="capacity", value="500ml", evidence="容量: 500ml"),
+        ],
+        draft=ListingDraft(
+            title=GroundedText(
+                text="ExampleBrand 500ml Insulated Bottle, Matte Black",
+                source_fields=["brand", "capacity", "color"],
+            ),
+            key_points=[
+                GroundedText(text="Made with 304 stainless steel.", source_fields=["material"])
+            ],
+            description=GroundedText(
+                text="An insulated bottle from ExampleBrand in Matte Black.",
+                source_fields=["brand", "color"],
+            ),
+            search_terms=["insulated bottle", "500ml water bottle"],
+            attributes=[
+                DraftAttribute(
+                    name="material",
+                    value="304 stainless steel",
+                    source_fields=["material"],
+                )
+            ],
+        ),
+    )
+
+
+class FakeGenerator:
+    """每次返回相同固定结果的模拟模型, 不调用外部网络."""
+
+    @property
+    def model_name(self) -> str:
+        """返回用于创建事件和响应展示的固定模型名."""
+        return "fake-model"
+
+    async def generate(self, source: ProductSource) -> GeneratedListingContent:
+        """忽略输入内容并返回可预测的模拟草稿."""
+        del source
+        return make_content()
+
+
+@pytest.fixture
+def task_store(tmp_path: Path) -> ReviewTaskStore:
+    """为每个测试创建独立 SQLite 文件, 保证用例之间不共享任务."""
+    return ReviewTaskStore(tmp_path / "review-tasks-test.db")
+
+
+@pytest.fixture
+async def client(task_store: ReviewTaskStore) -> AsyncIterator[httpx.AsyncClient]:
+    """提供连接内存应用的异步客户端, 模型和数据库都使用测试替身."""
+    app = create_app(generator=FakeGenerator(), task_store=task_store)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http_client:
+        yield http_client
+
+
+async def create_task(client: httpx.AsyncClient) -> dict[str, Any]:
+    """提交样例商品并返回保存后的审核任务详情."""
+    response = await client.post("/api/v1/listing-drafts", json=SOURCE_PAYLOAD)
+    assert response.status_code == 200
+    result: dict[str, Any] = response.json()
+    return result
+
+
+async def test_created_task_can_be_listed_filtered_and_loaded(
+    client: httpx.AsyncClient,
+) -> None:
+    """新任务应保存为待审核版本 1, 并支持列表、状态筛选和详情查询."""
+    created = await create_task(client)
+
+    assert created["status"] == "needs_review"
+    assert created["current_version"] == 1
+    assert created["approved_version"] is None
+    assert created["original_draft"] == created["draft"]
+    assert created["original_review"] == created["review"]
+    assert created["history"][0]["event_type"] == "created"
+    assert created["history"][0]["actor"] == "fake-model"
+    assert created["review"]["missing_fields"] == ["dimensions", "weight", "package_contents"]
+
+    list_response = await client.get("/api/v1/listing-drafts")
+
+    assert list_response.status_code == 200
+    listing = list_response.json()
+    assert listing["total"] == 1
+    assert listing["items"][0]["id"] == created["id"]
+    assert listing["items"][0]["status"] == "needs_review"
+    assert listing["items"][0]["missing_fields"] == [
+        "dimensions",
+        "weight",
+        "package_contents",
+    ]
+    assert listing["items"][0]["risk_finding_count"] == 0
+
+    filtered = await client.get("/api/v1/listing-drafts", params={"status": "approved"})
+    assert filtered.status_code == 200
+    assert filtered.json()["total"] == 0
+
+    detail_response = await client.get(f"/api/v1/listing-drafts/{created['id']}")
+    assert detail_response.status_code == 200
+    assert detail_response.json() == created
+
+
+async def test_unknown_task_returns_not_found(client: httpx.AsyncClient) -> None:
+    """查询不存在的任务应返回 404 和中文错误说明."""
+    response = await client.get("/api/v1/listing-drafts/not-exists")
+
+    assert response.status_code == 404
+    assert "不存在" in response.json()["detail"]
+
+
+async def test_edit_creates_human_version_and_rechecks_risky_copy(
+    client: httpx.AsyncClient,
+) -> None:
+    """人工修改应追加新版本、保留 AI 原稿, 并重新检查新出现的风险文案."""
+    created = await create_task(client)
+    edited_draft = deepcopy(created["draft"])
+    original_title = edited_draft["title"]["text"]
+    edited_draft["title"]["text"] = "Best Bottle, 100% Guaranteed"
+
+    response = await client.patch(
+        f"/api/v1/listing-drafts/{created['id']}",
+        json={"editor_name": "运营小王", "draft": edited_draft},
+    )
+
+    assert response.status_code == 200
+    updated = response.json()
+    assert updated["current_version"] == 2
+    assert updated["status"] == "needs_review"
+    assert updated["draft"]["title"]["text"] == "Best Bottle, 100% Guaranteed"
+    assert updated["original_draft"]["title"]["text"] == original_title
+    risk_codes = {finding["code"] for finding in updated["review"]["risk_findings"]}
+    assert {"absolute_superlative", "unconditional_guarantee"} <= risk_codes
+    assert updated["history"][-1]["event_type"] == "draft_edited"
+    assert updated["history"][-1]["actor"] == "运营小王"
+    assert updated["history"][-1]["version"] == 2
+    assert updated["history"][-1]["changed_fields"] == ["title"]
+
+    detail = await client.get(f"/api/v1/listing-drafts/{created['id']}")
+    assert detail.status_code == 200
+    assert detail.json()["draft"]["title"]["text"] == "Best Bottle, 100% Guaranteed"
+
+
+async def test_edit_rejects_unknown_fact_reference_without_new_version(
+    client: httpx.AsyncClient,
+) -> None:
+    """人工修改稿引用不存在的 warranty 字段时, 应返回 422 且不保存新版本."""
+    created = await create_task(client)
+    edited_draft = deepcopy(created["draft"])
+    edited_draft["description"]["source_fields"] = ["brand", "warranty"]
+
+    response = await client.patch(
+        f"/api/v1/listing-drafts/{created['id']}",
+        json={"editor_name": "运营小王", "draft": edited_draft},
+    )
+
+    assert response.status_code == 422
+    assert "warranty" in response.json()["detail"]
+    detail = await client.get(f"/api/v1/listing-drafts/{created['id']}")
+    assert detail.json()["current_version"] == 1
+    assert len(detail.json()["history"]) == 1
+
+
+async def test_approve_records_reviewer_final_version_and_closes_task(
+    client: httpx.AsyncClient,
+) -> None:
+    """通过后应记录审核人、意见和定稿版本, 之后禁止继续修改或重复审核."""
+    created = await create_task(client)
+    edited_draft = deepcopy(created["draft"])
+    edited_draft["description"]["text"] = (
+        "An insulated bottle from ExampleBrand in a matte black finish."
+    )
+    await client.patch(
+        f"/api/v1/listing-drafts/{created['id']}",
+        json={"editor_name": "运营小王", "draft": edited_draft},
+    )
+
+    response = await client.post(
+        f"/api/v1/listing-drafts/{created['id']}/review",
+        json={
+            "action": "approve",
+            "reviewer_name": "主管李",
+            "comment": "标题和卖点已核对无误",
+        },
+    )
+
+    assert response.status_code == 200
+    approved = response.json()
+    assert approved["status"] == "approved"
+    assert approved["approved_version"] == 2
+    assert approved["current_version"] == 2
+    assert approved["reviewer_name"] == "主管李"
+    assert approved["review_comment"] == "标题和卖点已核对无误"
+    assert approved["reviewed_at"] is not None
+    assert approved["history"][-1]["event_type"] == "approved"
+    assert approved["history"][-1]["actor"] == "主管李"
+    assert approved["history"][-1]["version"] == 2
+    assert approved["history"][-2]["changed_fields"] == ["description"]
+
+    second_edit = await client.patch(
+        f"/api/v1/listing-drafts/{created['id']}",
+        json={"editor_name": "运营小王", "draft": edited_draft},
+    )
+    assert second_edit.status_code == 409
+
+    second_review = await client.post(
+        f"/api/v1/listing-drafts/{created['id']}/review",
+        json={"action": "approve", "reviewer_name": "主管李"},
+    )
+    assert second_review.status_code == 409
+
+
+async def test_return_requires_reason_and_records_decision(client: httpx.AsyncClient) -> None:
+    """退回必须填写原因; 成功后任务关闭并保留操作记录."""
+    created = await create_task(client)
+
+    missing_reason = await client.post(
+        f"/api/v1/listing-drafts/{created['id']}/review",
+        json={"action": "return", "reviewer_name": "主管李", "comment": "   "},
+    )
+    assert missing_reason.status_code == 422
+
+    response = await client.post(
+        f"/api/v1/listing-drafts/{created['id']}/review",
+        json={
+            "action": "return",
+            "reviewer_name": "主管李",
+            "comment": "缺少包装清单, 请供应商补充后重写",
+        },
+    )
+
+    assert response.status_code == 200
+    returned = response.json()
+    assert returned["status"] == "returned"
+    assert returned["approved_version"] is None
+    assert returned["reviewer_name"] == "主管李"
+    assert returned["review_comment"] == "缺少包装清单, 请供应商补充后重写"
+    assert returned["history"][-1]["event_type"] == "returned"
+    assert returned["history"][-1]["comment"] == "缺少包装清单, 请供应商补充后重写"
+
+    second_review = await client.post(
+        f"/api/v1/listing-drafts/{created['id']}/review",
+        json={"action": "approve", "reviewer_name": "主管李"},
+    )
+    assert second_review.status_code == 409
+
+
+async def test_list_supports_status_filter_and_pagination(client: httpx.AsyncClient) -> None:
+    """审核列表应按状态筛选、按分页参数返回, 并统计真实总数."""
+    first = await create_task(client)
+    second = await create_task(client)
+    third = await create_task(client)
+    await client.post(
+        f"/api/v1/listing-drafts/{first['id']}/review",
+        json={"action": "approve", "reviewer_name": "主管李"},
+    )
+    await client.post(
+        f"/api/v1/listing-drafts/{second['id']}/review",
+        json={"action": "return", "reviewer_name": "主管李", "comment": "资料不完整"},
+    )
+
+    approved = await client.get("/api/v1/listing-drafts", params={"status": "approved"})
+    returned = await client.get("/api/v1/listing-drafts", params={"status": "returned"})
+    pending = await client.get("/api/v1/listing-drafts", params={"status": "needs_review"})
+    paged = await client.get("/api/v1/listing-drafts", params={"limit": 1, "offset": 1})
+
+    assert approved.status_code == 200
+    assert approved.json()["total"] == 1
+    assert approved.json()["items"][0]["id"] == first["id"]
+    assert returned.json()["total"] == 1
+    assert returned.json()["items"][0]["id"] == second["id"]
+    assert pending.json()["total"] == 1
+    assert pending.json()["items"][0]["id"] == third["id"]
+    assert paged.json()["total"] == 3
+    assert paged.json()["limit"] == 1
+    assert paged.json()["offset"] == 1
+    assert len(paged.json()["items"]) == 1
+
+
+async def test_saved_task_survives_new_store_instance(
+    client: httpx.AsyncClient, task_store: ReviewTaskStore
+) -> None:
+    """任务写入文件数据库后, 新建存储实例仍能读取同一份草稿和操作历史."""
+    created = await create_task(client)
+
+    reloaded = ReviewTaskStore(task_store.database_path).get_task(created["id"])
+
+    assert reloaded.id == created["id"]
+    assert reloaded.current_version == 1
+    assert reloaded.draft.title.text == created["draft"]["title"]["text"]
+    assert len(reloaded.history) == 1

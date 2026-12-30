@@ -1,0 +1,388 @@
+// 运营审核工作台根组件: 管理任务队列、当前任务、草稿编辑和审核动作的状态流转.
+import { useEffect, useState } from "react";
+
+import {
+  createListingTask,
+  getErrorMessage,
+  getListingTask,
+  listListingTasks,
+  saveListingDraft,
+  submitListingReview,
+} from "./api";
+import NewTaskDialog from "./components/NewTaskDialog";
+import QueueSidebar, { type TaskFilter } from "./components/QueueSidebar";
+import ReviewWorkspace, { type ReviewBusyAction } from "./components/ReviewWorkspace";
+import { formatSearchTerms, parseSearchTerms } from "./format";
+import type {
+  CreateTaskInput,
+  ListingDraft,
+  ListingTaskDetail,
+  ListingTaskSummary,
+  ReviewAction,
+} from "./types";
+
+const OPERATOR_STORAGE_KEY = "sellerflow.review.operator";
+
+/** 读取上次使用的本地操作人名称, 读取失败时使用安全默认值. */
+function readStoredOperator(): string {
+  try {
+    return window.localStorage.getItem(OPERATOR_STORAGE_KEY)?.trim() || "本地运营";
+  } catch {
+    return "本地运营";
+  }
+}
+
+/** SellerFlow AI 内部审核工作台, 连接真实 FastAPI 接口. */
+export default function App() {
+  const [filter, setFilter] = useState<TaskFilter>("needs_review");
+  const [tasks, setTasks] = useState<ListingTaskSummary[]>([]);
+  const [listLoading, setListLoading] = useState(true);
+  const [listError, setListError] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<ListingTaskDetail | null>(null);
+  const [draft, setDraft] = useState<ListingDraft | null>(null);
+  const [searchTermsText, setSearchTermsText] = useState("");
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailReloadKey, setDetailReloadKey] = useState(0);
+  const [dirty, setDirty] = useState(false);
+
+  const [operator, setOperator] = useState(readStoredOperator);
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState<ReviewBusyAction>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [newTaskOpen, setNewTaskOpen] = useState(false);
+
+  // 队列加载: 筛选条件或刷新标记变化时重新请求, 并在可能时保持当前选中任务.
+  useEffect(() => {
+    let cancelled = false;
+    setListLoading(true);
+    setListError(null);
+    void listListingTasks(filter === "all" ? null : filter)
+      .then((response) => {
+        if (cancelled) {
+          return;
+        }
+        setTasks(response.items);
+        setSelectedId((current) => {
+          if (current !== null && response.items.some((task) => task.id === current)) {
+            return current;
+          }
+          return response.items[0]?.id ?? null;
+        });
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) {
+          setListError(getErrorMessage(caught));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setListLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [filter, refreshKey]);
+
+  // 详情加载: 选中任务变化时读取最新版本和操作历史, 切换时丢弃上一任务的本地编辑.
+  useEffect(() => {
+    setActionError(null);
+    setComment("");
+    if (selectedId === null) {
+      setDetail(null);
+      setDraft(null);
+      setSearchTermsText("");
+      setDirty(false);
+      return;
+    }
+    let cancelled = false;
+    setDetailLoading(true);
+    setDetailError(null);
+    void getListingTask(selectedId)
+      .then((task) => {
+        if (cancelled) {
+          return;
+        }
+        setDetail(task);
+        setDraft(task.draft);
+        setSearchTermsText(formatSearchTerms(task.draft.search_terms));
+        setDirty(false);
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) {
+          setDetailError(getErrorMessage(caught));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setDetailLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, detailReloadKey]);
+
+  // 记住最近一次填写的操作人, 减少本地试用时重复输入.
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(OPERATOR_STORAGE_KEY, operator);
+    } catch {
+      // 无痕模式或浏览器禁用本地存储时不影响审核功能.
+    }
+  }, [operator]);
+
+  /** 切换前若存在未保存修改, 通过浏览器确认框防止误丢工作. */
+  function confirmDiscardDirty(): boolean {
+    return !dirty || window.confirm("当前草稿有未保存修改，确定放弃这些修改吗？");
+  }
+
+  /** 选择另一条审核任务. */
+  function selectTask(taskId: string) {
+    if (taskId === selectedId || !confirmDiscardDirty()) {
+      return;
+    }
+    setNotice(null);
+    setActionError(null);
+    setSelectedId(taskId);
+  }
+
+  /** 切换队列状态筛选. */
+  function changeFilter(nextFilter: TaskFilter) {
+    if (nextFilter === filter || !confirmDiscardDirty()) {
+      return;
+    }
+    setNotice(null);
+    setActionError(null);
+    setFilter(nextFilter);
+  }
+
+  /** 同时刷新队列和当前任务详情. */
+  function refreshAll() {
+    setRefreshKey((value) => value + 1);
+    setDetailReloadKey((value) => value + 1);
+  }
+
+  /** 打开新建任务窗口前检查未保存修改. */
+  function openNewTask() {
+    if (!confirmDiscardDirty()) {
+      return;
+    }
+    setNotice(null);
+    setActionError(null);
+    setNewTaskOpen(true);
+  }
+
+  /** 接收编辑器的草稿副本并标记为未保存. */
+  function changeDraft(nextDraft: ListingDraft) {
+    setDraft(nextDraft);
+    setDirty(true);
+    setActionError(null);
+  }
+
+  /** 用后端返回的最新任务更新当前详情和编辑区, 并清除未保存标记. */
+  function applyUpdatedDetail(updated: ListingTaskDetail) {
+    setDetail(updated);
+    setDraft(updated.draft);
+    setSearchTermsText(formatSearchTerms(updated.draft.search_terms));
+    setDirty(false);
+  }
+
+  /** 保存人工修改为新版本; 保存失败时保留用户正在编辑的内容. */
+  async function handleSave() {
+    if (detail === null || draft === null) {
+      return;
+    }
+    const editorName = operator.trim();
+    if (!editorName) {
+      setActionError("请先填写当前操作人。");
+      return;
+    }
+    const searchTerms = parseSearchTerms(searchTermsText);
+    if (searchTerms.length === 0) {
+      setActionError("搜索关键词至少保留一项。");
+      return;
+    }
+    setBusy("save");
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await saveListingDraft(detail.id, editorName, {
+        ...draft,
+        search_terms: searchTerms,
+      });
+      applyUpdatedDetail(updated);
+      setNotice(`修改已保存为版本 v${updated.current_version}，检查报告已重新计算。`);
+      setRefreshKey((value) => value + 1);
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** 提交通过或退回结论; 未保存修改和退回原因在本函数中先行拦截. */
+  async function handleReview(action: ReviewAction) {
+    if (detail === null) {
+      return;
+    }
+    const reviewerName = operator.trim();
+    if (!reviewerName) {
+      setActionError("请先填写当前操作人。");
+      return;
+    }
+    if (dirty) {
+      setActionError("草稿有未保存修改，请先点击“保存修改”再提交审核结论。");
+      return;
+    }
+    if (action === "return" && !comment.trim()) {
+      setActionError("退回修改时必须填写原因。");
+      return;
+    }
+
+    setBusy(action === "approve" ? "approve" : "return");
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await submitListingReview(
+        detail.id,
+        action,
+        reviewerName,
+        comment.trim(),
+      );
+      applyUpdatedDetail(updated);
+      setComment("");
+      setNotice(
+        action === "approve"
+          ? `任务 ${updated.sku} 已通过，内部定稿版本为 v${updated.approved_version}。`
+          : `任务 ${updated.sku} 已退回，退回原因已写入操作历史。`,
+      );
+      // 通过或退回后任务会离开待审核筛选, 刷新队列后自动选择下一条.
+      setRefreshKey((value) => value + 1);
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** 创建新任务成功后直接打开它, 并切换到待审核队列. */
+  async function handleCreate(input: CreateTaskInput) {
+    const created = await createListingTask(input);
+    setFilter("needs_review");
+    setSelectedId(created.id);
+    applyUpdatedDetail(created);
+    setComment("");
+    setActionError(null);
+    setNotice(`任务 ${created.sku} 已生成并保存，请核对原文依据和英文草稿。`);
+    setNewTaskOpen(false);
+    setRefreshKey((value) => value + 1);
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">
+            SF
+          </div>
+          <div>
+            <h1>SellerFlow AI</h1>
+            <p>跨境电商运营审核工作台</p>
+          </div>
+        </div>
+        <div className="topbar-meta">
+          <span className="market-chip">Amazon US · 英文草稿</span>
+          <span className="environment-chip">
+            <i aria-hidden="true" /> 内部试运行
+          </span>
+        </div>
+      </header>
+
+      {notice ? (
+        <div className="toast" role="status">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">
+            ✕
+          </button>
+        </div>
+      ) : null}
+
+      <div className="app-body">
+        <QueueSidebar
+          filter={filter}
+          tasks={tasks}
+          selectedId={selectedId}
+          loading={listLoading}
+          error={listError}
+          onFilterChange={changeFilter}
+          onSelect={selectTask}
+          onRefresh={refreshAll}
+          onNewTask={openNewTask}
+        />
+
+        <main className="main-content">
+          {detailLoading ? (
+            <div className="center-state" role="status">
+              <span className="spinner large" aria-hidden="true" />
+              <strong>正在读取审核任务…</strong>
+              <span>加载原文依据、当前草稿和操作历史</span>
+            </div>
+          ) : null}
+
+          {!detailLoading && detailError ? (
+            <div className="center-state error-state" role="alert">
+              <strong>任务详情加载失败</strong>
+              <span>{detailError}</span>
+              <button className="secondary-button" type="button" onClick={refreshAll}>
+                重新加载
+              </button>
+            </div>
+          ) : null}
+
+          {!detailLoading && !detailError && detail && draft ? (
+            <ReviewWorkspace
+              detail={detail}
+              draft={draft}
+              searchTermsText={searchTermsText}
+              operator={operator}
+              comment={comment}
+              busy={busy}
+              dirty={dirty}
+              actionError={actionError}
+              onDraftChange={changeDraft}
+              onSearchTermsTextChange={setSearchTermsText}
+              onOperatorChange={setOperator}
+              onCommentChange={setComment}
+              onSave={() => void handleSave()}
+              onApprove={() => void handleReview("approve")}
+              onReturn={() => void handleReview("return")}
+            />
+          ) : null}
+
+          {!detailLoading && !detailError && (!detail || !draft) ? (
+            <div className="center-state empty-state">
+              <div className="empty-illustration" aria-hidden="true">
+                ✓
+              </div>
+              <strong>{filter === "needs_review" ? "待审核任务已全部处理" : "请选择一条审核任务"}</strong>
+              <span>
+                从左侧队列选择任务查看原文依据和英文草稿，或者新建一条商品上架审核任务。
+              </span>
+              <button className="primary-button" type="button" onClick={openNewTask}>
+                ＋ 新建审核任务
+              </button>
+            </div>
+          ) : null}
+        </main>
+      </div>
+
+      {newTaskOpen ? <NewTaskDialog onClose={() => setNewTaskOpen(false)} onCreate={handleCreate} /> : null}
+    </div>
+  );
+}

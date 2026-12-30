@@ -1,33 +1,122 @@
 # SellerFlow AI Platform
 
-SellerFlow AI 面向跨境电商运营团队，目标是逐步建设有证据支撑、可人工审核、可审计的 AI 运营执行平台。当前阶段聚焦商品上架资料整理、英文草稿生成、确定性检查和人工审核工作台。
+CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服务。
 
-## 仓库状态
+> 当前处于 **M1 AI 上架助手开发阶段**。后端审核任务闭环和 React 审核工作台已可本地运行；真实平台写入与部署证据将在后续里程碑逐步交付，实际进度和已完成范围以 [docs/status.md](docs/status.md) 为准。
 
-当前 `main` 和 `develop` 只包含仓库治理、协作文档和 CI 规则，不包含应用代码。应用代码将从 `develop` 开始，通过短生命周期功能分支和 Pull Request 交付；`main` 只接收经过验证的发布 PR。
+开工前先阅读 [协作约定](AGENTS.md)、[项目进度与当前计划](docs/status.md) 和 [产品方向与里程碑](docs/milestones.md)。实际做到哪一步、哪些检查已通过，以进度台账为准。
 
-## 分支规则
+## 仓库治理
 
-- `main`：稳定发布分支，受保护，只接受发布 PR 或紧急修复 PR，禁止直接提交。
-- `develop`：日常集成分支，默认开发分支，受保护，只接受功能、修复和文档 PR。
-- 功能分支：从最新 `develop` 创建，使用 `feat/<主题>`、`fix/<主题>`、`docs/<主题>` 等小写英文前缀，完成后通过 PR 合入 `develop` 并删除。
-- 发布流程：稳定版本由 `develop` 经发布 PR 合入 `main`，并通过必需 CI 检查。
+本仓库按企业协作规范运行：`main` 只承载治理基线和经验证的发布版本，当前阶段不放应用代码；`develop` 是默认集成分支。所有应用代码从短生命周期任务分支通过 PR 合入 `develop`，发布时再通过发布 PR 合入 `main`。
 
-## 质量门禁
+详见 [贡献与 PR 流程](CONTRIBUTING.md)、[仓库治理](docs/governance.md)、[治理 ADR](docs/adr/0001-branch-and-pr-governance.md) 和 [安全策略](SECURITY.md)。
 
-每个 PR 必须通过：
+## 为什么需要它
 
-- `Python quality gates`：锁定依赖安装、Ruff 格式与检查、Pyright、pytest；
-- `Frontend quality gates`：锁定前端依赖安装、TypeScript、Vitest 和 Vite 生产构建；
-- `Container build smoke check`：Docker 运行时镜像构建检查。
+上游 ERP、运营后台或 Agent 提供商品事实与运营意图。SellerFlow AI 负责证据化评估、AI 内容生成、独立风险审查、人工审批，以及可审计、可恢复的外部平台动作。模型提出建议，确定性规则决定是否允许，持久化工作流保证执行可靠，工具网关控制外部副作用。
 
-当前仓库只有治理文档时，相关代码任务不运行；引入应用代码后，所有新增和修改必须满足对应质量门禁。
+## AI 上架草稿
 
-## 文档入口
+第一版流程接收一份商品资料，调用 DeepSeek 整理商品事实并生成 Amazon US 英文上架草稿，再由本地规则核对依据、缺失字段和风险文案，最后把草稿和检查报告保存为 SQLite 中的待审核任务。运营可以修改草稿、查看风险、通过或退回；系统不连接店铺，也不执行真实上架。
 
-- [贡献与 PR 流程](CONTRIBUTING.md)
-- [仓库分支与发布治理](docs/governance.md)
-- [治理决策 ADR](docs/adr/0001-branch-and-pr-governance.md)
-- [协作编码约定](AGENTS.md)
-- [安全策略](SECURITY.md)
-- [当前进度](docs/status.md)
+1. 配置模型凭据。可以复制 `.env.example` 为 `.env` 后填入真实密钥，或直接设置环境变量：
+
+   ```powershell
+   $env:DEEPSEEK_API_KEY = "你的密钥"
+   ```
+
+   默认模型为 `deepseek-flash`，可通过 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL` 和 `DEEPSEEK_TIMEOUT_SECONDS` 调整。`.env` 已被忽略，不要把真实密钥写进仓库。
+
+2. 启动服务：
+
+   ```powershell
+   uv run --frozen uvicorn sellerflow.main:app --reload
+   ```
+
+3. 在 `http://127.0.0.1:8000/docs` 打开接口文档，找到 `POST /api/v1/listing-drafts` 并提交 `examples/thermos_bottle.json`；也可以在当前 PowerShell 直接运行：
+
+   ```powershell
+   $body = Get-Content -Raw -Encoding UTF8 -LiteralPath 'examples/thermos_bottle.json'
+   $response = Invoke-RestMethod -Method Post `
+     -Uri 'http://127.0.0.1:8000/api/v1/listing-drafts' `
+     -ContentType 'application/json; charset=utf-8' `
+     -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) `
+     -TimeoutSec 180
+   $response | ConvertTo-Json -Depth 10
+   ```
+
+返回内容包含三部分：
+
+- `facts`：从原始资料提取的商品事实，每条都有 `evidence`，服务会核对它是否是原文引用；
+- `draft`：英文标题、1 至 5 条卖点、描述、搜索词和属性建议，每段文案通过 `source_fields` 指向支持它的事实；
+- `review`：确定性检查结果，包括缺少的核心字段、风险文案和 `requires_human_review: true`。
+
+返回的任务还包含 `id`、`status`、`current_version`、`original_draft`、`original_review`、`reviewer_name`、`reviewed_at`、`review_comment` 和按时间排序的 `history`。AI 原稿固定保存为版本 1，每次人工保存都会追加新版本，模型输出或保存失败时不会写入半成品任务。
+
+缺少 `DEEPSEEK_API_KEY` 时接口返回 HTTP 503；模型服务失败或输出不合法、依据无法核对时返回 HTTP 502。该接口当前只实现通用完整性与风险用语检查，不替代平台类目资质审核。
+
+审核任务接口：
+
+| 方法与地址 | 用途 |
+| --- | --- |
+| `POST /api/v1/listing-drafts` | 生成、核验并保存一份待审核任务，响应含任务编号和版本信息 |
+| `GET /api/v1/listing-drafts?status=needs_review` | 分页查询审核队列；状态还支持 `approved`、`returned`，不传时返回全部 |
+| `GET /api/v1/listing-drafts/{task_id}` | 读取当前草稿、AI 原稿、检查报告和操作历史 |
+| `PATCH /api/v1/listing-drafts/{task_id}` | 提交 `editor_name` 和完整 `draft`，保存人工修改并追加版本 |
+| `POST /api/v1/listing-drafts/{task_id}/review` | 提交 `approve` 或 `return`、`reviewer_name`、`comment`；退回必须填写原因 |
+
+待审核任务可以保存修改、通过或退回；通过和退回后任务关闭，重复审核或继续修改返回 HTTP 409。审核通过只记录内部审核结论和定稿版本，不调用任何电商平台。数据库默认保存在 `data/sellerflow.db`，可通过 `SELLERFLOW_DATABASE_PATH` 修改；`data/` 已被 Git 忽略。
+
+## 运营审核工作台
+
+`frontend/` 是面向运营人员的 React + TypeScript 内部工作台，提供：
+
+- 待审核、已通过、已退回和全部任务队列；
+- 新建商品上架审核任务，可一键填入保温杯样例；
+- 商品原文、AI 提取事实和每条事实的原文依据；
+- 可编辑的英文标题、卖点、描述、搜索关键词和结构化属性；
+- 缺失核心字段与风险文案检查报告；
+- 保存修改、通过形成内部定稿、退回修改和填写审核意见；
+- 查看 AI 原始草稿、当前版本、操作人和完整操作历史。
+
+本机首次使用先在 `frontend/` 安装依赖，然后打开两个终端：
+
+```powershell
+# 终端 1: 启动后端, 默认监听 8000 端口
+cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform
+uv run --frozen uvicorn sellerflow.main:app --reload
+```
+
+```powershell
+# 终端 2: 启动前端, 默认监听 5173 端口
+cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform\frontend
+npm install
+npm run dev
+```
+
+浏览器打开 `http://127.0.0.1:5173`。开发服务器会把浏览器的 `/api` 请求代理到 `http://127.0.0.1:8000`，浏览器端不持有模型密钥。若后端使用了其他端口，可以在启动前端前设置 `$env:VITE_API_PROXY_TARGET = "http://127.0.0.1:8765"`。
+
+## 本地验证
+
+```powershell
+uv sync --frozen
+uv run ruff check .
+uv run ruff format --check .
+uv run pyright
+uv run pytest
+uv run uvicorn sellerflow.main:app --reload
+```
+
+服务启动后可访问 `http://127.0.0.1:8000/health/live`、`/health/ready` 与 `/docs`。
+
+前端检查与构建：
+
+```powershell
+cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform\frontend
+npm run typecheck
+npm test
+npm run build
+```
+
+项目设计入口：[架构](docs/architecture.md) · [技术选型 ADR](docs/adr/0002-technology-stack.md) · [审核工作台 ADR](docs/adr/0003-internal-review-workbench.md) · [运行手册](docs/operations/runbook.md) · [里程碑](docs/milestones.md) · [当前进度](docs/status.md)。
