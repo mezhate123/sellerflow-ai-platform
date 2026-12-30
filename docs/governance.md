@@ -23,6 +23,17 @@
 
 ## 3. 分支保护
 
+### 3.1 当前生效状态（2026-12-30）
+
+- 仓库可见性：Public；默认分支：`develop`。
+- `main` 与 `develop` 均已启用服务端 Branch Protection，管理员同样受规则约束。
+- 已启用必需检查 `Python quality gates`、`Frontend quality gates`、`Container build smoke check`，要求分支与最新目标分支同步且所有对话必须解决。
+- 已禁止强推和删除，启用线性历史与必需 Pull Request；单人维护阶段必需批准数为 0，作者仍不能批准自己的 PR。
+- 仓库只允许 Squash 合并，禁止 Merge Commit/Rebase Merge，合并后自动删除远程头分支。
+- Secret Scanning 与推送保护已启用；平台或套餐不再阻止组织扩展，增加第二维护者后提高必需批准数。
+
+### 3.2 保护目标
+
 `main` 和 `develop` 至少满足：
 
 - 禁止直接推送、强制推送和删除；
