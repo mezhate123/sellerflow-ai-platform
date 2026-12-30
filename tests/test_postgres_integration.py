@@ -214,7 +214,7 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
     command.upgrade(config, "head")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("20261230_0001",)
+        assert version == ("20261231_0002",)
     command.downgrade(config, "base")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         remaining = connection.execute(

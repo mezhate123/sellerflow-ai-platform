@@ -2,11 +2,12 @@
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sellerflow.listing.models import (
+    IssueResolution,
     ListingDraft,
     ListingFact,
     ProductSource,
@@ -66,6 +67,15 @@ class ReviewDecisionRequest(BaseModel):
         return self
 
 
+class IssueResolutionRequest(BaseModel):
+    """审核人处理当前版本一条问题; 操作人由认证会话覆盖, 请求不能伪造."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    decision: Literal["accepted_risk", "not_applicable"]
+    reason: str = Field(min_length=2, max_length=1000)
+
+
 class ReviewAuditEvent(BaseModel):
     """按时间顺序记录的一次任务操作."""
 
@@ -119,6 +129,7 @@ class ListingTaskDetail(BaseModel):
     created_at: datetime
     updated_at: datetime
     history: list[ReviewAuditEvent]
+    issue_resolutions: list[IssueResolution] = Field(default_factory=list[IssueResolution])
 
 
 class ListingTaskListResponse(BaseModel):

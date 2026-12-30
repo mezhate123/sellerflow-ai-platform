@@ -1,8 +1,9 @@
 """AI 上架草稿的输入、输出和内部校验模型."""
 
-from typing import Literal
+from datetime import datetime
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 TargetMarketplace = Literal["amazon_us"]
 
@@ -79,6 +80,32 @@ class ReviewFinding(BaseModel):
     phrase: str
     section: str
     message: str
+    # 旧任务 JSON 没有严重级别时按警告兼容, 新规则会显式写入.
+    severity: Literal["blocking", "warning"] = "warning"
+
+
+class ReviewIssue(BaseModel):
+    """可定位、可处理的一条审核问题, 供报告、审批门禁和操作界面共用."""
+
+    id: str
+    category: Literal["missing_field", "risk_claim"]
+    rule_code: str
+    severity: Literal["blocking", "warning"]
+    section: str
+    excerpt: str | None = None
+    message: str
+    suggestion: str
+
+
+class IssueResolution(BaseModel):
+    """审核人对当前草稿版本某条问题的明确处理结论."""
+
+    issue_id: str
+    version: int
+    decision: Literal["accepted_risk", "not_applicable"]
+    reason: str
+    actor: str
+    resolved_at: datetime
 
 
 class ReviewReport(BaseModel):
@@ -86,8 +113,48 @@ class ReviewReport(BaseModel):
 
     missing_fields: list[str]
     risk_findings: list[ReviewFinding]
+    issues: list[ReviewIssue] = Field(default_factory=list[ReviewIssue])
     # 第一版永远要求人工审核, 不提供自动通过或自动上架状态.
     requires_human_review: Literal[True] = True
+
+    @model_validator(mode="after")
+    def derive_legacy_issues(self) -> Self:
+        """兼容旧报告: 没有 issues 时把缺失字段和风险发现转换为统一问题."""
+        if self.issues:
+            return self
+        issues: list[ReviewIssue] = []
+        for field in self.missing_fields:
+            issues.append(
+                ReviewIssue(
+                    id=f"missing:{field}",
+                    category="missing_field",
+                    rule_code="required_field",
+                    severity="warning",
+                    section="facts",
+                    message=f"缺少商品事实字段 {field}",
+                    suggestion="补充经过原文核对的资料, 或记录不适用理由。",
+                )
+            )
+        for finding in self.risk_findings:
+            severity: Literal["blocking", "warning"] = (
+                "blocking"
+                if finding.code in {"health_or_safety_claim", "unconditional_guarantee"}
+                else "warning"
+            )
+            issues.append(
+                ReviewIssue(
+                    id=f"risk:{finding.code}:{finding.section}",
+                    category="risk_claim",
+                    rule_code=finding.code,
+                    severity=severity,
+                    section=finding.section,
+                    excerpt=finding.phrase,
+                    message=finding.message,
+                    suggestion="补充可核验依据, 或记录接受风险/不适用的理由。",
+                )
+            )
+        self.issues = issues
+        return self
 
 
 class ListingDraftResponse(BaseModel):

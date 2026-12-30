@@ -88,6 +88,7 @@ function renderWorkspace(overrides: Partial<React.ComponentProps<typeof ReviewWo
     onSave: vi.fn(),
     onApprove: vi.fn(),
     onReturn: vi.fn(),
+    onResolveIssue: vi.fn(),
   };
   return { props, merged: { ...props, ...overrides }, ...render(<ReviewWorkspace {...props} {...overrides} />) };
 }
@@ -102,6 +103,28 @@ describe("运营审核工作区", () => {
     expect(screen.getByText("包装清单")).toBeInTheDocument();
     expect(screen.getByText("Best")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通过并形成内部定稿" })).toBeEnabled();
+  });
+
+  it("阻断问题未处理时禁止通过, 填写理由后提交处理结论", () => {
+    const onResolveIssue = vi.fn();
+    const issue = {
+      id: "risk:health_or_safety_claim:title:1", category: "risk_claim" as const,
+      rule_code: "health_or_safety_claim", severity: "blocking" as const,
+      section: "title", excerpt: "FDA approved", message: "含有医疗宣称",
+      suggestion: "补充认证依据或删除宣称",
+    };
+    const detail = {
+      ...DETAIL,
+      review: { ...DETAIL.review, issues: [issue] },
+      issue_resolutions: [],
+    };
+    renderWorkspace({ detail, onResolveIssue });
+
+    expect(screen.getByRole("button", { name: "通过并形成内部定稿" })).toBeDisabled();
+    expect(screen.getByText(/仍有 1 条阻断问题/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("处理理由（至少 2 个字符）"), { target: { value: "已取得合规确认" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存处理结论" }));
+    expect(onResolveIssue).toHaveBeenCalledWith("risk:health_or_safety_claim:title:1", "accepted_risk", "已取得合规确认");
   });
 
   it("修改标题时保留事实引用并通知父组件", () => {

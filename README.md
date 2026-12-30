@@ -51,6 +51,7 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 - `facts`：从原始资料提取的商品事实，每条都有 `evidence`，服务会核对它是否是原文引用；
 - `draft`：英文标题、1 至 5 条卖点、描述、搜索词和属性建议，每段文案通过 `source_fields` 指向支持它的事实；
 - `review`：确定性检查结果，包括缺少的核心字段、风险文案和 `requires_human_review: true`。
+- `review.issues`：统一检查问题，包含稳定编号、严重级别、建议和处理要求；健康/安全宣称与无条件保证为阻断问题。
 
 返回的任务还包含 `id`、`status`、`current_version`、`original_draft`、`original_review`、`reviewer_name`、`reviewed_at`、`review_comment` 和按时间排序的 `history`。AI 原稿固定保存为版本 1，每次人工保存都会追加新版本，模型输出或保存失败时不会写入半成品任务。
 
@@ -65,8 +66,11 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 | `GET /api/v1/listing-drafts/{task_id}` | 读取当前草稿、AI 原稿、检查报告和操作历史 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 提交 `editor_name` 和完整 `draft`，保存人工修改并追加版本 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 提交 `approve` 或 `return`、`reviewer_name`、`comment`；退回必须填写原因 |
+| `PUT /api/v1/listing-drafts/{task_id}/issues/{issue_id}` | 对当前版本问题记录接受风险或不适用及理由；操作人来自认证身份 |
 
 待审核任务可以保存修改、通过或退回；通过和退回后任务关闭，重复审核或继续修改返回 HTTP 409。审核通过只记录内部审核结论和定稿版本，不调用任何电商平台。数据库默认保存在 `data/sellerflow.db`，可通过 `SELLERFLOW_DATABASE_PATH` 修改；`data/` 已被 Git 忽略。
+
+阻断问题未处理时后端拒绝通过；处理结论必须填写理由并记录当前草稿版本、可信操作人和时间。重新保存草稿时，仍然存在且编号不变的问题继承处理结论，被修改掉的问题自然消失。警告问题不会单独阻断通过，但审核人仍可明确记录接受风险或不适用。
 
 ## 平台执行沙箱
 

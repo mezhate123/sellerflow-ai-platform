@@ -9,6 +9,7 @@ import {
   listListingTasks,
   logoutSession,
   saveListingDraft,
+  resolveListingIssue,
   submitListingReview,
 } from "./api";
 import NewTaskDialog from "./components/NewTaskDialog";
@@ -299,6 +300,32 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
   }
 
+  /** 记录审核人对当前版本问题的明确处理结论, 并刷新审批门禁状态. */
+  async function handleResolveIssue(
+    issueId: string,
+    decision: "accepted_risk" | "not_applicable",
+    reason: string,
+  ) {
+    if (detail === null) {
+      return;
+    }
+    if (reason.trim().length < 2) {
+      setActionError("处理问题时必须填写至少 2 个字符的理由。");
+      return;
+    }
+    setBusy("resolve");
+    setActionError(null);
+    setNotice(null);
+    try {
+      applyUpdatedDetail(await resolveListingIssue(detail.id, issueId, decision, reason.trim()));
+      setNotice("问题处理结论已保存，审批门禁已按当前版本重新计算。");
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   /** 创建新任务成功后直接打开它, 并切换到待审核队列. */
   async function handleCreate(input: CreateTaskInput) {
     const created = await createListingTask(input);
@@ -400,6 +427,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
               onSave={() => void handleSave()}
               onApprove={() => void handleReview("approve")}
               onReturn={() => void handleReview("return")}
+              onResolveIssue={(issueId, decision, reason) => void handleResolveIssue(issueId, decision, reason)}
             />
           ) : null}
 

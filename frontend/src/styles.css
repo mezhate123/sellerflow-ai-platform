@@ -1634,3 +1634,13 @@ button:disabled {
 .review-outcome-grid strong { color: #0f172a; font-size: 24px; }
 .review-outcome-grid small { color: #64748b; font-size: 11px; line-height: 1.5; }
 @media (max-width: 900px) { .review-outcome-grid { grid-template-columns: repeat(2, 1fr); } }
+
+/* 可处理审核问题: 阻断与警告有明确视觉层级, 理由和操作人随结论一同展示. */
+.issue-resolution-section { display: flex; flex-direction: column; gap: 10px; }
+.issue-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; margin-top: 3px; background: #f8fafc; border: 1px solid #cbd5e1; border-left-width: 4px; border-radius: 10px; }
+.issue-card.severity-blocking { background: #fef2f2; border-color: #fca5a5; }
+.issue-card.severity-warning { background: #fffbeb; border-color: #fcd34d; }
+.issue-card.resolved { opacity: .86; border-left-color: #22c55e; }
+.issue-card label { display: flex; flex-direction: column; gap: 4px; color: #475569; font-size: 11px; font-weight: 700; }
+.issue-card select, .issue-card textarea { box-sizing: border-box; width: 100%; padding: 7px 9px; color: #0f172a; font: inherit; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; }
+.issue-card small { color: #475569; line-height: 1.5; }

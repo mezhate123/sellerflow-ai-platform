@@ -1,4 +1,5 @@
 // 审核工作区: 对照商品原文、事实依据、可编辑英文草稿和检查报告, 并提交人工结论.
+import { useState } from "react";
 import {
   draftFieldLabel,
   eventLabel,
@@ -7,10 +8,10 @@ import {
   parseSearchTerms,
   sectionLabel,
 } from "../format";
-import type { ListingDraft, ListingTaskDetail } from "../types";
+import type { IssueResolution, ListingDraft, ListingTaskDetail, ReviewIssue } from "../types";
 import StatusBadge from "./StatusBadge";
 
-export type ReviewBusyAction = "save" | "approve" | "return" | null;
+export type ReviewBusyAction = "save" | "approve" | "return" | "resolve" | null;
 
 interface ReviewWorkspaceProps {
   /** 当前任务的完整详情, 包含当前稿、AI 原稿和操作历史. */
@@ -43,6 +44,8 @@ interface ReviewWorkspaceProps {
   onApprove: () => void;
   /** 退回修改. */
   onReturn: () => void;
+  /** 记录当前版本某条问题的接受风险或不适用结论. */
+  onResolveIssue: (issueId: string, decision: IssueResolution["decision"], reason: string) => void;
 }
 
 /** 显示商品事实、草稿编辑器、检查报告、审核动作和操作历史的完整工作区. */
@@ -62,11 +65,17 @@ export default function ReviewWorkspace({
   onSave,
   onApprove,
   onReturn,
+  onResolveIssue,
 }: ReviewWorkspaceProps) {
   const isPending = detail.status === "needs_review";
   const editable = isPending && busy === null;
   const hasOperator = operator.trim().length > 0;
   const canReview = editable && !dirty && hasOperator;
+  const issues = detail.review.issues ?? [];
+  const resolutions = detail.issue_resolutions ?? [];
+  const resolvedIds = new Set(resolutions.map((item) => item.issue_id));
+  const unresolvedBlocking = issues.filter((issue) => issue.severity === "blocking" && !resolvedIds.has(issue.id));
+  const canApprove = canReview && unresolvedBlocking.length === 0;
 
   /** 修改标题文本, 保留原有事实引用关系. */
   function changeTitle(text: string) {
@@ -348,6 +357,13 @@ export default function ReviewWorkspace({
             <p className="report-note">风险提示只用于辅助人工判断，不构成平台合规结论。</p>
           </div>
 
+          <div className="report-section issue-resolution-section">
+            <h4>逐项处理检查问题</h4>
+            {issues.length === 0 ? <div className="check-ok">当前版本没有需要处理的检查问题</div> : null}
+            {issues.map((issue) => <IssueResolutionCard key={issue.id} issue={issue} resolution={resolutions.find((item) => item.issue_id === issue.id)} disabled={!isPending || busy !== null || dirty} onResolve={onResolveIssue} />)}
+            {unresolvedBlocking.length > 0 ? <div className="action-error" role="status">仍有 {unresolvedBlocking.length} 条阻断问题，处理后才能通过。</div> : null}
+          </div>
+
           <div className="review-principle">
             <strong>人工审核是必经步骤</strong>
             <p>请确认标题、卖点、属性和原文资料一致，再选择通过或退回。</p>
@@ -408,7 +424,7 @@ export default function ReviewWorkspace({
                 className="approve-button"
                 type="button"
                 onClick={onApprove}
-                disabled={!canReview || busy !== null}
+                disabled={!canApprove || busy !== null}
               >
                 {busy === "approve" ? "正在提交…" : "通过并形成内部定稿"}
               </button>
@@ -446,6 +462,43 @@ export default function ReviewWorkspace({
           ))}
         </ol>
       </section>
+    </article>
+  );
+}
+
+interface IssueResolutionCardProps {
+  /** 当前版本需要审核人判断的一条问题. */
+  issue: ReviewIssue;
+  /** 已记录的处理结论; 未处理时为空. */
+  resolution: IssueResolution | undefined;
+  /** 草稿未保存或任务关闭时禁止修改问题结论. */
+  disabled: boolean;
+  /** 提交接受风险或不适用及必填理由. */
+  onResolve: (issueId: string, decision: IssueResolution["decision"], reason: string) => void;
+}
+
+/** 展示单条问题的严重级别、建议和可审计处理结论. */
+function IssueResolutionCard({ issue, resolution, disabled, onResolve }: IssueResolutionCardProps) {
+  const [decision, setDecision] = useState<IssueResolution["decision"]>("accepted_risk");
+  const [reason, setReason] = useState("");
+
+  if (resolution) {
+    return (
+      <article className={`issue-card resolved severity-${issue.severity}`}>
+        <div className="risk-head"><span>{issue.severity === "blocking" ? "阻断" : "警告"}</span><code>{issue.rule_code}</code></div>
+        <strong>{issue.message}</strong><p>{issue.suggestion}</p>
+        <div className="check-ok">已标记{resolution.decision === "accepted_risk" ? "接受风险" : "不适用"} · {resolution.actor} · {formatDateTime(resolution.resolved_at)}</div>
+        <small>理由：{resolution.reason}</small>
+      </article>
+    );
+  }
+  return (
+    <article className={`issue-card severity-${issue.severity}`}>
+      <div className="risk-head"><span>{issue.severity === "blocking" ? "阻断" : "警告"}</span><code>{issue.rule_code}</code></div>
+      <strong>{issue.message}</strong>{issue.excerpt ? <code>{issue.excerpt}</code> : null}<p>{issue.suggestion}</p>
+      <label><span>处理结论</span><select value={decision} onChange={(event) => setDecision(event.target.value as IssueResolution["decision"])} disabled={disabled}><option value="accepted_risk">接受风险</option><option value="not_applicable">不适用</option></select></label>
+      <label><span>处理理由（至少 2 个字符）</span><textarea value={reason} onChange={(event) => setReason(event.target.value)} disabled={disabled} rows={2} maxLength={1000} /></label>
+      <button className="secondary-button" type="button" disabled={disabled || reason.trim().length < 2} onClick={() => onResolve(issue.id, decision, reason.trim())}>保存处理结论</button>
     </article>
   );
 }

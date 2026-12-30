@@ -9,8 +9,25 @@ from sellerflow.listing.models import (
     GroundedText,
     ProductSource,
     ReviewFinding,
+    ReviewIssue,
     ReviewReport,
 )
+
+_RISK_METADATA: dict[str, tuple[str, str]] = {
+    "absolute_superlative": ("warning", "删除最高级或排名表达, 改为可核验的客观描述。"),
+    "unconditional_guarantee": ("blocking", "删除无条件保证; 如有测试依据, 记录风险接受理由。"),
+    "health_or_safety_claim": ("blocking", "补充认证或测试依据; 缺少依据时删除医疗和安全宣称。"),
+    "environmental_claim": ("warning", "补充认证依据, 或改为不夸大的材质描述。"),
+    "durability_claim": ("warning", "只保留有测试依据的耐用性描述并记录核验结论。"),
+}
+
+_FIELD_SUGGESTIONS: dict[str, str] = {
+    "brand": "补充可核对的品牌信息。",
+    "material": "补充具体材质, 避免只写通用词。",
+    "dimensions": "补充尺寸或明确记录该商品不适用。",
+    "weight": "补充商品重量或包装重量。",
+    "package_contents": "补充包装清单, 避免消费者误解包含的配件。",
+}
 
 # 第一版通用完整性检查的核心字段; 是否属于必填项最终仍由目标平台和类目决定.
 CORE_FIELDS: tuple[str, ...] = ("brand", "material", "dimensions", "weight", "package_contents")
@@ -113,6 +130,18 @@ def review_listing(generated: GeneratedListingContent) -> ReviewReport:
     """对已通过依据核对的草稿执行缺失字段和风险用语检查."""
     present_fields = {fact.field for fact in generated.facts}
     missing_fields = [field for field in CORE_FIELDS if field not in present_fields]
+    issues = [
+        ReviewIssue(
+            id=f"missing:{field}",
+            category="missing_field",
+            rule_code="required_field",
+            severity="warning",
+            section="facts",
+            message=f"缺少商品事实字段 {field}",
+            suggestion=_FIELD_SUGGESTIONS.get(field, "补充资料或记录不适用理由。"),
+        )
+        for field in missing_fields
+    ]
 
     draft = generated.draft
     sections: list[tuple[str, str]] = [("title", draft.title.text)]
@@ -123,6 +152,7 @@ def review_listing(generated: GeneratedListingContent) -> ReviewReport:
 
     # 逐段扫描英文文案; 同一段出现多个风险表达时分别记录, 方便运营定位修改.
     findings: list[ReviewFinding] = []
+    occurrences: dict[tuple[str, str], int] = {}
     for section_name, text in sections:
         for code, pattern, message in _RISK_RULES:
             for match in pattern.finditer(text):
@@ -132,7 +162,23 @@ def review_listing(generated: GeneratedListingContent) -> ReviewReport:
                         phrase=match.group(0),
                         section=section_name,
                         message=message,
+                        severity="blocking" if _RISK_METADATA[code][0] == "blocking" else "warning",
+                    )
+                )
+                occurrence = occurrences.get((code, section_name), 0) + 1
+                occurrences[(code, section_name)] = occurrence
+                severity, suggestion = _RISK_METADATA[code]
+                issues.append(
+                    ReviewIssue(
+                        id=f"risk:{code}:{section_name}:{occurrence}",
+                        category="risk_claim",
+                        rule_code=code,
+                        severity="blocking" if severity == "blocking" else "warning",
+                        section=section_name,
+                        excerpt=match.group(0),
+                        message=message,
+                        suggestion=suggestion,
                     )
                 )
 
-    return ReviewReport(missing_fields=missing_fields, risk_findings=findings)
+    return ReviewReport(missing_fields=missing_fields, risk_findings=findings, issues=issues)
