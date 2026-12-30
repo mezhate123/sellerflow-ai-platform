@@ -11,6 +11,8 @@ const apiMocks = vi.hoisted(() => ({
   saveListingDraft: vi.fn(),
   submitListingReview: vi.fn(),
   listExecutions: vi.fn(),
+  getAuthSession: vi.fn(),
+  logoutSession: vi.fn(),
 }));
 
 vi.mock("../api", async () => {
@@ -90,6 +92,19 @@ const DETAIL: ListingTaskDetail = {
 };
 
 beforeEach(() => {
+  apiMocks.getAuthSession.mockResolvedValue({
+    user: {
+      id: "user-1",
+      username: "reviewer1",
+      display_name: "审核一号",
+      role: "reviewer",
+      active: true,
+      created_at: "2026-12-30T08:00:00+00:00",
+    },
+    csrf_token: "csrf-test-token",
+    expires_at: "2026-12-31T08:00:00+00:00",
+  });
+  apiMocks.logoutSession.mockResolvedValue(undefined);
   apiMocks.listListingTasks.mockResolvedValue({ items: [SUMMARY], total: 1, limit: 50, offset: 0 });
   apiMocks.getListingTask.mockResolvedValue(DETAIL);
   apiMocks.listExecutions.mockResolvedValue({ items: [], total: 0, limit: 100, offset: 0 });

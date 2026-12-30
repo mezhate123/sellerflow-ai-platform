@@ -19,7 +19,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 
 - 没有连接任何真实电商平台；已具备内存模拟平台的提交、暂停、恢复、幂等、对账和审计底座；
 - 没有接入 ERP、仓库、订单、广告或财务系统；
-- 没有正式登录、角色权限和生产级数据库；
+- 已建立本地账号、角色权限和可撤销会话基线；生产数据库、多租户和外部身份仍未实现；
 - 没有覆盖 Amazon 类目特定资质和完整合规规则；
 - 没有生产部署、备份自动化和完整可观测性接入。
 
@@ -66,6 +66,8 @@ flowchart LR
 | `api/audit_events.py` | 提供统一审计分页检索与 CSV 导出接口 |
 | `rules/store.py` | 保存 sandbox 库存规则的不可变版本，执行乐观并发和幂等更新检查 |
 | `api/inventory_rules.py` | 提供规则当前配置、版本历史和追加版本接口 |
+| `auth/store.py`、`auth/password.py` | scrypt 密码哈希、本地用户、会话签发/撤销与过期检查 |
+| `auth/access.py`、`api/auth.py` | Cookie 与 CSRF 认证依赖、四角色权限矩阵、登录/会话/注销接口 |
 
 依赖库中已经声明 `structlog` 和 OpenTelemetry，但当前业务代码尚未接入结构化日志和链路追踪；目前主要使用 Uvicorn 默认访问日志，这是生产化前需要补齐的内容。
 
@@ -89,7 +91,8 @@ flowchart LR
 | `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
 | `components/InventoryCenter.tsx` | 库存中心: sandbox 模拟库存汇总、暂停来源、规则说明、筛选清单与执行中心入口 |
 | `components/AuditCenter.tsx` | 独立审计中心: 跨领域筛选、只读事件清单、分页和 CSV 导出 |
-| `components/RuleConfiguration.tsx` | 规则配置: 当前阈值、启停、未认证身份提示、版本更新与历史 |
+| `components/RuleConfiguration.tsx` | 规则配置: 当前阈值、启停、版本更新与历史 |
+| `components/LoginPage.tsx`、`App.tsx` | 登录门禁、会话恢复、可信用户显示与退出登录 |
 
 结构取舍记录在 `docs/adr/0003-internal-review-workbench.md`。
 

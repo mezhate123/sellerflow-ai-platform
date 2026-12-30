@@ -101,7 +101,7 @@ async def post_listing(
     payload: dict[str, Any] = SOURCE_PAYLOAD,
 ) -> httpx.Response:
     """在内存中启动测试应用并提交一份上架草稿请求."""
-    app = create_app(generator=generator, task_store=task_store)
+    app = create_app(generator=generator, task_store=task_store, auth_enabled=False)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         return await client.post("/api/v1/listing-drafts", json=payload)

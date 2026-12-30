@@ -390,6 +390,16 @@ class ReviewTaskStore:
             current_version = int(row["current_version"])
             comment = request.comment or None
             if request.action is ReviewAction.APPROVE:
+                last_editor = connection.execute(
+                    "SELECT actor FROM listing_task_events WHERE task_id = ? "
+                    "AND event_type = ? ORDER BY id DESC LIMIT 1",
+                    (task_id, ReviewEventType.DRAFT_EDITED.value),
+                ).fetchone()
+                # 修改草稿的人不能立即批准自己的改动, 即使具备审核角色也需要另一名审核人.
+                if last_editor is not None and str(last_editor["actor"]) == request.reviewer_name:
+                    raise InvalidTaskStateError(
+                        "修改草稿的审核人不能批准自己的修改, 请由另一名审核人复核"
+                    )
                 new_status = ListingTaskStatus.APPROVED
                 event_type = ReviewEventType.APPROVED
                 approved_version: int | None = current_version
