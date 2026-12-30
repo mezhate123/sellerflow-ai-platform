@@ -154,6 +154,18 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 - 本地备份目录不是生产备份方案；不要提交包含真实商品、审核人姓名或业务数据的数据库文件。
 - 不要手工修改正在被服务使用的 SQLite 表来绕过审核流程。需要修正内容时创建新任务并保留原历史。
 
+## 6.1 平台执行沙箱验证
+
+当前只装配 `sandbox` 模拟平台，不接收真实店铺凭据。先在工作台把一条审核任务“通过”，然后打开 `http://127.0.0.1:8000/docs`：
+
+1. `POST /api/v1/executions/listings`，提交 `listing_task_id`、`platform: sandbox`、唯一的 `idempotency_key`、`actor`；应进入 `active` 并返回 `sandbox-` 外部编号。
+2. 相同幂等键重复提交返回同一执行编号，不产生第二次模拟平台效果。
+3. `POST /api/v1/executions/{id}/pause` 应经过 `pausing` 后确认 `paused`；`resume` 恢复 `active`。
+4. 平台响应未知时任务进入 `reconciling`，必须调用 `POST /api/v1/executions/{id}/reconcile` 读回状态，不能盲目重发写命令。
+5. `GET /api/v1/executions/{id}` 可查看每个动作的幂等键、结果和完整审计事件。
+
+模拟平台商品保存在进程内存，重启后端后外部模拟商品消失；SQLite 中的执行记录和审计仍保留，此时对账会确认“平台不存在”并把任务标记失败。这是 sandbox 的已知限制，真实平台连接器尚未实现。
+
 ## 7. 常见故障处理
 
 | 现象 | 可能原因 | 处理 |

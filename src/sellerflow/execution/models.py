@@ -1,0 +1,122 @@
+"""平台执行命令、状态、动作、审计事件和接口响应模型."""
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ExecutionStatus(StrEnum):
+    """平台商品执行生命周期状态."""
+
+    SUBMITTING = "submitting"
+    ACTIVE = "active"
+    PAUSING = "pausing"
+    PAUSED = "paused"
+    RESUMING = "resuming"
+    RECONCILING = "reconciling"
+    FAILED = "failed"
+
+
+class ExecutionActionType(StrEnum):
+    """一次平台命令的意图类型."""
+
+    SUBMIT = "submit_listing"
+    PAUSE = "pause_listing"
+    RESUME = "resume_listing"
+    RECONCILE = "reconcile"
+
+
+class ExecutionActionStatus(StrEnum):
+    """单次平台命令的最终或处理中状态."""
+
+    PENDING = "pending"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+
+
+class SubmitListingRequest(BaseModel):
+    """请求把某份已批准草稿提交到指定平台."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    listing_task_id: str = Field(min_length=1, max_length=100)
+    platform: Literal["sandbox"] = "sandbox"
+    idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+    actor: str = Field(min_length=1, max_length=100)
+
+
+class ExecutionActionRequest(BaseModel):
+    """暂停、恢复或对账命令的幂等请求."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+    actor: str = Field(min_length=1, max_length=100)
+
+
+class ExecutionAuditEvent(BaseModel):
+    """平台执行过程中追加的不可变审计事件."""
+
+    id: int
+    event_type: str
+    actor: str
+    occurred_at: datetime
+    detail: str | None = None
+
+
+class ExecutionActionRecord(BaseModel):
+    """一次平台命令的幂等键、状态和结果."""
+
+    id: str
+    action_type: ExecutionActionType
+    idempotency_key: str
+    status: ExecutionActionStatus
+    actor: str
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ExecutionDetail(BaseModel):
+    """执行任务详情, 包含当前外部状态、动作历史与审计事件."""
+
+    id: str
+    listing_task_id: str
+    listing_version: int
+    sku: str
+    platform: str
+    external_id: str | None
+    status: ExecutionStatus
+    actor: str
+    last_error: str | None
+    created_at: datetime
+    updated_at: datetime
+    actions: list[ExecutionActionRecord]
+    events: list[ExecutionAuditEvent]
+
+
+class ExecutionListResponse(BaseModel):
+    """按更新时间倒序返回的执行任务列表."""
+
+    items: list[ExecutionDetail]
+    total: int
+    limit: int
+    offset: int
+
+
+class PlatformReceipt(BaseModel):
+    """适配器成功执行后返回的外部回执."""
+
+    external_id: str
+    state: Literal["active", "paused"]
+
+
+class PlatformObservation(BaseModel):
+    """适配器写后核对或对账时读取到的平台状态."""
+
+    exists: bool
+    external_id: str | None = None
+    state: Literal["active", "paused"] | None = None

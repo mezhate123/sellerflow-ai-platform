@@ -6,7 +6,11 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 
 from sellerflow import __version__
+from sellerflow.api.executions import create_execution_router
 from sellerflow.api.listing_drafts import create_listing_draft_router
+from sellerflow.execution.sandbox import PlatformAdapter, SandboxPlatformAdapter
+from sellerflow.execution.service import PlatformExecutionService
+from sellerflow.execution.store import ExecutionStore
 from sellerflow.listing.provider import DeepSeekListingGenerator, ListingGenerator
 from sellerflow.listing.task_store import ReviewTaskStore
 
@@ -20,8 +24,10 @@ class HealthResponse(BaseModel):
 def create_app(
     generator: ListingGenerator | None = None,
     task_store: ReviewTaskStore | None = None,
+    execution_store: ExecutionStore | None = None,
+    platform_adapter: PlatformAdapter | None = None,
 ) -> FastAPI:
-    """创建并配置 HTTP 应用, 测试时可以注入模拟模型和临时数据库."""
+    """创建并配置 HTTP 应用, 测试时可以注入模拟模型、临时数据库和平台适配器."""
     application = FastAPI(title="SellerFlow AI", version=__version__)
     # 正式运行时从环境变量或 .env 读取模型配置; 测试时使用外部传入的生成器.
     listing_generator = (
@@ -30,6 +36,15 @@ def create_app(
     # 未传入任务存储时使用本地 SQLite 文件; 数据库只有真正发生请求时才会创建.
     review_store = task_store if task_store is not None else ReviewTaskStore.from_environment()
     application.include_router(create_listing_draft_router(listing_generator, review_store))
+    # 执行表与审核任务共用 SQLite 文件, 当前只装配模拟平台, 不包含任何真实店铺凭据.
+    exec_store = (
+        execution_store
+        if execution_store is not None
+        else ExecutionStore(review_store.database_path)
+    )
+    adapter = platform_adapter if platform_adapter is not None else SandboxPlatformAdapter()
+    execution_service = PlatformExecutionService(review_store, exec_store, adapter)
+    application.include_router(create_execution_router(execution_service))
 
     @application.get("/health/live", response_model=HealthResponse, tags=["health"])
     async def live() -> HealthResponse:
