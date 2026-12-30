@@ -13,16 +13,39 @@ services:
       SELLERFLOW_LOG_FORMAT: json
       SELLERFLOW_OTEL_ENABLED: "true"
       SELLERFLOW_OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+      SELLERFLOW_DATABASE_URL: postgresql://${POSTGRES_USER:-sellerflow}:${POSTGRES_PASSWORD:?请在本地 .env 设置 POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-sellerflow}
+      SELLERFLOW_COOKIE_SECURE: "false"
     ports:
       - "8000:8000"
     depends_on:
-      - jaeger
+      postgres:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
     read_only: true
     tmpfs:
       - /tmp
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: sellerflow-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sellerflow}
+      POSTGRES_DB: ${POSTGRES_DB:-sellerflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在本地 .env 设置 POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:${SELLERFLOW_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - sellerflow-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
 
   jaeger:
     image: jaegertracing/jaeger:1.62.0
@@ -31,3 +54,8 @@ services:
     ports:
       - "127.0.0.1:16686:16686"
     restart: unless-stopped
+
+volumes:
+  sellerflow-postgres-data:
+    name: sellerflow-postgres-data
+    external: true

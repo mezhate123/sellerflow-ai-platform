@@ -5,6 +5,7 @@ from sellerflow.audit.export import build_audit_csv
 from sellerflow.audit.models import AuditEventListResponse, AuditEventQuery
 from sellerflow.audit.store import AuditStore
 from sellerflow.auth.store import AuthStore
+from sellerflow.database import database_identity
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.rules.store import InventoryRuleStore
@@ -23,15 +24,19 @@ class AuditService:
         store: AuditStore | None = None,
     ) -> None:
         # 统一查询必须读取同一个 SQLite 文件; 路径不一致时拒绝静默漏掉某个领域的记录.
-        if review_store.database_path.resolve() != execution_store.database_path.resolve():
+        if database_identity(review_store.database_target) != database_identity(
+            execution_store.database_target
+        ):
             raise ValueError("审核、执行与审计查询必须使用同一个数据库")
         self._review_store = review_store
         self._execution_store = execution_store
         self._rule_store = (
-            rule_store if rule_store is not None else InventoryRuleStore(review_store.database_path)
+            rule_store
+            if rule_store is not None
+            else InventoryRuleStore(review_store.database_target)
         )
-        self._auth_store = AuthStore(review_store.database_path)
-        self._store = store if store is not None else AuditStore(review_store.database_path)
+        self._auth_store = AuthStore(review_store.database_target)
+        self._store = store if store is not None else AuditStore(review_store.database_target)
 
     def list_events(self, query: AuditEventQuery) -> AuditEventListResponse:
         """初始化空库表结构后返回筛选后的审计事件页."""

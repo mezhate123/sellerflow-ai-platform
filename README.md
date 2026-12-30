@@ -109,7 +109,34 @@ uv run python -m sellerflow.auth.cli create-user --username admin --display-name
 
 同一账号与直连来源在 15 分钟内连续失败 5 次会锁定 15 分钟，正确密码在锁定期内也不能绕过。管理员可在“账号管理”页面或 `/api/v1/auth/users` 创建、启停和调整角色；最后一名启用管理员不能被停用或降级。登录、注销和账号变更进入统一审计，密码和原始令牌不会进入事件。
 
-本地 HTTP 调试保持 `SELLERFLOW_COOKIE_SECURE=false`；生产 HTTPS 部署必须设为 `true`。当前是单机 SQLite 认证基线，外部身份、多租户、密码自助重置、生产数据库备份和正式部署尚未完成。
+本地 HTTP 调试保持 `SELLERFLOW_COOKIE_SECURE=false`；生产 HTTPS 部署必须设为 `true`。当前是单机本地认证基线，账号和会话可随领域存储使用 SQLite 或 PostgreSQL；外部身份、多租户、密码自助重置、自动备份和正式部署尚未完成。
+
+## PostgreSQL 数据库
+
+本机可使用仓库的 `compose.yaml` 启动 PostgreSQL 16。数据库只监听 `127.0.0.1`，数据保存在独立命名卷 `sellerflow-postgres-data`；真实密码只放在被 Git 忽略的 `.env`。
+
+```powershell
+docker volume create sellerflow-postgres-data
+docker compose up -d
+docker compose ps
+```
+
+`.env` 至少配置 `POSTGRES_PASSWORD` 和对应的 `SELLERFLOW_DATABASE_URL`，示例见 `.env.example`。配置 URL 后，审核、执行、库存规则、认证和审计存储统一使用 PostgreSQL；不配置时继续使用本地 SQLite 文件供测试和兼容试用。
+
+从旧 SQLite 数据迁移时，先确保 PostgreSQL 目标表为空，再执行：
+
+```powershell
+uv run python -m sellerflow.sqlite_to_postgres --source data/sellerflow.db
+```
+
+迁移在单个 PostgreSQL 事务中复制固定表清单并逐表核对行数；目标表已有业务数据时会拒绝覆盖。迁移前建议停止旧服务并备份 `data/sellerflow.db`。数据库连接与迁移不会把密码写入日志。当前还没有正式版本化 DDL 迁移工具，结构升级前仍需补齐数据库迁移框架与恢复演练。
+
+PostgreSQL 集成测试默认跳过，使用独立测试库时可以运行：
+
+```powershell
+$env:SELLERFLOW_TEST_DATABASE_URL = "你的独立测试库连接地址"
+uv run pytest tests/test_postgres_integration.py
+```
 
 执行中心还提供库存规则演练：模拟库存为 0 时自动暂停可售商品；补货大于 0 时只恢复由库存规则暂停的商品。人工暂停不会被补货自动恢复。库存上报 `POST /api/v1/executions/{id}/inventory` 保存数量、幂等键、操作人和审计事件，自动动作使用派生幂等键并复用失败与对账机制。当前库存是人工模拟，不来自真实 ERP 或仓库。
 

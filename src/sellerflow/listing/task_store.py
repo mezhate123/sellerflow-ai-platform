@@ -12,6 +12,7 @@ from uuid import uuid4
 from pydantic import TypeAdapter
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from sellerflow.database import DatabaseTarget, database_connection
 from sellerflow.listing.errors import (
     InvalidTaskStateError,
     ListingTaskNotFoundError,
@@ -45,6 +46,8 @@ class TaskStoreSettings(BaseSettings):
 
     # 默认保存在项目 data 目录, 该目录已被 Git 忽略, 避免把本地业务数据提交到仓库.
     database_path: Path = Path("data/sellerflow.db")
+    # 设置后优先连接 PostgreSQL; 未设置时继续使用本地 SQLite 文件.
+    database_url: str | None = None
 
 
 # 第一版使用 SQLite 保存本地试运行数据; 表结构把任务、版本和事件分开, 方便以后替换数据库.
@@ -117,18 +120,24 @@ def _parse_datetime(value: str) -> datetime:
 class ReviewTaskStore:
     """保存审核任务、每次草稿版本以及不可省略的操作事件."""
 
-    def __init__(self, database_path: Path) -> None:
-        self._database_path = database_path
+    def __init__(self, database_path: DatabaseTarget) -> None:
+        self._database_target = database_path
 
     @property
     def database_path(self) -> Path:
         """返回当前数据库文件路径, 供运维检查和测试读取."""
-        return self._database_path
+        return Path(self._database_target)
+
+    @property
+    def database_target(self) -> DatabaseTarget:
+        """返回 SQLite 路径或 PostgreSQL URL, 供其他领域存储复用同一目标."""
+        return self._database_target
 
     @classmethod
     def from_environment(cls) -> "ReviewTaskStore":
         """根据环境变量或 .env 创建默认存储."""
-        return cls(TaskStoreSettings().database_path)
+        settings = TaskStoreSettings()
+        return cls(settings.database_url or settings.database_path)
 
     def ensure_schema(self) -> None:
         """在只读审计查询前初始化审核表, 避免数据库为空或尚未产生审核任务时查询失败."""
@@ -138,20 +147,10 @@ class ReviewTaskStore:
     @contextmanager
     def _connection(self) -> Generator[sqlite3.Connection, None, None]:
         """打开一次数据库连接并确保表结构存在, 退出时关闭连接."""
-        # 只有真正访问数据库时才创建父目录, 导入应用模块本身不会产生本地文件.
-        self._database_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(
-            self._database_path,
-            timeout=5.0,
-            isolation_level=None,
-        )
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        try:
+        # 统一连接入口负责 SQLite 文件名或 PostgreSQL URL; 只有真实请求才连接数据库.
+        with database_connection(self._database_target) as connection:
             connection.executescript(_SCHEMA)
             yield connection
-        finally:
-            connection.close()
 
     @contextmanager
     def _transaction(self) -> Generator[sqlite3.Connection, None, None]:

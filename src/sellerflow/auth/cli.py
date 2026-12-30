@@ -7,6 +7,7 @@ from pathlib import Path
 from sellerflow.auth.errors import UserAlreadyExistsError
 from sellerflow.auth.models import Role
 from sellerflow.auth.store import AuthStore
+from sellerflow.listing.task_store import ReviewTaskStore
 
 
 def main() -> None:
@@ -16,14 +17,15 @@ def main() -> None:
     parser.add_argument("--username", required=True)
     parser.add_argument("--display-name", required=True)
     parser.add_argument("--role", choices=[role.value for role in Role], required=True)
-    parser.add_argument("--database", type=Path, default=Path("data/sellerflow.db"))
+    parser.add_argument("--database", type=Path, default=None)
     args = parser.parse_args()
     password = getpass.getpass("密码(至少 12 位): ")
     confirmation = getpass.getpass("再次输入密码: ")
     if password != confirmation:
         raise SystemExit("两次输入的密码不一致")
     try:
-        user = AuthStore(args.database).create_user(
+        target = args.database or ReviewTaskStore.from_environment().database_target
+        user = AuthStore(target).create_user(
             username=args.username,
             display_name=args.display_name,
             password=password,

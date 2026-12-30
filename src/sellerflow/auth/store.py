@@ -18,6 +18,7 @@ from sellerflow.auth.errors import (
 )
 from sellerflow.auth.models import Role, SessionGrant, SessionRecord, User, UserUpdateRequest
 from sellerflow.auth.password import hash_password, validate_password_strength, verify_password
+from sellerflow.database import DatabaseTarget, database_connection
 
 _USERNAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{2,49}$")
 
@@ -75,26 +76,25 @@ def _digest(value: str) -> str:
 class AuthStore:
     """维护本地账号、随机会话、过期与撤销状态."""
 
-    def __init__(self, database_path: Path) -> None:
-        self._database_path = database_path
+    def __init__(self, database_path: DatabaseTarget) -> None:
+        self._database_target = database_path
 
     @property
     def database_path(self) -> Path:
         """返回数据库路径供统一存储检查."""
-        return self._database_path
+        return Path(self._database_target)
+
+    @property
+    def database_target(self) -> DatabaseTarget:
+        """返回与其他领域共享的 SQLite 路径或 PostgreSQL URL."""
+        return self._database_target
 
     @contextmanager
     def _connection(self) -> Generator[sqlite3.Connection, None, None]:
         """确保认证表存在并返回启用外键的连接."""
-        self._database_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self._database_path, timeout=5.0, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        try:
+        with database_connection(self._database_target) as connection:
             connection.executescript(_SCHEMA)
             yield connection
-        finally:
-            connection.close()
 
     def ensure_schema(self) -> None:
         """启动时显式初始化认证表, 不创建任何默认账号或密码."""

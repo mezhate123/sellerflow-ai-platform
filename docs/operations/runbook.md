@@ -201,10 +201,28 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 当前只支持本机开发运行，不应直接暴露到公网或交给多人正式使用。生产化前至少需要：
 
 - M1-10 的登录、不可伪造的操作人身份、角色和权限；
-- PostgreSQL 或受管数据库、自动备份、恢复演练和迁移方案；
+- 受管 PostgreSQL、版本化 DDL 迁移、自动备份和恢复演练；
 - 前端生产构建的静态托管、HTTPS、访问控制和与 API 的正式地址配置；
 - 结构化日志、链路追踪、指标、告警和敏感字段脱敏；
 - GitHub 私有仓库套餐升级或改为公开仓库后启用服务端分支保护；当前已通过 PR 流程和 CI 约束协作；
 - 发布、回滚、密钥轮换和故障应急流程。
 
 真实平台写入属于后续 M2/M3，当前版本不得配置任何真实店铺写入凭据或绕过人工审核直接执行外部动作。
+
+## 10. PostgreSQL 本机运维
+
+本机容器由根目录 `compose.yaml` 定义，服务名 `postgres`，端口只绑定 `127.0.0.1`。运行状态与日志：
+
+```powershell
+docker compose ps
+docker compose logs --tail 100 postgres
+```
+
+不要执行 `docker compose down -v`，该参数会删除持久化卷和全部业务数据。修改 `.env` 后需重建应用进程才能重新读取数据库配置。手工备份可在容器健康时执行：
+
+```powershell
+docker exec sellerflow-postgres pg_dump -U sellerflow -d sellerflow --format=custom --file=/tmp/sellerflow.dump
+docker cp sellerflow-postgres:/tmp/sellerflow.dump .\artifacts\sellerflow.dump
+```
+
+当前备份为人工命令，尚未自动化，也没有完成恢复演练。连接失败时先确认容器健康、端口只绑定本机及 `.env` 中 URL 与 `POSTGRES_*` 一致；日志和命令输出不得打印完整数据库 URL。
