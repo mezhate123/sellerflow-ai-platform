@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS platform_executions (
     status TEXT NOT NULL,
     actor TEXT NOT NULL,
     last_error TEXT,
+    inventory_quantity INTEGER,
+    paused_by_inventory INTEGER NOT NULL DEFAULT 0,
     idempotency_key TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -58,6 +60,16 @@ CREATE TABLE IF NOT EXISTS execution_events (
     actor TEXT NOT NULL,
     occurred_at TEXT NOT NULL,
     detail TEXT,
+    FOREIGN KEY (execution_id) REFERENCES platform_executions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS inventory_observations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    execution_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    quantity INTEGER NOT NULL CHECK (quantity >= 0),
+    actor TEXT NOT NULL,
+    created_at TEXT NOT NULL,
     FOREIGN KEY (execution_id) REFERENCES platform_executions(id) ON DELETE CASCADE
 );
 
@@ -95,9 +107,27 @@ class ExecutionStore:
         connection.execute("PRAGMA foreign_keys = ON")
         try:
             connection.executescript(_SCHEMA)
+            self._migrate(connection)
             yield connection
         finally:
             connection.close()
+
+    @staticmethod
+    def _migrate(connection: sqlite3.Connection) -> None:
+        """为非破坏升级补充库存规则字段."""
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(platform_executions)").fetchall()
+        }
+        if "inventory_quantity" not in columns:
+            connection.execute(
+                "ALTER TABLE platform_executions ADD COLUMN inventory_quantity INTEGER"
+            )
+        if "paused_by_inventory" not in columns:
+            connection.execute(
+                "ALTER TABLE platform_executions "
+                "ADD COLUMN paused_by_inventory INTEGER NOT NULL DEFAULT 0"
+            )
 
     @contextmanager
     def _transaction(self) -> Generator[sqlite3.Connection, None, None]:
@@ -131,6 +161,54 @@ class ExecutionStore:
         if row is None:
             return None
         return str(row["execution_id"]), ExecutionActionType(str(row["action_type"]))
+
+    def record_inventory(
+        self, execution_id: str, quantity: int, idempotency_key: str, actor: str
+    ) -> bool:
+        """保存库存观察并追加审计事件; 重复幂等键返回 False 不重复触发规则."""
+        now = _now()
+        with self._transaction() as connection:
+            self._fetch_row(connection, execution_id)
+            existing = connection.execute(
+                "SELECT execution_id FROM inventory_observations WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            if existing is not None:
+                if str(existing["execution_id"]) != execution_id:
+                    raise IdempotencyConflictError("库存幂等键已用于其他执行任务")
+                return False
+            connection.execute(
+                """
+                INSERT INTO inventory_observations (
+                    execution_id, idempotency_key, quantity, actor, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (execution_id, idempotency_key, quantity, actor, now),
+            )
+            connection.execute(
+                "UPDATE platform_executions "
+                "SET inventory_quantity = ?, updated_at = ? WHERE id = ?",
+                (quantity, now, execution_id),
+            )
+            self._insert_event(
+                connection,
+                execution_id,
+                "inventory_reported",
+                actor,
+                now,
+                f"库存上报为 {quantity}, 开始执行确定性上下架规则",
+            )
+        return True
+
+    def mark_paused_by_inventory(self, execution_id: str, value: bool) -> None:
+        """记录暂停是否由库存规则触发, 防止人工暂停被补货自动恢复."""
+        with self._transaction() as connection:
+            self._fetch_row(connection, execution_id)
+            connection.execute(
+                "UPDATE platform_executions "
+                "SET paused_by_inventory = ?, updated_at = ? WHERE id = ?",
+                (1 if value else 0, _now(), execution_id),
+            )
 
     def create_execution(
         self,
@@ -338,6 +416,10 @@ class ExecutionStore:
             status=ExecutionStatus(str(row["status"])),
             actor=str(row["actor"]),
             last_error=str(row["last_error"]) if row["last_error"] is not None else None,
+            inventory_quantity=(
+                int(row["inventory_quantity"]) if row["inventory_quantity"] is not None else None
+            ),
+            paused_by_inventory=bool(row["paused_by_inventory"]),
             created_at=datetime.fromisoformat(str(row["created_at"])),
             updated_at=datetime.fromisoformat(str(row["updated_at"])),
             actions=actions,

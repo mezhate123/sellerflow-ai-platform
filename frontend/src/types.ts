@@ -188,6 +188,10 @@ export interface ExecutionDetail {
   status: ExecutionStatus;
   actor: string;
   last_error: string | null;
+  /** 最近一次库存上报值, 尚未上报时为 null. */
+  inventory_quantity: number | null;
+  /** 当前暂停是否由库存规则触发, 人工暂停为 false. */
+  paused_by_inventory: boolean;
   created_at: string;
   updated_at: string;
   actions: ExecutionActionRecord[];

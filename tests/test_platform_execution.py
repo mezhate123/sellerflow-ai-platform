@@ -305,3 +305,81 @@ async def test_list_and_idempotency_conflict(tmp_path: Path) -> None:
     assert listing.json()["total"] == 1
     assert listing.json()["items"][0]["id"] == execution_id
     assert conflict.status_code == 409
+
+
+async def active_execution(app: Any) -> str:
+    """创建已批准任务并提交到模拟平台, 返回 active 执行编号."""
+    task_id = await approved_task(app)
+    submitted = await request(
+        app,
+        "POST",
+        "/api/v1/executions/listings",
+        {"listing_task_id": task_id, "idempotency_key": "sub-inventory", "actor": "运营"},
+    )
+    return str(submitted.json()["id"])
+
+
+async def test_zero_inventory_auto_pauses_and_restock_resumes(tmp_path: Path) -> None:
+    """库存归零触发规则暂停, 补货后只恢复由库存规则暂停的商品."""
+    adapter = SandboxPlatformAdapter()
+    app = build_app(tmp_path, adapter)
+    execution_id = await active_execution(app)
+
+    depleted = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/inventory",
+        {"quantity": 0, "idempotency_key": "stock-zero", "actor": "ERP同步"},
+    )
+    restocked = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/inventory",
+        {"quantity": 30, "idempotency_key": "stock-thirty", "actor": "ERP同步"},
+    )
+
+    assert depleted.json()["status"] == "paused"
+    assert depleted.json()["inventory_quantity"] == 0
+    assert depleted.json()["paused_by_inventory"] is True
+    assert depleted.json()["actions"][-1]["actor"] == "库存规则引擎"
+    assert restocked.json()["status"] == "active"
+    assert restocked.json()["inventory_quantity"] == 30
+    assert restocked.json()["paused_by_inventory"] is False
+    assert adapter.effect_count == 3
+
+
+async def test_manual_pause_is_not_auto_resumed_by_inventory(tmp_path: Path) -> None:
+    """人工暂停的商品即使补货也保持暂停, 避免自动化越权覆盖人的决定."""
+    adapter = SandboxPlatformAdapter()
+    app = build_app(tmp_path, adapter)
+    execution_id = await active_execution(app)
+    await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/pause",
+        {"idempotency_key": "manual-pause", "actor": "运营"},
+    )
+    restocked = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/inventory",
+        {"quantity": 50, "idempotency_key": "manual-stock", "actor": "ERP同步"},
+    )
+    assert restocked.json()["status"] == "paused"
+    assert restocked.json()["paused_by_inventory"] is False
+    assert restocked.json()["inventory_quantity"] == 50
+    assert adapter.effect_count == 2
+
+
+async def test_duplicate_inventory_event_does_not_repeat_rule_action(tmp_path: Path) -> None:
+    """同一库存幂等键重试不重复暂停, 不产生第二个规则动作或平台效果."""
+    adapter = SandboxPlatformAdapter()
+    app = build_app(tmp_path, adapter)
+    execution_id = await active_execution(app)
+    payload = {"quantity": 0, "idempotency_key": "same-stock-event", "actor": "ERP同步"}
+    first = await request(app, "POST", f"/api/v1/executions/{execution_id}/inventory", payload)
+    second = await request(app, "POST", f"/api/v1/executions/{execution_id}/inventory", payload)
+    assert first.json()["status"] == "paused"
+    assert second.json()["status"] == "paused"
+    assert len(first.json()["actions"]) == len(second.json()["actions"]) == 2
+    assert adapter.effect_count == 2

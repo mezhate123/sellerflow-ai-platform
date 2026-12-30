@@ -1463,6 +1463,15 @@ button:disabled {
 .execution-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 11px; color: var(--muted); }
 .execution-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
 .reconcile-warning { margin-top: 10px; padding: 11px 13px; font-size: 12px; line-height: 1.55; color: #92400e; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 10px; }
+.inventory-rule-panel { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 14px; padding: 16px 18px; background: linear-gradient(135deg, #f0fdfa, #eff6ff); border: 1px solid #99f6e4; border-radius: 14px; }
+.inventory-rule-panel h3 { margin: 3px 0 5px; font-size: 15px; }
+.inventory-rule-panel p { max-width: 670px; margin: 0; font-size: 11px; line-height: 1.6; color: #475467; }
+.inventory-state { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+.inventory-state span { padding: 4px 7px; font-size: 10px; font-weight: 700; color: #0f766e; background: #ccfbf1; border-radius: 6px; }
+.inventory-controls { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 8px; }
+.inventory-controls label { display: flex; flex-direction: column; gap: 5px; font-size: 10px; font-weight: 700; color: #475467; }
+.inventory-controls input { width: 120px; padding: 8px 9px; font-size: 13px; color: #0f172a; background: #fff; border: 1px solid #99f6e4; border-radius: 8px; }
+@media (max-width: 920px) { .inventory-rule-panel { align-items: flex-start; flex-direction: column; } .inventory-controls { justify-content: flex-start; } }
 .execution-history-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
 .execution-action-list { display: flex; flex-direction: column; gap: 9px; }
 .execution-action-card { padding: 11px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; }

@@ -166,6 +166,8 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 4. 平台响应未知时任务进入 `reconciling`，必须调用 `POST /api/v1/executions/{id}/reconcile` 读回状态，不能盲目重发写命令。
 5. `GET /api/v1/executions/{id}` 可查看每个动作的幂等键、结果和完整审计事件。
 
+库存规则演练：在平台执行中心选中可售商品，将模拟库存填为 `0` 并点击“上报库存并执行规则”，任务应由“库存规则引擎”自动暂停并显示“由库存规则暂停”；再填正数补货，任务应自动恢复 active。若先人工点击暂停，再上报正数库存，任务必须保持 paused。相同库存幂等键重复请求不会重复产生平台效果。
+
 模拟平台商品保存在进程内存，重启后端后外部模拟商品消失；SQLite 中的执行记录和审计仍保留，此时对账会确认“平台不存在”并把任务标记失败。这是 sandbox 的已知限制，真实平台连接器尚未实现。
 
 ## 7. 常见故障处理

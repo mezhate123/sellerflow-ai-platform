@@ -14,6 +14,7 @@ from sellerflow.execution.models import (
     ExecutionActionRequest,
     ExecutionDetail,
     ExecutionListResponse,
+    InventoryUpdateRequest,
     SubmitListingRequest,
 )
 from sellerflow.execution.service import PlatformExecutionService
@@ -67,6 +68,17 @@ def create_execution_router(service: PlatformExecutionService) -> APIRouter:
     ) -> ExecutionDetail:
         """读回平台真实状态, 不盲目重试结果未知的外部写入."""
         return await _run_action(service.reconcile(execution_id, request))
+
+    @router.post(
+        "/{execution_id}/inventory",
+        response_model=ExecutionDetail,
+        summary="上报库存并执行自动上下架规则",
+    )
+    async def update_inventory(
+        execution_id: str, request: InventoryUpdateRequest
+    ) -> ExecutionDetail:
+        """库存为 0 自动暂停; 补货仅恢复由库存规则暂停的商品."""
+        return await _run_action(service.update_inventory(execution_id, request))
 
     return router
 

@@ -9,6 +9,7 @@ import {
   reconcileExecution,
   resumeExecution,
   submitListingToPlatform,
+  updateExecutionInventory,
 } from "../api";
 import {
   executionActionLabel,
@@ -42,6 +43,7 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
   const [approvedTasks, setApprovedTasks] = useState<ListingTaskSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState("");
+  const [inventoryInput, setInventoryInput] = useState("0");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +82,14 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
   useEffect(() => {
     void load();
   }, []);
+
+  // 选中不同执行任务时显示它最近一次库存; 尚未上报过则默认输入 0 方便演练缺货规则.
+  useEffect(() => {
+    const current = executions.find((item) => item.id === selectedId);
+    if (current) {
+      setInventoryInput(String(current.inventory_quantity ?? 0));
+    }
+  }, [selectedId, executions]);
 
   /** 从待执行草稿中排除已经有有效平台任务的记录, 防止页面误重复提交. */
   const availableTasks = approvedTasks.filter(
@@ -156,6 +166,47 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
     }
   }
 
+  /** 上报库存并展示规则是自动暂停、自动恢复, 还是因人工暂停而保持不动. */
+  async function handleInventory() {
+    if (!selected || !operator.trim() || inventoryInput.trim() === "") {
+      setError("请选择执行任务并填写有效库存数量与操作人。");
+      return;
+    }
+    const quantity = Number(inventoryInput);
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      setError("库存数量必须是非负整数。");
+      return;
+    }
+    setBusy("inventory");
+    setError(null);
+    setNotice(null);
+    const wasAutoPaused = selected.paused_by_inventory;
+    const operation = `inventory:${selected.id}:${quantity}`;
+    try {
+      const result = await updateExecutionInventory(
+        selected.id,
+        quantity,
+        keyFor(operation, "inventory"),
+        operator.trim(),
+      );
+      delete pendingKeys.current[operation];
+      setExecutions((items) => items.map((item) => (item.id === result.id ? result : item)));
+      if (quantity === 0 && result.status === "paused" && result.paused_by_inventory) {
+        setNotice("库存为 0，库存规则已自动暂停商品并读回确认。");
+      } else if (quantity > 0 && wasAutoPaused && result.status === "active") {
+        setNotice("补货到账，库存规则已自动恢复可售并读回确认。");
+      } else if (selected.status === "paused" && !wasAutoPaused) {
+        setNotice("库存已上报。当前是人工暂停，库存规则不会自动恢复。");
+      } else {
+        setNotice(`库存已上报，当前状态为 ${executionStatusLabel(result.status)}。`);
+      }
+    } catch (caught) {
+      setError(`${getErrorMessage(caught)} 可重试，本次库存操作会复用同一个幂等键。`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <section className="execution-center" aria-labelledby="execution-heading">
       <header className="execution-hero">
@@ -221,6 +272,23 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
               </header>
               {selected.last_error ? <div className="action-error">最近错误：{selected.last_error}</div> : null}
               {UNCERTAIN.includes(selected.status) ? <div className="reconcile-warning">平台结果未知，系统不会自动重发写入命令。请先点击“读回平台结果并核账”。</div> : null}
+              {selected.status === "active" || selected.status === "paused" ? (
+                <section className="inventory-rule-panel">
+                  <div>
+                    <p className="eyebrow">INVENTORY AUTOMATION</p>
+                    <h3>库存驱动的自动上下架</h3>
+                    <p>库存为 0 自动暂停可售商品；补货后只恢复由库存规则暂停的商品，人工暂停不会被自动恢复。</p>
+                    <div className="inventory-state">
+                      <span>最近库存：{selected.inventory_quantity ?? "未上报"}</span>
+                      <span>{selected.paused_by_inventory ? "由库存规则暂停" : "非库存规则暂停"}</span>
+                    </div>
+                  </div>
+                  <div className="inventory-controls">
+                    <label><span>模拟库存数量</span><input type="number" min="0" step="1" value={inventoryInput} onChange={(event) => setInventoryInput(event.target.value)} disabled={busy !== null} /></label>
+                    <button className="primary-button" type="button" onClick={() => void handleInventory()} disabled={busy !== null || !operator.trim()}>{busy === "inventory" ? "规则执行中…" : "上报库存并执行规则"}</button>
+                  </div>
+                </section>
+              ) : null}
               <div className="execution-history-grid">
                 <section className="panel">
                   <div className="panel-head"><h3>幂等动作记录</h3><span className="panel-count">{selected.actions.length} 个动作</span></div>

@@ -1,4 +1,6 @@
-"""编排平台执行: 审核校验、意图持久化、适配器调用、结果确认和对账."""
+"""编排平台执行: 审核校验、意图持久化、适配器调用、结果确认、对账与库存规则."""
+
+from hashlib import sha256
 
 from sellerflow.execution.errors import (
     IdempotencyConflictError,
@@ -12,6 +14,7 @@ from sellerflow.execution.models import (
     ExecutionDetail,
     ExecutionListResponse,
     ExecutionStatus,
+    InventoryUpdateRequest,
     SubmitListingRequest,
 )
 from sellerflow.execution.sandbox import PlatformAdapter
@@ -40,6 +43,58 @@ class PlatformExecutionService:
     def get_execution(self, execution_id: str) -> ExecutionDetail:
         """读取单条执行任务、动作历史和审计事件."""
         return self._store.get_execution(execution_id)
+
+    async def update_inventory(
+        self, execution_id: str, request: InventoryUpdateRequest
+    ) -> ExecutionDetail:
+        """接收库存事实并按确定性规则自动暂停或恢复 sandbox 商品."""
+        detail = self._store.get_execution(execution_id)
+        if detail.status not in {ExecutionStatus.ACTIVE, ExecutionStatus.PAUSED}:
+            raise InvalidExecutionStateError(
+                f"执行任务当前状态为 {detail.status.value}, 不能应用库存上下架规则"
+            )
+        is_new = self._store.record_inventory(
+            execution_id, request.quantity, request.idempotency_key, request.actor
+        )
+        if not is_new:
+            return self._store.get_execution(execution_id)
+
+        rule_actor = "库存规则引擎"
+        if request.quantity == 0 and detail.status == ExecutionStatus.ACTIVE:
+            result = await self.pause_listing(
+                execution_id,
+                ExecutionActionRequest(
+                    idempotency_key=self._rule_key("pause", execution_id, request.idempotency_key),
+                    actor=rule_actor,
+                ),
+            )
+            if result.status == ExecutionStatus.PAUSED:
+                self._store.mark_paused_by_inventory(execution_id, True)
+            return self._store.get_execution(execution_id)
+
+        # 只有库存规则自己暂停的商品才允许补货自动恢复, 人工暂停必须由人确认恢复.
+        if (
+            request.quantity > 0
+            and detail.status == ExecutionStatus.PAUSED
+            and detail.paused_by_inventory
+        ):
+            result = await self.resume_listing(
+                execution_id,
+                ExecutionActionRequest(
+                    idempotency_key=self._rule_key("resume", execution_id, request.idempotency_key),
+                    actor=rule_actor,
+                ),
+            )
+            if result.status == ExecutionStatus.ACTIVE:
+                self._store.mark_paused_by_inventory(execution_id, False)
+            return self._store.get_execution(execution_id)
+        return self._store.get_execution(execution_id)
+
+    @staticmethod
+    def _rule_key(action: str, execution_id: str, observation_key: str) -> str:
+        """由库存观察幂等键派生固定长度的自动动作幂等键, 重复上报不会重复执行."""
+        digest = sha256(f"{execution_id}:{observation_key}".encode()).hexdigest()[:32]
+        return f"inventory-{action}-{digest}"
 
     async def submit_listing(self, request: SubmitListingRequest) -> ExecutionDetail:
         """将审核通过的草稿提交到指定平台, 重复幂等键不会产生第二次外部写入."""
@@ -269,7 +324,7 @@ class PlatformExecutionService:
         reconciled_status = (
             ExecutionStatus.ACTIVE if observation.state == "active" else ExecutionStatus.PAUSED
         )
-        return self._store.finish_action(
+        reconciled = self._store.finish_action(
             execution_id=execution_id,
             action_id=action_id,
             status=reconciled_status,
@@ -279,6 +334,10 @@ class PlatformExecutionService:
             detail=f"对账确认平台状态为 {observation.state}, 外部编号 {observation.external_id}",
             external_id=observation.external_id,
         )
+        if reconciled_status == ExecutionStatus.ACTIVE:
+            self._store.mark_paused_by_inventory(execution_id, False)
+            return self._store.get_execution(execution_id)
+        return reconciled
 
     def _idempotent_result(
         self,
