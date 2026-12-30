@@ -1,0 +1,578 @@
+"""审核任务的 SQLite 持久化存储与操作历史记录."""
+
+import json
+import sqlite3
+from collections.abc import Generator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import cast
+from uuid import uuid4
+
+from pydantic import TypeAdapter
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from sellerflow.listing.errors import (
+    InvalidTaskStateError,
+    ListingTaskNotFoundError,
+)
+from sellerflow.listing.models import (
+    ListingDraft,
+    ListingDraftResponse,
+    ListingFact,
+    ProductSource,
+    ReviewReport,
+    TargetMarketplace,
+)
+from sellerflow.listing.task_models import (
+    ListingTaskDetail,
+    ListingTaskListResponse,
+    ListingTaskStatus,
+    ListingTaskSummary,
+    ReviewAction,
+    ReviewAuditEvent,
+    ReviewDecisionRequest,
+    ReviewEventType,
+)
+
+
+class TaskStoreSettings(BaseSettings):
+    """审核任务数据库配置, 从环境变量或本地 .env 读取."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SELLERFLOW_", env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
+
+    # 默认保存在项目 data 目录, 该目录已被 Git 忽略, 避免把本地业务数据提交到仓库.
+    database_path: Path = Path("data/sellerflow.db")
+
+
+# 第一版使用 SQLite 保存本地试运行数据; 表结构把任务、版本和事件分开, 方便以后替换数据库.
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS listing_tasks (
+    id TEXT PRIMARY KEY,
+    sku TEXT NOT NULL,
+    product_name TEXT NOT NULL,
+    target_marketplace TEXT NOT NULL,
+    source_text TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('needs_review', 'approved', 'returned')),
+    generator_model TEXT NOT NULL,
+    current_version INTEGER NOT NULL,
+    approved_version INTEGER,
+    reviewer_name TEXT,
+    reviewed_at TEXT,
+    review_comment TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS listing_task_versions (
+    task_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    facts_json TEXT NOT NULL,
+    draft_json TEXT NOT NULL,
+    review_json TEXT NOT NULL,
+    author_type TEXT NOT NULL CHECK (author_type IN ('ai', 'human')),
+    author_name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (task_id, version),
+    FOREIGN KEY (task_id) REFERENCES listing_tasks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS listing_task_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    event_type TEXT NOT NULL CHECK (
+        event_type IN ('created', 'draft_edited', 'approved', 'returned')
+    ),
+    actor TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    occurred_at TEXT NOT NULL,
+    details_json TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES listing_tasks(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_listing_tasks_status_updated
+    ON listing_tasks(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_listing_task_events_task
+    ON listing_task_events(task_id, id);
+"""
+
+# 数据库里的 facts_json 是事实数组, 用 Pydantic 适配器恢复成强类型对象.
+_FACT_LIST_ADAPTER: TypeAdapter[list[ListingFact]] = TypeAdapter(list[ListingFact])
+
+
+def _utc_now() -> datetime:
+    """返回带时区的 UTC 当前时间, 统一写入数据库的时间格式."""
+    return datetime.now(UTC)
+
+
+def _parse_datetime(value: str) -> datetime:
+    """把数据库中的 ISO 时间字符串还原为带时区的 datetime."""
+    return datetime.fromisoformat(value)
+
+
+class ReviewTaskStore:
+    """保存审核任务、每次草稿版本以及不可省略的操作事件."""
+
+    def __init__(self, database_path: Path) -> None:
+        self._database_path = database_path
+
+    @property
+    def database_path(self) -> Path:
+        """返回当前数据库文件路径, 供运维检查和测试读取."""
+        return self._database_path
+
+    @classmethod
+    def from_environment(cls) -> "ReviewTaskStore":
+        """根据环境变量或 .env 创建默认存储."""
+        return cls(TaskStoreSettings().database_path)
+
+    @contextmanager
+    def _connection(self) -> Generator[sqlite3.Connection, None, None]:
+        """打开一次数据库连接并确保表结构存在, 退出时关闭连接."""
+        # 只有真正访问数据库时才创建父目录, 导入应用模块本身不会产生本地文件.
+        self._database_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(
+            self._database_path,
+            timeout=5.0,
+            isolation_level=None,
+        )
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            connection.executescript(_SCHEMA)
+            yield connection
+        finally:
+            connection.close()
+
+    @contextmanager
+    def _transaction(self) -> Generator[sqlite3.Connection, None, None]:
+        """开启写事务, 正常结束提交, 任意异常回滚, 防止任务和操作记录只写一半."""
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                yield connection
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+            else:
+                connection.execute("COMMIT")
+
+    def create_task(
+        self,
+        source: ProductSource,
+        generated: ListingDraftResponse,
+    ) -> ListingTaskDetail:
+        """把模型生成结果保存为待审核任务, 并写入第一版 AI 原稿和创建事件."""
+        task_id = str(uuid4())
+        now = _utc_now().isoformat()
+        facts_json = json.dumps(
+            [fact.model_dump(mode="json") for fact in generated.facts],
+            ensure_ascii=False,
+        )
+        draft_json = generated.draft.model_dump_json()
+        review_json = generated.review.model_dump_json()
+
+        with self._transaction() as connection:
+            # 主表记录任务状态和当前版本指针, 具体草稿内容放在版本表里.
+            connection.execute(
+                """
+                INSERT INTO listing_tasks (
+                    id, sku, product_name, target_marketplace, source_text, status,
+                    generator_model, current_version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    source.sku,
+                    source.product_name,
+                    source.target_marketplace,
+                    source.source_text,
+                    ListingTaskStatus.NEEDS_REVIEW.value,
+                    generated.generator_model,
+                    1,
+                    now,
+                    now,
+                ),
+            )
+            # 版本 1 永远是 AI 原稿; 后续人工修改只能追加新版本, 不能覆盖它.
+            connection.execute(
+                """
+                INSERT INTO listing_task_versions (
+                    task_id, version, facts_json, draft_json, review_json,
+                    author_type, author_name, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    1,
+                    facts_json,
+                    draft_json,
+                    review_json,
+                    "ai",
+                    generated.generator_model,
+                    now,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO listing_task_events (
+                    task_id, event_type, actor, version, occurred_at, details_json
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    ReviewEventType.CREATED.value,
+                    generated.generator_model,
+                    1,
+                    now,
+                    "{}",
+                ),
+            )
+
+        return self.get_task(task_id)
+
+    def list_tasks(
+        self,
+        status: ListingTaskStatus | None,
+        limit: int,
+        offset: int,
+    ) -> ListingTaskListResponse:
+        """按更新时间和可选状态分页查询审核任务摘要."""
+        # 使用固定的 SQL 片段而不是拼接用户输入, 状态值同时通过参数绑定传入.
+        if status is None:
+            count_sql = "SELECT COUNT(*) AS total FROM listing_tasks"
+            list_sql = """
+                SELECT t.*, v.review_json
+                FROM listing_tasks t
+                JOIN listing_task_versions v
+                  ON v.task_id = t.id AND v.version = t.current_version
+                ORDER BY t.updated_at DESC, t.id DESC
+                LIMIT ? OFFSET ?
+            """
+            count_parameters: list[object] = []
+            list_parameters: list[object] = [limit, offset]
+        else:
+            count_sql = "SELECT COUNT(*) AS total FROM listing_tasks WHERE status = ?"
+            list_sql = """
+                SELECT t.*, v.review_json
+                FROM listing_tasks t
+                JOIN listing_task_versions v
+                  ON v.task_id = t.id AND v.version = t.current_version
+                WHERE t.status = ?
+                ORDER BY t.updated_at DESC, t.id DESC
+                LIMIT ? OFFSET ?
+            """
+            count_parameters = [status.value]
+            list_parameters = [status.value, limit, offset]
+
+        with self._connection() as connection:
+            count_row = connection.execute(count_sql, count_parameters).fetchone()
+            total = int(count_row["total"]) if count_row is not None else 0
+            rows = connection.execute(list_sql, list_parameters).fetchall()
+
+        items = [self._build_summary(row) for row in rows]
+        return ListingTaskListResponse(items=items, total=total, limit=limit, offset=offset)
+
+    def get_task(self, task_id: str) -> ListingTaskDetail:
+        """读取任务当前版本、AI 原稿和完整操作历史, 不存在时抛出业务异常."""
+        with self._connection() as connection:
+            task_row = self._fetch_task_row(connection, task_id)
+            current_row = self._fetch_version_row(
+                connection, task_id, int(task_row["current_version"])
+            )
+            original_row = self._fetch_version_row(connection, task_id, 1)
+            event_rows = connection.execute(
+                """
+                SELECT id, event_type, actor, version, occurred_at, details_json
+                FROM listing_task_events
+                WHERE task_id = ?
+                ORDER BY id ASC
+                """,
+                (task_id,),
+            ).fetchall()
+        return self._build_detail(task_row, current_row, original_row, event_rows)
+
+    def save_human_version(
+        self,
+        task_id: str,
+        editor_name: str,
+        draft: ListingDraft,
+        review: ReviewReport,
+    ) -> ListingTaskDetail:
+        """追加一版人工修改稿并重新记录检查报告, 不覆盖 AI 原稿."""
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            row = connection.execute(
+                """
+                SELECT t.status, t.current_version, v.facts_json, v.draft_json
+                FROM listing_tasks t
+                JOIN listing_task_versions v
+                  ON v.task_id = t.id AND v.version = t.current_version
+                WHERE t.id = ?
+                """,
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                raise ListingTaskNotFoundError(f"审核任务 {task_id} 不存在")
+            if str(row["status"]) != ListingTaskStatus.NEEDS_REVIEW.value:
+                raise InvalidTaskStateError(
+                    f"审核任务当前状态为 {row['status']}, 只有待审核任务可以保存修改"
+                )
+
+            old_draft = ListingDraft.model_validate_json(str(row["draft_json"]))
+            changed_fields = self._changed_fields(old_draft, draft)
+            new_version = int(row["current_version"]) + 1
+
+            # 每次都追加新版本, 这样可以从历史中准确恢复任何一次人工保存.
+            connection.execute(
+                """
+                INSERT INTO listing_task_versions (
+                    task_id, version, facts_json, draft_json, review_json,
+                    author_type, author_name, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    new_version,
+                    str(row["facts_json"]),
+                    draft.model_dump_json(),
+                    review.model_dump_json(),
+                    "human",
+                    editor_name,
+                    now,
+                ),
+            )
+            connection.execute(
+                """
+                UPDATE listing_tasks
+                SET current_version = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_version, now, task_id),
+            )
+            details_json = json.dumps({"changed_fields": changed_fields}, ensure_ascii=False)
+            connection.execute(
+                """
+                INSERT INTO listing_task_events (
+                    task_id, event_type, actor, version, occurred_at, details_json
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    ReviewEventType.DRAFT_EDITED.value,
+                    editor_name,
+                    new_version,
+                    now,
+                    details_json,
+                ),
+            )
+        return self.get_task(task_id)
+
+    def submit_review(self, task_id: str, request: ReviewDecisionRequest) -> ListingTaskDetail:
+        """把待审核任务改为通过或退回, 同时记录审核人、时间、意见和版本."""
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            row = self._fetch_task_row(connection, task_id)
+            if str(row["status"]) != ListingTaskStatus.NEEDS_REVIEW.value:
+                raise InvalidTaskStateError(
+                    f"审核任务当前状态为 {row['status']}, 不能重复提交审核结论"
+                )
+
+            current_version = int(row["current_version"])
+            comment = request.comment or None
+            if request.action is ReviewAction.APPROVE:
+                new_status = ListingTaskStatus.APPROVED
+                event_type = ReviewEventType.APPROVED
+                approved_version: int | None = current_version
+            else:
+                new_status = ListingTaskStatus.RETURNED
+                event_type = ReviewEventType.RETURNED
+                approved_version = None
+
+            # 审核结论只改变内部任务状态; 第一版 M1 不调用任何电商平台接口.
+            connection.execute(
+                """
+                UPDATE listing_tasks
+                SET status = ?, approved_version = ?, reviewer_name = ?, reviewed_at = ?,
+                    review_comment = ?, updated_at = ?
+                WHERE id = ? AND status = ?
+                """,
+                (
+                    new_status.value,
+                    approved_version,
+                    request.reviewer_name,
+                    now,
+                    comment,
+                    now,
+                    task_id,
+                    ListingTaskStatus.NEEDS_REVIEW.value,
+                ),
+            )
+            details: dict[str, object] = {}
+            if comment is not None:
+                details["comment"] = comment
+            connection.execute(
+                """
+                INSERT INTO listing_task_events (
+                    task_id, event_type, actor, version, occurred_at, details_json
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    event_type.value,
+                    request.reviewer_name,
+                    current_version,
+                    now,
+                    json.dumps(details, ensure_ascii=False),
+                ),
+            )
+        return self.get_task(task_id)
+
+    @staticmethod
+    def _changed_fields(old_draft: ListingDraft, new_draft: ListingDraft) -> list[str]:
+        """列出本次人工保存实际修改了哪些顶层草稿字段."""
+        changed_fields: list[str] = []
+        if old_draft.title != new_draft.title:
+            changed_fields.append("title")
+        if old_draft.key_points != new_draft.key_points:
+            changed_fields.append("key_points")
+        if old_draft.description != new_draft.description:
+            changed_fields.append("description")
+        if old_draft.search_terms != new_draft.search_terms:
+            changed_fields.append("search_terms")
+        if old_draft.attributes != new_draft.attributes:
+            changed_fields.append("attributes")
+        return changed_fields
+
+    @staticmethod
+    def _fetch_task_row(connection: sqlite3.Connection, task_id: str) -> sqlite3.Row:
+        """读取任务主表记录, 不存在时抛出带任务编号的中文业务异常."""
+        row = connection.execute(
+            "SELECT * FROM listing_tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            raise ListingTaskNotFoundError(f"审核任务 {task_id} 不存在")
+        return row
+
+    @staticmethod
+    def _fetch_version_row(
+        connection: sqlite3.Connection,
+        task_id: str,
+        version: int,
+    ) -> sqlite3.Row:
+        """读取指定版本的快照, 数据缺失说明存储已损坏, 直接报错而不是返回空草稿."""
+        row = connection.execute(
+            """
+            SELECT version, facts_json, draft_json, review_json,
+                   author_type, author_name, created_at
+            FROM listing_task_versions
+            WHERE task_id = ? AND version = ?
+            """,
+            (task_id, version),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError(f"审核任务 {task_id} 缺少版本 {version} 的数据")
+        return row
+
+    @staticmethod
+    def _build_summary(row: sqlite3.Row) -> ListingTaskSummary:
+        """把任务主表与当前版本检查报告组合成列表摘要."""
+        review = ReviewReport.model_validate_json(str(row["review_json"]))
+        target_marketplace = cast(TargetMarketplace, str(row["target_marketplace"]))
+        reviewed_at_value = row["reviewed_at"]
+        return ListingTaskSummary(
+            id=str(row["id"]),
+            sku=str(row["sku"]),
+            product_name=str(row["product_name"]),
+            target_marketplace=target_marketplace,
+            status=ListingTaskStatus(str(row["status"])),
+            generator_model=str(row["generator_model"]),
+            current_version=int(row["current_version"]),
+            missing_fields=review.missing_fields,
+            risk_finding_count=len(review.risk_findings),
+            reviewer_name=(str(row["reviewer_name"]) if row["reviewer_name"] is not None else None),
+            reviewed_at=(
+                _parse_datetime(str(reviewed_at_value)) if reviewed_at_value is not None else None
+            ),
+            created_at=_parse_datetime(str(row["created_at"])),
+            updated_at=_parse_datetime(str(row["updated_at"])),
+        )
+
+    @staticmethod
+    def _build_detail(
+        task_row: sqlite3.Row,
+        current_row: sqlite3.Row,
+        original_row: sqlite3.Row,
+        event_rows: list[sqlite3.Row],
+    ) -> ListingTaskDetail:
+        """把任务主表、当前版本、AI 原稿和操作事件组装成完整详情."""
+        source = ProductSource(
+            sku=str(task_row["sku"]),
+            product_name=str(task_row["product_name"]),
+            source_text=str(task_row["source_text"]),
+            target_marketplace=cast(TargetMarketplace, str(task_row["target_marketplace"])),
+        )
+        facts = _FACT_LIST_ADAPTER.validate_json(str(current_row["facts_json"]))
+        current_draft = ListingDraft.model_validate_json(str(current_row["draft_json"]))
+        current_review = ReviewReport.model_validate_json(str(current_row["review_json"]))
+        original_draft = ListingDraft.model_validate_json(str(original_row["draft_json"]))
+        original_review = ReviewReport.model_validate_json(str(original_row["review_json"]))
+        history = [ReviewTaskStore._build_event(event_row) for event_row in event_rows]
+
+        approved_version_value = task_row["approved_version"]
+        reviewed_at_value = task_row["reviewed_at"]
+        return ListingTaskDetail(
+            id=str(task_row["id"]),
+            sku=source.sku,
+            product_name=source.product_name,
+            target_marketplace=source.target_marketplace,
+            status=ListingTaskStatus(str(task_row["status"])),
+            generator_model=str(task_row["generator_model"]),
+            current_version=int(task_row["current_version"]),
+            approved_version=(
+                int(approved_version_value) if approved_version_value is not None else None
+            ),
+            source=source,
+            facts=facts,
+            draft=current_draft,
+            review=current_review,
+            original_draft=original_draft,
+            original_review=original_review,
+            reviewer_name=(
+                str(task_row["reviewer_name"]) if task_row["reviewer_name"] is not None else None
+            ),
+            reviewed_at=(
+                _parse_datetime(str(reviewed_at_value)) if reviewed_at_value is not None else None
+            ),
+            review_comment=(
+                str(task_row["review_comment"]) if task_row["review_comment"] is not None else None
+            ),
+            created_at=_parse_datetime(str(task_row["created_at"])),
+            updated_at=_parse_datetime(str(task_row["updated_at"])),
+            history=history,
+        )
+
+    @staticmethod
+    def _build_event(row: sqlite3.Row) -> ReviewAuditEvent:
+        """把事件详情中的 JSON 字段还原为审核意见和改动字段列表."""
+        details_raw = cast(object, json.loads(str(row["details_json"])))
+        details = cast(dict[str, object], details_raw) if isinstance(details_raw, dict) else {}
+        comment_value = details.get("comment")
+        changed_value = details.get("changed_fields")
+        changed_fields = (
+            [str(item) for item in cast(list[object], changed_value)]
+            if isinstance(changed_value, list)
+            else []
+        )
+        return ReviewAuditEvent(
+            id=int(row["id"]),
+            event_type=ReviewEventType(str(row["event_type"])),
+            actor=str(row["actor"]),
+            version=int(row["version"]),
+            occurred_at=_parse_datetime(str(row["occurred_at"])),
+            comment=str(comment_value) if isinstance(comment_value, str) else None,
+            changed_fields=changed_fields,
+        )

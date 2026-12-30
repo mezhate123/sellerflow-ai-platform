@@ -1,0 +1,112 @@
+// 页面展示用的中文标签和时间格式, 与后端枚举值保持稳定映射.
+import type { ReviewEventType, TaskStatus } from "./types";
+
+/** 审核任务状态的中文名称. */
+export const STATUS_LABELS: Record<TaskStatus, string> = {
+  needs_review: "待审核",
+  approved: "已通过",
+  returned: "已退回",
+};
+
+/** 常见商品事实字段的中文名称, 未登记的字段直接显示原始字段名. */
+const FIELD_LABELS: Record<string, string> = {
+  product_name: "商品名称",
+  brand: "品牌",
+  model_number: "型号",
+  category: "类目",
+  material: "材质",
+  color: "颜色",
+  capacity: "容量",
+  size: "尺码或规格",
+  dimensions: "尺寸",
+  weight: "重量",
+  package_contents: "包装清单",
+  certifications: "认证资料",
+  warranty: "保修信息",
+  care_instructions: "养护说明",
+  origin: "产地",
+  target_audience: "适用人群",
+  features: "结构或功能特点",
+  insulation_duration: "保温时长",
+};
+
+/** 返回字段的中文名称, 不在词表中的新增字段保留代码名方便追溯. */
+export function fieldLabel(field: string): string {
+  return FIELD_LABELS[field] ?? field;
+}
+
+/** 返回任务状态的中文名称. */
+export function statusLabel(status: TaskStatus): string {
+  return STATUS_LABELS[status];
+}
+
+/** 把操作历史中的草稿顶层字段名转换为中文. */
+export function draftFieldLabel(field: string): string {
+  const labels: Record<string, string> = {
+    title: "商品标题",
+    key_points: "卖点",
+    description: "商品描述",
+    search_terms: "搜索关键词",
+    attributes: "结构化属性",
+  };
+  return labels[field] ?? field;
+}
+
+/** 返回审核操作事件的中文名称. */
+export function eventLabel(eventType: ReviewEventType): string {
+  const labels: Record<ReviewEventType, string> = {
+    created: "AI 生成草稿",
+    draft_edited: "人工保存修改",
+    approved: "审核通过",
+    returned: "退回修改",
+  };
+  return labels[eventType];
+}
+
+/** 把 ISO 时间显示为本地中文日期时间, 无效输入原样返回. */
+export function formatDateTime(value: string | null): string {
+  if (!value) {
+    return "-";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+/** 把搜索词输入框中的英文逗号、中文逗号或换行拆成数组并去除空白项. */
+export function parseSearchTerms(value: string): string[] {
+  return value
+    .split(/[,\n\uFF0C]+/)
+    .map((term) => term.trim())
+    .filter((term) => term.length > 0);
+}
+
+/** 把搜索词数组还原为输入框中的可编辑文本. */
+export function formatSearchTerms(terms: string[]): string {
+  return terms.join(", ");
+}
+
+/** 把风险位置编码转换为运营能看懂的区域名称. */
+export function sectionLabel(section: string): string {
+  if (section === "title") {
+    return "标题";
+  }
+  if (section === "description") {
+    return "商品描述";
+  }
+  const pointMatch = /^key_points\[(\d+)\]$/.exec(section);
+  if (pointMatch) {
+    return `卖点 ${Number(pointMatch[1]) + 1}`;
+  }
+  return section;
+}

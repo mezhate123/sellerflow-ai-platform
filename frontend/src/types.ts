@@ -1,0 +1,145 @@
+// 这些类型与 FastAPI 返回的 JSON 字段保持一一对应, 前端不重命名后端字段.
+
+export type TargetMarketplace = "amazon_us";
+export type TaskStatus = "needs_review" | "approved" | "returned";
+export type ReviewAction = "approve" | "return";
+export type ReviewEventType = "created" | "draft_edited" | "approved" | "returned";
+
+export interface GroundedText {
+  /** 草稿文案, 例如英文标题或一条卖点. */
+  text: string;
+  /** 支持该文案的商品事实字段名列表. */
+  source_fields: string[];
+}
+
+export interface DraftAttribute {
+  /** 属性名称, 例如 material. */
+  name: string;
+  /** 属性值, 例如 304 stainless steel. */
+  value: string;
+  /** 支持该属性的商品事实字段名列表. */
+  source_fields: string[];
+}
+
+export interface ListingDraft {
+  /** 英文商品标题. */
+  title: GroundedText;
+  /** 一至五条英文卖点. */
+  key_points: GroundedText[];
+  /** 英文商品描述. */
+  description: GroundedText;
+  /** 搜索关键词建议. */
+  search_terms: string[];
+  /** 结构化属性建议. */
+  attributes: DraftAttribute[];
+}
+
+export interface ListingFact {
+  /** 规范化后的字段名. */
+  field: string;
+  /** 从原文提取的事实值. */
+  value: string;
+  /** 必须在原始资料中逐字找到的原文依据. */
+  evidence: string;
+}
+
+export interface RiskFinding {
+  /** 风险规则编码. */
+  code: string;
+  /** 命中的英文表达. */
+  phrase: string;
+  /** 出现位置, 例如 title 或 description. */
+  section: string;
+  /** 返回给运营的中文解释. */
+  message: string;
+}
+
+export interface ReviewReport {
+  /** 尚未提取到的通用核心字段. */
+  missing_fields: string[];
+  /** 命中的风险表达列表. */
+  risk_findings: RiskFinding[];
+  /** 第一版永远为 true, 不允许自动通过. */
+  requires_human_review: boolean;
+}
+
+export interface ProductSource {
+  sku: string;
+  product_name: string;
+  source_text: string;
+  target_marketplace: TargetMarketplace;
+}
+
+export interface CreateTaskInput {
+  sku: string;
+  product_name: string;
+  source_text: string;
+  target_marketplace: TargetMarketplace;
+}
+
+export interface ReviewAuditEvent {
+  id: number;
+  event_type: ReviewEventType;
+  actor: string;
+  version: number;
+  occurred_at: string;
+  comment: string | null;
+  changed_fields: string[];
+}
+
+export interface ListingTaskSummary {
+  id: string;
+  sku: string;
+  product_name: string;
+  target_marketplace: TargetMarketplace;
+  status: TaskStatus;
+  generator_model: string;
+  current_version: number;
+  missing_fields: string[];
+  risk_finding_count: number;
+  reviewer_name: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListingTaskDetail {
+  id: string;
+  sku: string;
+  product_name: string;
+  target_marketplace: TargetMarketplace;
+  status: TaskStatus;
+  generator_model: string;
+  current_version: number;
+  approved_version: number | null;
+  source: ProductSource;
+  facts: ListingFact[];
+  draft: ListingDraft;
+  review: ReviewReport;
+  original_draft: ListingDraft;
+  original_review: ReviewReport;
+  reviewer_name: string | null;
+  reviewed_at: string | null;
+  review_comment: string | null;
+  created_at: string;
+  updated_at: string;
+  history: ReviewAuditEvent[];
+}
+
+export interface ListingTaskListResponse {
+  items: ListingTaskSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface DraftEditRequest {
+  editor_name: string;
+  draft: ListingDraft;
+}
+
+export interface ReviewDecisionRequest {
+  action: ReviewAction;
+  reviewer_name: string;
+  comment: string;
+}

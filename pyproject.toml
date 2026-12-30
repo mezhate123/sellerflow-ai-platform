@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling>=1.28.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sellerflow-ai"
+version = "0.1.0"
+description = "CommerceOps execution service with evidence-based AI workflows and reliable platform writes."
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "MIT"
+authors = [{ name = "SellerFlow AI contributors" }]
+dependencies = [
+    "fastapi>=0.170.1,<1.0",
+    "httpx>=0.29.0,<1.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2,<2.0",
+    "opentelemetry-instrumentation-fastapi==0.67b2",
+    "opentelemetry-sdk>=1.46.2,<2.0",
+    "pydantic-settings>=2.16.4,<3.0",
+    "structlog>=26.1.0,<27.0",
+    "uvicorn>=0.58.0,<1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.414,<2.0",
+    "pytest>=9.2.0,<10.0",
+    "pytest-asyncio>=1.5.0,<2.0",
+    "ruff>=0.17.8,<1.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sellerflow"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S", "PT", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+include = ["src", "tests"]
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-config --strict-markers"
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

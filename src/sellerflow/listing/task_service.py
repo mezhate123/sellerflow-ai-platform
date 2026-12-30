@@ -1,0 +1,74 @@
+"""把审核任务生成、人工修改和审核结论编排成可持久化的工作流."""
+
+from sellerflow.listing.errors import InvalidDraftEditError, InvalidTaskStateError
+from sellerflow.listing.models import GeneratedListingContent, ProductSource
+from sellerflow.listing.provider import ListingGenerator
+from sellerflow.listing.review import find_unknown_field_references, review_listing
+from sellerflow.listing.service import ListingDraftService
+from sellerflow.listing.task_models import (
+    DraftEditRequest,
+    ListingTaskDetail,
+    ListingTaskListResponse,
+    ListingTaskStatus,
+    ReviewDecisionRequest,
+)
+from sellerflow.listing.task_store import ReviewTaskStore
+
+
+class ListingTaskService:
+    """负责生成并保存任务、保存人工修改以及提交审核结论."""
+
+    def __init__(self, generator: ListingGenerator, store: ReviewTaskStore) -> None:
+        self._generation = ListingDraftService(generator)
+        self._store = store
+
+    async def generate_task(self, source: ProductSource) -> ListingTaskDetail:
+        """调用模型生成草稿并立即保存成待审核任务."""
+        # 只有模型输出通过原文依据核对和风险检查后才会进入数据库.
+        generated = await self._generation.create_draft(source)
+        return self._store.create_task(source, generated)
+
+    def list_tasks(
+        self,
+        status: ListingTaskStatus | None,
+        limit: int,
+        offset: int,
+    ) -> ListingTaskListResponse:
+        """把列表查询委托给存储层, 接口层不直接拼接 SQL."""
+        return self._store.list_tasks(status=status, limit=limit, offset=offset)
+
+    def get_task(self, task_id: str) -> ListingTaskDetail:
+        """读取一个任务的当前草稿、原始 AI 草稿和全部操作历史."""
+        return self._store.get_task(task_id)
+
+    def edit_draft(self, task_id: str, request: DraftEditRequest) -> ListingTaskDetail:
+        """校验人工修改稿并追加为新版本, 同时重新计算风险提示."""
+        current = self._store.get_task(task_id)
+        if current.status != ListingTaskStatus.NEEDS_REVIEW:
+            raise InvalidTaskStateError(
+                f"审核任务当前状态为 {current.status.value}, 只有待审核任务可以保存修改"
+            )
+
+        edited_content = GeneratedListingContent(facts=current.facts, draft=request.draft)
+        unknown_references = find_unknown_field_references(edited_content)
+        if unknown_references:
+            raise InvalidDraftEditError(
+                "人工修改稿引用了不存在的商品事实: " + "; ".join(unknown_references)
+            )
+
+        # 缺失字段由商品事实决定, 风险文案由英文草稿决定, 因此人工修改后只重算检查报告.
+        review = review_listing(edited_content)
+        return self._store.save_human_version(
+            task_id=task_id,
+            editor_name=request.editor_name,
+            draft=request.draft,
+            review=review,
+        )
+
+    def submit_review(
+        self,
+        task_id: str,
+        request: ReviewDecisionRequest,
+    ) -> ListingTaskDetail:
+        """提交通过或退回结论, 状态变更与操作记录在同一数据库事务内完成."""
+        return self._store.submit_review(task_id, request)

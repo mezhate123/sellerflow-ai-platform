@@ -1,0 +1,192 @@
+# SellerFlow AI 运行手册
+
+本手册对应 2026-12-30 的本地试运行版本，适用于 Windows PowerShell。当前系统只在本机提供内部审核工作台，不连接真实电商平台。
+
+## 1. 环境要求
+
+- Python 3.12 至 3.13，已安装 `uv`；
+- Node.js 与 npm，用于前端开发和构建；
+- 可访问 DeepSeek API 的有效密钥；
+- 默认端口：后端 `8000`，前端 `5173`。
+
+项目根目录：`C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform`。
+
+## 2. 首次准备
+
+### 2.1 后端依赖与配置
+
+```powershell
+cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform
+uv sync --frozen
+```
+
+在项目根目录创建本地 `.env`（已被 Git 忽略），或在当前终端设置环境变量：
+
+```dotenv
+DEEPSEEK_API_KEY=替换为有效密钥
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-flash
+DEEPSEEK_TIMEOUT_SECONDS=90
+SELLERFLOW_DATABASE_PATH=data/sellerflow.db
+```
+
+不要把真实密钥写入 README、代码、提交记录、聊天截图或工单。`SELLERFLOW_DATABASE_PATH` 可省略，默认即 `data/sellerflow.db`。
+
+### 2.2 前端依赖
+
+```powershell
+cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform\frontend
+npm install
+```
+
+依赖锁定在 `frontend/package-lock.json`。
+
+## 3. 启动与停止
+
+### 3.1 启动后端
+
+```powershell
+cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform
+uv run --frozen uvicorn sellerflow.main:app --reload
+```
+
+看到 `Application startup complete` 和 `Uvicorn running on http://127.0.0.1:8000` 表示启动成功。终端窗口需保持打开，按 `Ctrl+C` 停止。
+
+### 3.2 启动前端
+
+另开一个 PowerShell：
+
+```powershell
+cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform\frontend
+$env:VITE_API_PROXY_TARGET = "http://127.0.0.1:8000"
+npm run dev
+```
+
+默认代理目标已经是 `http://127.0.0.1:8000`，因此正常情况下不需要设置环境变量。若后端改在 `8765` 等其他端口，再设置 `VITE_API_PROXY_TARGET` 后重启前端。
+
+浏览器打开 `http://127.0.0.1:5173`。前端开发服务器保持运行，按 `Ctrl+C` 停止。
+
+## 4. 健康检查与基本验证
+
+### 4.1 后端健康检查
+
+| 地址 | 正常结果 | 含义 |
+| --- | --- | --- |
+| `http://127.0.0.1:8000/health/live` | `{"status":"ok"}` | 进程可响应 |
+| `http://127.0.0.1:8000/health/ready` | `{"status":"ok"}` | 当前版本无外部就绪依赖，可接收请求 |
+| `http://127.0.0.1:8000/docs` | Swagger 页面 | 查看和手工调用 API |
+
+PowerShell 检查：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health/live
+Invoke-RestMethod http://127.0.0.1:8000/health/ready
+```
+
+### 4.2 查询审核队列
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/listing-drafts?status=needs_review' | ConvertTo-Json -Depth 10
+```
+
+状态值：`needs_review`（待审核）、`approved`（已通过）、`returned`（已退回）。不传 `status` 返回全部任务。
+
+### 4.3 新建任务
+
+在 `http://127.0.0.1:8000/docs` 找到 `POST /api/v1/listing-drafts`，使用 `examples/thermos_bottle.json`，或运行：
+
+```powershell
+$body = Get-Content -Raw -Encoding UTF8 -LiteralPath 'examples/thermos_bottle.json'
+$response = Invoke-RestMethod -Method Post `
+  -Uri 'http://127.0.0.1:8000/api/v1/listing-drafts' `
+  -ContentType 'application/json; charset=utf-8' `
+  -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) `
+  -TimeoutSec 180
+$response | Select-Object id, sku, status, current_version
+```
+
+正常返回 `status=needs_review`、`current_version=1`、任务 `id` 和完整 `history`。
+
+### 4.4 人工审核操作
+
+- 查看任务：`GET /api/v1/listing-drafts/{task_id}`；
+- 保存修改：`PATCH /api/v1/listing-drafts/{task_id}`，提交 `editor_name` 和完整 `draft`；
+- 通过或退回：`POST /api/v1/listing-drafts/{task_id}/review`，提交 `action`（`approve`/`return`）、`reviewer_name`、`comment`。退回时 `comment` 必填。
+
+推荐优先通过 `http://127.0.0.1:5173` 工作台操作，前端会生成完整请求体并展示中文错误。
+
+## 5. 自动化检查与构建
+
+### 5.1 后端
+
+```powershell
+cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform
+uv run --frozen ruff check .
+uv run --frozen ruff format --check .
+uv run --frozen pyright
+uv run --frozen pytest
+```
+
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `30 passed`。
+
+### 5.2 前端
+
+```powershell
+cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform\frontend
+npm run typecheck
+npm test
+npm run build
+```
+
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `13 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+
+## 6. 数据位置、备份与恢复
+
+- 默认数据库：`data/sellerflow.db`，整个 `data/` 目录已被 Git 忽略。
+- 备份前先停止后端，确保没有写入。建议用带日期的文件名：
+
+```powershell
+New-Item -ItemType Directory -Force -Path backups | Out-Null
+Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-20261230.db'
+```
+
+- 恢复时先停止后端，再复制备份回 `data\sellerflow.db`，确认目标路径后启动后端并查询任务验证。
+- 本地备份目录不是生产备份方案；不要提交包含真实商品、审核人姓名或业务数据的数据库文件。
+- 不要手工修改正在被服务使用的 SQLite 表来绕过审核流程。需要修正内容时创建新任务并保留原历史。
+
+## 7. 常见故障处理
+
+| 现象 | 可能原因 | 处理 |
+| --- | --- | --- |
+| 新建任务返回 503，提示未配置 `DEEPSEEK_API_KEY` | 环境变量和 `.env` 都没有有效密钥 | 设置 `.env` 或环境变量，重启后端；不要把密钥发到聊天或提交 |
+| 新建任务返回 502，`HTTP 401` | DeepSeek 密钥无效、过期或被撤销 | 到模型平台检查密钥，更新本地配置并重启；保留旧错误信息即可，不要打印完整密钥 |
+| 新建任务返回 502，超时或无法连接 | 网络、代理或模型服务异常 | 稍后重试，检查网络和 `DEEPSEEK_BASE_URL`，确认请求不会无限等待 |
+| 新建任务返回 502，依据无法核对或字段引用不存在 | 模型输出不符合约定或原文依据不实 | 不保存失败任务；查看 `detail`，用更准确完整的商品资料重试或调整模型输出 |
+| 修改返回 409 | 任务已经通过或退回 | 已关闭任务不可修改；用新资料创建新任务，不重复提交 |
+| 退回返回 422 | 没填写退回原因或请求格式错误 | 在工作台填写中文退回原因后重试 |
+| 修改返回 422，提示引用了不存在的事实 | 人工稿引用了未提取字段 | 使用已有事实引用；不要只手填一个不存在的 `source_fields` |
+| 前端显示无法连接后端 | FastAPI 未启动、端口不一致或代理目标错误 | 确认后端健康检查，默认代理到 8000；其他端口设置 `VITE_API_PROXY_TARGET` 后重启前端 |
+| 端口已被占用 | 已有后端或 Vite 实例 | 使用已有实例；或换端口并同步修改代理地址。修改后端端口后要设置前端代理变量 |
+| 数据库暂时被锁 | 多个后端写同一 SQLite 文件或备份时未停服务 | 本地试运行只保留一个后端实例，备份前停止服务，稍后重试 |
+| 前端页面能开但接口 404/502 | Vite 代理目标端口没有启动对应后端，或访问了错误端口 | 检查 5173 的代理目标及目标后端 `/health/live` |
+| 测试提示缺少依赖 | 未同步锁定依赖或未安装 npm 包 | 后端执行 `uv sync --frozen`，前端在 `frontend/` 执行 `npm install` |
+
+## 8. 日志、安全与密钥事件
+
+- 当前开发日志在 Uvicorn 与 Vite 终端窗口输出；尚未接入集中日志和告警。
+- 日志、截图和问题单中不得出现完整 API Key、`.env` 内容、完整个人敏感信息。
+- 如果密钥被误发到聊天、截图或仓库，应立即到模型平台撤销并生成新密钥，更新本地 `.env`/环境变量，再重启后端；旧密钥作废。
+- `.env`、`data/`、`artifacts/`、`frontend/node_modules/` 和 `frontend/dist/` 已被 Git 忽略，提交前仍应使用 `git status` 确认没有误加入数据库或密钥。
+
+## 9. 当前部署限制与生产前检查
+
+当前只支持本机开发运行，不应直接暴露到公网或交给多人正式使用。生产化前至少需要：
+
+- M1-10 的登录、不可伪造的操作人身份、角色和权限；
+- PostgreSQL 或受管数据库、自动备份、恢复演练和迁移方案；
+- 前端生产构建的静态托管、HTTPS、访问控制和与 API 的正式地址配置；
+- 结构化日志、链路追踪、指标、告警和敏感字段脱敏；
+- GitHub 私有仓库套餐升级或改为公开仓库后启用服务端分支保护；当前已通过 PR 流程和 CI 约束协作；
+- 发布、回滚、密钥轮换和故障应急流程。
+
+真实平台写入属于后续 M2/M3，当前版本不得配置任何真实店铺写入凭据或绕过人工审核直接执行外部动作。

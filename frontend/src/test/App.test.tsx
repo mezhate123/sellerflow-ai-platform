@@ -1,0 +1,121 @@
+// 根组件集成测试: 使用模拟 API 验证队列加载、详情联动和错误提示.
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ListingTaskDetail, ListingTaskSummary } from "../types";
+
+const apiMocks = vi.hoisted(() => ({
+  listListingTasks: vi.fn(),
+  getListingTask: vi.fn(),
+  createListingTask: vi.fn(),
+  saveListingDraft: vi.fn(),
+  submitListingReview: vi.fn(),
+}));
+
+vi.mock("../api", async () => {
+  const actual = await vi.importActual<typeof import("../api")>("../api");
+  return { ...actual, ...apiMocks };
+});
+
+import App from "../App";
+
+const SUMMARY: ListingTaskSummary = {
+  id: "task-1",
+  sku: "BTL-500-BLK",
+  product_name: "Insulated Bottle",
+  target_marketplace: "amazon_us",
+  status: "needs_review",
+  generator_model: "deepseek-flash",
+  current_version: 1,
+  missing_fields: ["package_contents"],
+  risk_finding_count: 0,
+  reviewer_name: null,
+  reviewed_at: null,
+  created_at: "2026-12-29T12:00:00+00:00",
+  updated_at: "2026-12-29T12:00:00+00:00",
+};
+
+const DETAIL: ListingTaskDetail = {
+  ...SUMMARY,
+  approved_version: null,
+  source: {
+    sku: SUMMARY.sku,
+    product_name: SUMMARY.product_name,
+    source_text: "品牌: ExampleBrand\n材质: 304 stainless steel",
+    target_marketplace: "amazon_us",
+  },
+  facts: [
+    { field: "brand", value: "ExampleBrand", evidence: "品牌: ExampleBrand" },
+    { field: "material", value: "304 stainless steel", evidence: "材质: 304 stainless steel" },
+  ],
+  draft: {
+    title: { text: "ExampleBrand Insulated Bottle", source_fields: ["brand"] },
+    key_points: [{ text: "Made with 304 stainless steel.", source_fields: ["material"] }],
+    description: { text: "An insulated bottle.", source_fields: ["brand", "material"] },
+    search_terms: ["insulated bottle"],
+    attributes: [{ name: "brand", value: "ExampleBrand", source_fields: ["brand"] }],
+  },
+  review: {
+    missing_fields: ["package_contents"],
+    risk_findings: [],
+    requires_human_review: true,
+  },
+  original_draft: {
+    title: { text: "ExampleBrand Insulated Bottle", source_fields: ["brand"] },
+    key_points: [{ text: "Made with 304 stainless steel.", source_fields: ["material"] }],
+    description: { text: "An insulated bottle.", source_fields: ["brand", "material"] },
+    search_terms: ["insulated bottle"],
+    attributes: [],
+  },
+  original_review: {
+    missing_fields: ["package_contents"],
+    risk_findings: [],
+    requires_human_review: true,
+  },
+  reviewer_name: null,
+  reviewed_at: null,
+  review_comment: null,
+  history: [
+    {
+      id: 1,
+      event_type: "created",
+      actor: "deepseek-flash",
+      version: 1,
+      occurred_at: "2026-12-29T12:00:00+00:00",
+      comment: null,
+      changed_fields: [],
+    },
+  ],
+};
+
+beforeEach(() => {
+  apiMocks.listListingTasks.mockResolvedValue({ items: [SUMMARY], total: 1, limit: 50, offset: 0 });
+  apiMocks.getListingTask.mockResolvedValue(DETAIL);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("运营审核工作台根组件", () => {
+  it("启动后加载待审核队列并自动打开第一条任务详情", async () => {
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Insulated Bottle" })).toBeInTheDocument();
+    expect(await screen.findByText("品牌: ExampleBrand")).toBeInTheDocument();
+    expect(screen.getByLabelText("商品标题")).toHaveValue("ExampleBrand Insulated Bottle");
+    await waitFor(() => {
+      expect(apiMocks.listListingTasks).toHaveBeenCalledWith("needs_review");
+      expect(apiMocks.getListingTask).toHaveBeenCalledWith("task-1");
+    });
+  });
+
+  it("后端不可用时在队列区域显示中文错误", async () => {
+    apiMocks.listListingTasks.mockRejectedValueOnce(new Error("无法连接后端服务"));
+
+    render(<App />);
+
+    expect(await screen.findByText("无法连接后端服务")).toBeInTheDocument();
+  });
+});

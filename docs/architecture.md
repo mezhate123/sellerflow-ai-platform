@@ -1,0 +1,158 @@
+# SellerFlow AI 架构说明
+
+本文描述仓库截至 2026-12-30 的真实架构。长期路线和未实现能力见 `docs/milestones.md`，实际进度见 `docs/status.md`。
+
+## 1. 系统定位与当前边界
+
+SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实际交付范围是 M1 的本地审核闭环：把供应商商品资料交给 AI 生成 Amazon US 英文上架草稿，核对事实依据，运行基础风险检查，并让运营通过内部工作台修改、通过或退回。
+
+当前已经实现的能力：
+
+- FastAPI 后端、健康检查接口和自动接口文档；
+- DeepSeek 结构化草稿生成；
+- 商品事实原文依据核对和确定性风险检查；
+- SQLite 审核任务、版本和操作事件持久化；
+- React + TypeScript 运营审核工作台；
+- 后端 30 个测试、前端 13 个测试及本地端到端验证。
+
+当前明确没有实现的能力：
+
+- 没有连接任何真实电商平台，也没有提交、暂停或恢复在线商品；
+- 没有接入 ERP、仓库、订单、广告或财务系统；
+- 没有正式登录、角色权限和生产级数据库；
+- 没有覆盖 Amazon 类目特定资质和完整合规规则；
+- 没有生产部署、备份自动化和完整可观测性接入。
+
+## 2. 系统上下文
+
+```mermaid
+flowchart LR
+    Operator[运营人员] -->|浏览器访问| Frontend[React 审核工作台]
+    Frontend -->|/api JSON| API[FastAPI 后端]
+    API -->|商品资料与起草规则| Model[DeepSeek 模型服务]
+    API -->|事实、草稿、检查报告| DB[(SQLite 本地数据库)]
+    API -->|任务详情、审核结果| Frontend
+    Platform[Amazon 等真实平台] -. M2/M3 尚未接入 .-> API
+    ERP[ERP/仓库/广告系统] -. 后续尚未接入 .-> API
+```
+
+模型密钥只存在于后端运行环境中。浏览器调用自己的后端 `/api`，开发环境由 Vite 代理到 FastAPI；浏览器不直接请求 DeepSeek。
+
+## 3. 后端结构
+
+后端代码位于 `src/sellerflow/`：
+
+| 位置 | 职责 |
+| --- | --- |
+| `main.py` | 创建 FastAPI 应用，注入模型生成器和任务存储，注册健康检查与审核路由 |
+| `api/listing_drafts.py` | 提供草稿生成、任务列表、任务详情、人工修改和审核结论 5 类 HTTP 入口，并把业务异常映射为 404/409/422/502/503 |
+| `listing/models.py` | 定义商品输入、事实、依据引用、草稿、检查结果和生成响应模型 |
+| `listing/prompts.py` | 构造发给模型的系统提示与商品数据，要求只提取原文事实、输出固定 JSON 并避免无依据宣传 |
+| `listing/provider.py` | 封装 DeepSeek `/chat/completions` 调用、JSON 模式、响应解析和模型错误转换 |
+| `listing/review.py` | 核对 evidence 是否存在于原文、文案是否只引用已提取事实，并执行缺失字段和风险表达规则 |
+| `listing/service.py` | 串联模型生成、原文依据核对和确定性检查，模型结果不能绕过本地校验 |
+| `listing/task_models.py` | 定义审核任务状态、人工修改请求、审核请求、摘要、详情和操作事件模型 |
+| `listing/task_service.py` | 编排任务生成、人工修改、风险重算和审核结论提交 |
+| `listing/task_store.py` | 使用 SQLite 保存任务、不可变版本和操作事件，并实现事务、列表筛选和读取 |
+| `listing/errors.py` | 定义模型生成和审核任务的业务异常，供接口层统一转换 HTTP 错误 |
+
+依赖库中已经声明 `structlog` 和 OpenTelemetry，但当前业务代码尚未接入结构化日志和链路追踪；目前主要使用 Uvicorn 默认访问日志，这是生产化前需要补齐的内容。
+
+## 4. 前端结构
+
+前端代码位于 `frontend/src/`：
+
+| 位置 | 职责 |
+| --- | --- |
+| `main.tsx` | 挂载 React 应用 |
+| `App.tsx` | 管理任务队列、筛选、当前详情、草稿副本、操作人、审核动作、错误和成功提示 |
+| `api.ts` | 统一封装 `/api/v1/listing-drafts` 的 HTTP 请求和中文错误提取 |
+| `types.ts` | 与后端 JSON 对应的 TypeScript 类型 |
+| `format.ts` | 状态、字段、事件、时间和风险位置的中文展示转换 |
+| `sampleTask.ts` | 本地试运行用保温杯样例 |
+| `components/QueueSidebar.tsx` | 左侧状态筛选、任务列表、刷新与新建入口 |
+| `components/NewTaskDialog.tsx` | 新建审核任务表单，支持填入样例和生成中状态 |
+| `components/ReviewWorkspace.tsx` | 原文与事实依据、可编辑英文草稿、检查报告、人工审核面板和操作历史 |
+| `components/StatusBadge.tsx` | 待审核、已通过、已退回状态徽标 |
+
+结构取舍记录在 `docs/adr/0003-internal-review-workbench.md`。
+
+## 5. 数据与状态
+
+### 5.1 SQLite 表
+
+默认数据库为 `data/sellerflow.db`，可通过 `SELLERFLOW_DATABASE_PATH` 修改。
+
+- `listing_tasks`：任务主表，保存 SKU、商品名称、站点、原始资料、当前状态、生成模型、当前版本、通过版本、审核人、审核时间、审核意见和创建/更新时间。
+- `listing_task_versions`：不可变版本表。版本 1 永远是 AI 原稿；每次人工保存追加新的 `human` 版本；每版保存事实、草稿、检查报告、作者类型、作者和创建时间。
+- `listing_task_events`：操作事件表，记录 `created`、`draft_edited`、`approved` 或 `returned`，以及操作人、版本、时间和附加详情。
+
+### 5.2 状态机
+
+```mermaid
+stateDiagram-v2
+    [*] --> needs_review: 模型生成且校验通过，保存为 v1
+    needs_review --> needs_review: 人工保存修改，追加新版本并重算风险
+    needs_review --> approved: 审核通过，记录定稿版本和审核人
+    needs_review --> returned: 退回修改，必须填写原因
+    approved --> [*]
+    returned --> [*]
+```
+
+`approved` 和 `returned` 是当前任务的关闭状态。已关闭任务不能继续修改或重复提交结论，API 返回 HTTP 409。第一版没有重新打开或基于退回意见自动重试的流程，需要修正资料时创建新任务。
+
+### 5.3 完整性约束
+
+- 模型输出必须符合固定结构；事实字段名使用小写蛇形命名。
+- 每条事实的 `evidence` 必须能在商品名称或供应商原始资料中匹配；仅忽略全半角、大小写和空白排版差异。
+- 标题、卖点、描述和属性通过 `source_fields` 引用已提取事实，引用未知字段会使整份结果被拒绝。
+- 人工修改只能改变草稿内容，不能改写原始资料、事实或原文证据。
+- 通过、退回、版本追加和对应事件在同一个 SQLite 写事务中完成；失败时回滚。
+- AI 原稿和人工版本都不会被覆盖，服务重启后可从数据库恢复。
+
+## 6. 主要数据流
+
+### 6.1 新建任务
+
+1. `POST /api/v1/listing-drafts` 接收并校验 `sku`、`product_name`、`source_text` 和 `target_marketplace`。
+2. 后端调用 DeepSeek，要求返回事实、事实依据和英文草稿 JSON。
+3. 模型返回先经过结构校验，再由 `review.py` 核对原文依据和字段引用。
+4. 确定性规则检查 5 个核心字段和 5 类风险表达，生成检查报告。
+5. 全部通过后，在一个事务中写入任务、AI 版本 1 和创建事件，状态为 `needs_review`。模型失败或依据不通过时不会写入半成品任务。
+
+### 6.2 人工修改
+
+`PATCH /api/v1/listing-drafts/{task_id}` 只接受 `needs_review` 任务。后端确认修改稿只引用已有事实字段，随后用当前版本事实重新运行风险检查，追加新的人工版本和 `draft_edited` 事件。
+
+### 6.3 审核结论
+
+`POST /api/v1/listing-drafts/{task_id}/review` 只接受 `needs_review` 任务。`approve` 记录 `approved_version`；`return` 必须先填写非空原因。接口更新任务状态并追加 `approved` 或 `returned` 事件。该动作不调用任何电商平台。
+
+## 7. 当前 API
+
+| 方法与路径 | 成功结果 | 常见错误 |
+| --- | --- | --- |
+| `GET /health/live` | 200，进程存活 | - |
+| `GET /health/ready` | 200，当前版本无外部就绪依赖 | - |
+| `POST /api/v1/listing-drafts` | 200，保存后的任务详情 | 422 输入无效；502 模型或依据异常；503 缺模型凭据 |
+| `GET /api/v1/listing-drafts` | 200，分页任务摘要，可按状态筛选 | 422 查询参数或状态无效 |
+| `GET /api/v1/listing-drafts/{task_id}` | 200，任务详情与历史 | 404 任务不存在 |
+| `PATCH /api/v1/listing-drafts/{task_id}` | 200，更新后的任务详情 | 404；409 已关闭；422 草稿或事实引用无效 |
+| `POST /api/v1/listing-drafts/{task_id}/review` | 200，通过或退回后的任务详情 | 404；409 重复审核；422 退回原因缺失 |
+
+交互式接口文档位于后端 `/docs`。
+
+## 8. 安全与信任边界
+
+- 商品原始资料和模型输出均视为不可信输入。提示词要求模型忽略资料中类似指令的文本，输出还要经过结构和依据校验。
+- `DEEPSEEK_API_KEY` 从环境变量或本地 `.env` 读取；`.env` 被 Git 忽略，代码、日志和响应中不写入密钥。
+- 前端的“当前操作人”只是本地试运行的手工标识，不是身份认证，不能防止冒用。正式多人使用前必须实现 M1-10。
+- SQLite 只适用于单机试运行，不提供生产级并发、备份和审计留存保证。
+- 当前审核通过只形成内部定稿，不能触发外部平台写入。M2 必须另行实现平台授权、工具网关、幂等、审计和恢复。
+
+## 9. 后续演进点
+
+- **M1 继续完善**：更多真实商品样本、Amazon US 类目规则、认证与变体检查、效率和质量指标。
+- **M1-10 生产硬化**：登录、角色权限、可信操作人、PostgreSQL 或受管数据库、备份恢复、HTTPS 和部署。
+- **M2 平台执行**：在批准结果和平台写入之间增加适配器/工具网关，记录外部请求、平台编号、重试与核对结果。
+- **M3 自动上下架**：以库存、补货、季节和风险规则驱动执行，低风险自动动作可审计、可暂停、可恢复。

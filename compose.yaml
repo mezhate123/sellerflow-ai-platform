@@ -1,0 +1,33 @@
+name: sellerflow-ai
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sellerflow-ai:local
+    environment:
+      SELLERFLOW_ENVIRONMENT: local
+      SELLERFLOW_HOST: 0.0.0.0
+      SELLERFLOW_PORT: "8000"
+      SELLERFLOW_LOG_FORMAT: json
+      SELLERFLOW_OTEL_ENABLED: "true"
+      SELLERFLOW_OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+    ports:
+      - "8000:8000"
+    depends_on:
+      - jaeger
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  jaeger:
+    image: jaegertracing/jaeger:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:16686:16686"
+    restart: unless-stopped
