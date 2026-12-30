@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   ApiError,
+  batchUpdateInventory,
   getErrorMessage,
   getListingTask,
   listListingTasks,
@@ -142,6 +143,19 @@ describe("审核工作台 API 客户端", () => {
     expect(JSON.parse(String(call[1].body))).toEqual({
       quantity: 0,
       idempotency_key: "stock-zero",
+      actor: "ERP同步",
+    });
+  });
+
+  it("批量库存接口提交 SKU 清单、批次幂等键与操作人", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ actor: "ERP同步", results: [] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await batchUpdateInventory([{ sku: "SKU-1", quantity: 0 }], "batch-1", "ERP同步");
+    const call = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(call[0]).toBe("/api/v1/executions/inventory/batch");
+    expect(JSON.parse(String(call[1].body))).toEqual({
+      items: [{ sku: "SKU-1", quantity: 0 }],
+      idempotency_key: "batch-1",
       actor: "ERP同步",
     });
   });

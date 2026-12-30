@@ -14,6 +14,8 @@ from sellerflow.execution.models import (
     ExecutionActionRequest,
     ExecutionDetail,
     ExecutionListResponse,
+    InventoryBatchRequest,
+    InventoryBatchResponse,
     InventoryUpdateRequest,
     SubmitListingRequest,
 )
@@ -33,6 +35,15 @@ def create_execution_router(service: PlatformExecutionService) -> APIRouter:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except ExecutionNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @router.post(
+        "/inventory/batch",
+        response_model=InventoryBatchResponse,
+        summary="批量导入库存并执行自动上下架规则",
+    )
+    async def batch_update_inventory(request: InventoryBatchRequest) -> InventoryBatchResponse:
+        """按 SKU 清单逐项评估; 未知或归属不唯一的 SKU 跳过并返回原因."""
+        return await service.batch_update_inventory(request)
 
     @router.get("", response_model=ExecutionListResponse, summary="查询平台执行任务列表")
     def list_executions(

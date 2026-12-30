@@ -1,8 +1,10 @@
 """编排平台执行: 审核校验、意图持久化、适配器调用、结果确认、对账与库存规则."""
 
 from hashlib import sha256
+from typing import Literal
 
 from sellerflow.execution.errors import (
+    ExecutionError,
     IdempotencyConflictError,
     InvalidExecutionStateError,
     PlatformDefinitiveError,
@@ -14,6 +16,9 @@ from sellerflow.execution.models import (
     ExecutionDetail,
     ExecutionListResponse,
     ExecutionStatus,
+    InventoryBatchRequest,
+    InventoryBatchResponse,
+    InventoryBatchResult,
     InventoryUpdateRequest,
     SubmitListingRequest,
 )
@@ -89,6 +94,93 @@ class PlatformExecutionService:
                 self._store.mark_paused_by_inventory(execution_id, False)
             return self._store.get_execution(execution_id)
         return self._store.get_execution(execution_id)
+
+    async def batch_update_inventory(
+        self, request: InventoryBatchRequest
+    ) -> InventoryBatchResponse:
+        """按 SKU 批量应用库存规则; 不存在或归属不唯一的 SKU 给出明确跳过原因."""
+        results: list[InventoryBatchResult] = []
+        for item in request.items:
+            ids = self._store.find_rule_execution_ids_by_sku(item.sku)
+            if not ids:
+                results.append(
+                    InventoryBatchResult(
+                        sku=item.sku,
+                        quantity=item.quantity,
+                        decision="skipped",
+                        message="没有找到可售或已暂停的执行任务",
+                    )
+                )
+                continue
+            if len(ids) > 1:
+                results.append(
+                    InventoryBatchResult(
+                        sku=item.sku,
+                        quantity=item.quantity,
+                        decision="skipped",
+                        message=f"该 SKU 有 {len(ids)} 个有效执行任务, 归属不唯一, 请人工确认",
+                    )
+                )
+                continue
+            execution_id = ids[0]
+            before = self._store.get_execution(execution_id)
+            digest = sha256(
+                f"{execution_id}:{request.idempotency_key}:{item.sku}:{item.quantity}".encode()
+            ).hexdigest()[:32]
+            try:
+                after = await self.update_inventory(
+                    execution_id,
+                    InventoryUpdateRequest(
+                        quantity=item.quantity,
+                        idempotency_key=f"inventory-batch-{digest}",
+                        actor=request.actor,
+                    ),
+                )
+            except ExecutionError as exc:
+                results.append(
+                    InventoryBatchResult(
+                        sku=item.sku,
+                        quantity=item.quantity,
+                        decision="skipped",
+                        execution_id=execution_id,
+                        execution_status=before.status,
+                        message=str(exc),
+                    )
+                )
+                continue
+            decision: Literal["auto_paused", "auto_resumed", "unchanged", "skipped"]
+            message: str
+            if (
+                item.quantity == 0
+                and after.paused_by_inventory
+                and after.status == ExecutionStatus.PAUSED
+            ):
+                decision, message = "auto_paused", "库存为 0, 已自动暂停并读回确认"
+            elif (
+                item.quantity > 0
+                and before.paused_by_inventory
+                and after.status == ExecutionStatus.ACTIVE
+            ):
+                decision, message = "auto_resumed", "补货到账, 已自动恢复可售并读回确认"
+            elif (
+                before.status == ExecutionStatus.PAUSED
+                and not before.paused_by_inventory
+                and item.quantity > 0
+            ):
+                decision, message = "unchanged", "人工暂停保持不变, 库存规则不会自动恢复"
+            else:
+                decision, message = "unchanged", f"无需自动动作, 当前状态 {after.status.value}"
+            results.append(
+                InventoryBatchResult(
+                    sku=item.sku,
+                    quantity=item.quantity,
+                    decision=decision,
+                    execution_id=execution_id,
+                    execution_status=after.status,
+                    message=message,
+                )
+            )
+        return InventoryBatchResponse(actor=request.actor, results=results)
 
     @staticmethod
     def _rule_key(action: str, execution_id: str, observation_key: str) -> str:

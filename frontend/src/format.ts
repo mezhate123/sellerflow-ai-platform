@@ -5,6 +5,7 @@ import type {
   ExecutionStatus,
   ReviewEventType,
   TaskStatus,
+  InventoryBatchItem,
 } from "./types";
 
 /** 审核任务状态的中文名称. */
@@ -174,4 +175,25 @@ export function executionEventLabel(eventType: string): string {
     inventory_reported: "库存已上报并按规则评估",
   };
   return labels[eventType] ?? eventType;
+}
+
+/** 解析每行 `SKU,数量` 的库存清单, 支持英文逗号、中文逗号或制表符. */
+export function parseInventoryBatch(value: string): InventoryBatchItem[] {
+  const items: InventoryBatchItem[] = [];
+  const lines = value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  for (const [index, line] of lines.entries()) {
+    const parts = line.split(/[,，\t]/).map((part) => part.trim());
+    if (parts.length !== 2) {
+      throw new Error(`第 ${index + 1} 行格式错误, 应为 SKU,库存数量`);
+    }
+    const quantity = Number(parts[1]);
+    if (!parts[0] || !Number.isInteger(quantity) || quantity < 0) {
+      throw new Error(`第 ${index + 1} 行 SKU 或库存数量无效`);
+    }
+    items.push({ sku: parts[0], quantity });
+  }
+  if (items.length === 0) {
+    throw new Error("请至少输入一行库存清单");
+  }
+  return items;
 }

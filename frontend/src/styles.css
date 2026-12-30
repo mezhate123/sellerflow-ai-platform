@@ -1490,3 +1490,16 @@ button:disabled {
 .execution-timeline small { font-size: 11px; line-height: 1.5; color: #475467; }
 @media (max-width: 1050px) { .execution-layout, .execution-history-grid { grid-template-columns: 1fr; } .execution-submit-panel { align-items: flex-start; flex-direction: column; } .execution-submit-controls { justify-content: flex-start; } }
 @media (max-width: 760px) { .topbar { flex-wrap: wrap; } .primary-nav { order: 3; width: 100%; } .execution-hero, .execution-detail-head { flex-direction: column; } .execution-hero-right { align-items: flex-start; } }
+/* 批量库存导入面板. */
+.batch-inventory-panel { padding: 14px 18px; background: #fff; border: 1px solid var(--line); border-radius: 15px; }
+.batch-inventory-panel summary { font-size: 13px; font-weight: 750; color: #334155; cursor: pointer; }
+.batch-inventory-panel p { font-size: 11px; line-height: 1.6; color: var(--muted); }
+.batch-inventory-panel textarea { width: 100%; padding: 10px; font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; line-height: 1.6; border: 1px solid var(--line-strong); border-radius: 9px; }
+.batch-actions { display: flex; justify-content: flex-end; margin-top: 9px; }
+.batch-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 12px; }
+.batch-result { padding: 10px; background: #f8fafc; border: 1px solid var(--line); border-radius: 9px; }
+.batch-result strong { font-size: 11px; }
+.batch-result span { float: right; padding: 2px 6px; font-size: 10px; font-weight: 700; border-radius: 5px; background: #e2e8f0; }
+.batch-result p { margin: 6px 0 0; }
+.decision-auto_paused span, .decision-auto_resumed span { color: #047857; background: #d1fae5; }
+.decision-skipped span { color: #b42318; background: #fee2e2; }
