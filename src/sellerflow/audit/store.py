@@ -1,0 +1,278 @@
+"""基于现有 SQLite 审计表提供只读的统一检索."""
+
+import json
+import sqlite3
+from collections.abc import Generator
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Literal, cast
+
+from sellerflow.audit.models import AuditDomain, AuditEvent, AuditEventListResponse, AuditEventQuery
+
+# 三类事件使用同一组字段对齐. 库存上报的执行域副本会被排除, 统一归入 inventory, 避免重复计数.
+_UNIFIED_EVENTS_SQL = """
+SELECT
+    'review' AS domain,
+    e.id AS source_id,
+    e.event_type AS event_type,
+    e.actor AS actor,
+    e.occurred_at AS occurred_at,
+    'listing_task' AS resource_type,
+    e.task_id AS resource_id,
+    e.task_id AS listing_task_id,
+    COALESCE(t.product_name, t.sku) AS resource_name,
+    t.sku AS sku,
+    NULL AS external_id,
+    e.version AS version,
+    NULL AS quantity,
+    CASE e.event_type
+        WHEN 'created' THEN '创建审核任务'
+        WHEN 'draft_edited' THEN '保存人工修改草稿'
+        WHEN 'approved' THEN '审核通过并形成内部定稿'
+        WHEN 'returned' THEN '退回修改'
+        ELSE '审核事件'
+    END AS summary,
+    e.details_json AS raw_detail,
+    e.details_json || ' ' ||
+    CASE WHEN instr(e.details_json, '"title"') > 0 THEN '商品标题 ' ELSE '' END ||
+    CASE WHEN instr(e.details_json, '"key_points"') > 0 THEN '卖点 ' ELSE '' END ||
+    CASE WHEN instr(e.details_json, '"description"') > 0 THEN '商品描述 ' ELSE '' END ||
+    CASE WHEN instr(e.details_json, '"search_terms"') > 0 THEN '搜索关键词 ' ELSE '' END ||
+    CASE WHEN instr(e.details_json, '"attributes"') > 0 THEN '结构化属性 ' ELSE '' END
+        AS search_text
+FROM listing_task_events e
+JOIN listing_tasks t ON t.id = e.task_id
+
+UNION ALL
+
+SELECT
+    'execution' AS domain,
+    e.id AS source_id,
+    e.event_type AS event_type,
+    e.actor AS actor,
+    e.occurred_at AS occurred_at,
+    'platform_execution' AS resource_type,
+    e.execution_id AS resource_id,
+    pe.listing_task_id AS listing_task_id,
+    COALESCE(t.product_name, pe.sku) AS resource_name,
+    pe.sku AS sku,
+    pe.external_id AS external_id,
+    NULL AS version,
+    NULL AS quantity,
+    CASE e.event_type
+        WHEN 'submission_requested' THEN '提交已批准草稿'
+        WHEN 'submission_confirmed' THEN '模拟平台提交已确认'
+        WHEN 'submission_failed' THEN '模拟平台提交失败'
+        WHEN 'submission_unknown' THEN '模拟平台提交结果未知'
+        WHEN 'pause_requested' THEN '请求暂停商品'
+        WHEN 'pause_confirmed' THEN '商品暂停已确认'
+        WHEN 'pause_failed' THEN '商品暂停失败'
+        WHEN 'pause_unknown' THEN '商品暂停结果未知'
+        WHEN 'resume_requested' THEN '请求恢复商品'
+        WHEN 'resume_confirmed' THEN '商品恢复已确认'
+        WHEN 'resume_failed' THEN '商品恢复失败'
+        WHEN 'resume_unknown' THEN '商品恢复结果未知'
+        WHEN 'reconciliation_started' THEN '开始结果对账'
+        WHEN 'reconciliation_deferred' THEN '结果对账暂未完成'
+        WHEN 'reconciliation_completed' THEN '结果对账完成'
+        ELSE '平台执行事件'
+    END AS summary,
+    e.detail AS raw_detail,
+    COALESCE(e.detail, '') AS search_text
+FROM execution_events e
+JOIN platform_executions pe ON pe.id = e.execution_id
+LEFT JOIN listing_tasks t ON t.id = pe.listing_task_id
+WHERE e.event_type != 'inventory_reported'
+
+UNION ALL
+
+SELECT
+    'inventory' AS domain,
+    i.id AS source_id,
+    'inventory_reported' AS event_type,
+    i.actor AS actor,
+    i.created_at AS occurred_at,
+    'platform_execution' AS resource_type,
+    i.execution_id AS resource_id,
+    pe.listing_task_id AS listing_task_id,
+    COALESCE(t.product_name, pe.sku) AS resource_name,
+    pe.sku AS sku,
+    pe.external_id AS external_id,
+    NULL AS version,
+    i.quantity AS quantity,
+    '上报库存' AS summary,
+    NULL AS raw_detail,
+    CAST(i.quantity AS TEXT) AS search_text
+FROM inventory_observations i
+JOIN platform_executions pe ON pe.id = i.execution_id
+LEFT JOIN listing_tasks t ON t.id = pe.listing_task_id
+"""
+
+_DRAFT_FIELD_LABELS = {
+    "title": "商品标题",
+    "key_points": "卖点",
+    "description": "商品描述",
+    "search_terms": "搜索关键词",
+    "attributes": "结构化属性",
+}
+
+
+class AuditStore:
+    """以只读连接检索审核、执行和库存事件, 不从展示层反写业务表."""
+
+    def __init__(self, database_path: Path) -> None:
+        self._database_path = database_path
+
+    @contextmanager
+    def _connection(self) -> Generator[sqlite3.Connection, None, None]:
+        """打开禁止写入的 SQLite 连接, 让审计查询无法误改原始证据."""
+        connection = sqlite3.connect(self._database_path, timeout=5.0, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA query_only = ON")
+        try:
+            yield connection
+        finally:
+            connection.close()
+
+    def list_events(self, query: AuditEventQuery) -> AuditEventListResponse:
+        """按筛选条件统一排序和分页, 总数与列表在同一数据库快照式查询流程内计算."""
+        where_sql, parameters = self._where(query)
+        with self._connection() as connection:
+            count_row = connection.execute(
+                # 联合查询和条件片段均为本模块常量, 用户值只通过占位符绑定.
+                f"SELECT COUNT(*) AS total FROM ({_UNIFIED_EVENTS_SQL}) AS events {where_sql}",  # noqa: S608
+                parameters,
+            ).fetchone()
+            rows = connection.execute(
+                # 排序字段固定, 动态部分只来自白名单条件构造, 不接收原始 SQL 文本.
+                f"""
+                SELECT * FROM ({_UNIFIED_EVENTS_SQL}) AS events
+                {where_sql}
+                ORDER BY occurred_at DESC, domain ASC, source_id DESC
+                LIMIT ? OFFSET ?
+                """,  # noqa: S608
+                [*parameters, query.limit, query.offset],
+            ).fetchall()
+        total = int(count_row["total"]) if count_row is not None else 0
+        return AuditEventListResponse(
+            items=[self._build_event(row) for row in rows],
+            total=total,
+            limit=query.limit,
+            offset=query.offset,
+        )
+
+    @staticmethod
+    def _where(query: AuditEventQuery) -> tuple[str, list[object]]:
+        """构造参数化筛选条件; LIKE 通配符会被转义, 用户输入不能改变 SQL 结构."""
+        clauses: list[str] = []
+        parameters: list[object] = []
+        if query.domain is not None:
+            clauses.append("domain = ?")
+            parameters.append(query.domain.value)
+        if query.event_type is not None:
+            clauses.append("event_type = ?")
+            parameters.append(query.event_type)
+        if query.actor is not None:
+            clauses.append("LOWER(actor) LIKE LOWER(?) ESCAPE '\\'")
+            parameters.append(_contains_pattern(query.actor))
+        if query.occurred_from is not None:
+            clauses.append("occurred_at >= ?")
+            parameters.append(query.occurred_from.isoformat())
+        if query.occurred_to is not None:
+            clauses.append("occurred_at <= ?")
+            parameters.append(query.occurred_to.isoformat())
+        if query.q is not None:
+            searched_columns = (
+                "actor",
+                "event_type",
+                "summary",
+                "search_text",
+                "resource_id",
+                "listing_task_id",
+                "resource_name",
+                "sku",
+                "external_id",
+                "CAST(quantity AS TEXT)",
+            )
+            clauses.append(
+                "("
+                + " OR ".join(
+                    f"LOWER(COALESCE({column}, '')) LIKE LOWER(?) ESCAPE '\\'"
+                    for column in searched_columns
+                )
+                + ")"
+            )
+            pattern = _contains_pattern(query.q)
+            parameters.extend([pattern] * len(searched_columns))
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_sql, parameters
+
+    @staticmethod
+    def _build_event(row: sqlite3.Row) -> AuditEvent:
+        """把三类原始事件转换成统一模型, 并生成运营可读摘要与详情."""
+        domain = AuditDomain(str(row["domain"]))
+        event_type = str(row["event_type"])
+        raw_detail = str(row["raw_detail"]) if row["raw_detail"] is not None else None
+        detail = (
+            AuditStore._review_detail(event_type, raw_detail)
+            if domain is AuditDomain.REVIEW
+            else raw_detail
+        )
+        quantity = int(row["quantity"]) if row["quantity"] is not None else None
+        if domain is AuditDomain.INVENTORY:
+            detail = f"库存数量: {quantity}"
+        occurred_at = row["occurred_at"]
+        resource_type = cast(
+            Literal["listing_task", "platform_execution"], str(row["resource_type"])
+        )
+        return AuditEvent(
+            id=f"{domain.value}:{row['source_id']}",
+            domain=domain,
+            event_type=event_type,
+            actor=str(row["actor"]),
+            occurred_at=datetime.fromisoformat(str(occurred_at)),
+            resource_type=resource_type,
+            resource_id=str(row["resource_id"]),
+            listing_task_id=(
+                str(row["listing_task_id"]) if row["listing_task_id"] is not None else None
+            ),
+            resource_name=str(row["resource_name"]),
+            sku=str(row["sku"]) if row["sku"] is not None else None,
+            external_id=(str(row["external_id"]) if row["external_id"] is not None else None),
+            version=int(row["version"]) if row["version"] is not None else None,
+            quantity=quantity,
+            summary=str(row["summary"]),
+            detail=detail,
+        )
+
+    @staticmethod
+    def _review_detail(event_type: str, raw_detail: str | None) -> str | None:
+        """把审核事件 JSON 转成可读详情; 旧记录格式异常时保留空值而不破坏整页查询."""
+        if raw_detail is None:
+            return None
+        try:
+            parsed_details: object = json.loads(raw_detail)
+        except (json.JSONDecodeError, TypeError):
+            return None
+        if not isinstance(parsed_details, dict):
+            return None
+        details = cast(dict[str, object], parsed_details)
+        if event_type == "draft_edited":
+            changed = details.get("changed_fields")
+            if isinstance(changed, list):
+                raw_fields = cast(list[object], changed)
+                fields = [
+                    _DRAFT_FIELD_LABELS.get(str(field), str(field))
+                    for field in raw_fields
+                    if isinstance(field, str)
+                ]
+                return f"修改字段: {'、'.join(fields)}" if fields else "本次保存未改变草稿字段"
+        comment = details.get("comment")
+        return str(comment) if isinstance(comment, str) and comment else None
+
+
+def _contains_pattern(value: str) -> str:
+    """转义 LIKE 通配符, 让关键词中的 % 和下划线按普通字符搜索."""
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"

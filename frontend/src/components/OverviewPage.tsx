@@ -13,12 +13,14 @@ interface OverviewPageProps {
   onOpenExecutions: () => void;
   /** 跳转到库存中心. */
   onOpenInventory: () => void;
+  /** 跳转到跨领域只读审计中心. */
+  onOpenAudit: () => void;
 }
 
 const ATTENTION_STATUSES = new Set(["submitting", "pausing", "resuming", "reconciling", "failed"]);
 
 /** 展示端到端运营流程、关键数量和需要处理的异常. */
-export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInventory }: OverviewPageProps) {
+export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInventory, onOpenAudit }: OverviewPageProps) {
   const [tasks, setTasks] = useState<ListingTaskSummary[]>([]);
   const [executions, setExecutions] = useState<ExecutionDetail[]>([]);
   const [loading, setLoading] = useState(true);
@@ -66,6 +68,7 @@ export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInv
         </div>
         <div className="overview-hero-actions">
           <span className="sandbox-banner">当前执行：SANDBOX 模拟平台</span>
+          <button className="secondary-button" type="button" onClick={onOpenAudit}>打开审计中心</button>
           <button className="secondary-button" type="button" onClick={() => void load()} disabled={loading}>
             {loading ? "刷新中…" : "刷新数据"}
           </button>
