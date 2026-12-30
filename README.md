@@ -68,6 +68,12 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 
 待审核任务可以保存修改、通过或退回；通过和退回后任务关闭，重复审核或继续修改返回 HTTP 409。审核通过只记录内部审核结论和定稿版本，不调用任何电商平台。数据库默认保存在 `data/sellerflow.db`，可通过 `SELLERFLOW_DATABASE_PATH` 修改；`data/` 已被 Git 忽略。
 
+## 平台执行沙箱
+
+审核通过后，当前版本可以把内部定稿提交到受控的内存模拟平台，练习真实执行链路，不会连接任何真实店铺。核心保证是先持久化本地意图再调用适配器、幂等键防重复、写后确认、未知结果先对账，以及完整审计事件。
+
+执行接口位于 `/api/v1/executions`：`POST /listings` 提交已批准草稿，`GET` 查询列表，`GET /{id}` 查看详情，`POST /{id}/pause`、`/resume` 和 `/reconcile` 分别暂停、恢复与对账。请求必须携带 `idempotency_key` 和 `actor`。当前 `platform` 只接受 `sandbox`；模拟平台状态仅保存在进程内存，服务重启后不保留外部商品，执行任务与审计仍保存在 SQLite。
+
 ## 运营审核工作台
 
 `frontend/` 是面向运营人员的 React + TypeScript 内部工作台，提供：

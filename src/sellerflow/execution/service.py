@@ -1,0 +1,303 @@
+"""编排平台执行: 审核校验、意图持久化、适配器调用、结果确认和对账."""
+
+from sellerflow.execution.errors import (
+    IdempotencyConflictError,
+    InvalidExecutionStateError,
+    PlatformDefinitiveError,
+)
+from sellerflow.execution.models import (
+    ExecutionActionRequest,
+    ExecutionActionStatus,
+    ExecutionActionType,
+    ExecutionDetail,
+    ExecutionListResponse,
+    ExecutionStatus,
+    SubmitListingRequest,
+)
+from sellerflow.execution.sandbox import PlatformAdapter
+from sellerflow.execution.store import ExecutionStore
+from sellerflow.listing.task_models import ListingTaskStatus
+from sellerflow.listing.task_store import ReviewTaskStore
+
+
+class PlatformExecutionService:
+    """把已批准草稿转换成可审计、幂等且可对账的平台命令."""
+
+    def __init__(
+        self,
+        task_store: ReviewTaskStore,
+        execution_store: ExecutionStore,
+        adapter: PlatformAdapter,
+    ) -> None:
+        self._tasks = task_store
+        self._store = execution_store
+        self._adapter = adapter
+
+    def list_executions(self, limit: int, offset: int) -> ExecutionListResponse:
+        """返回执行任务列表, 便于运营查看平台真实状态."""
+        return self._store.list_executions(limit=limit, offset=offset)
+
+    def get_execution(self, execution_id: str) -> ExecutionDetail:
+        """读取单条执行任务、动作历史和审计事件."""
+        return self._store.get_execution(execution_id)
+
+    async def submit_listing(self, request: SubmitListingRequest) -> ExecutionDetail:
+        """将审核通过的草稿提交到指定平台, 重复幂等键不会产生第二次外部写入."""
+        existing = self._store.get_by_submission_key(request.idempotency_key)
+        if existing is not None:
+            if existing.listing_task_id != request.listing_task_id:
+                raise IdempotencyConflictError("提交幂等键已用于其他审核任务")
+            return existing
+
+        task = self._tasks.get_task(request.listing_task_id)
+        if task.status != ListingTaskStatus.APPROVED or task.approved_version is None:
+            raise InvalidExecutionStateError("只有审核通过并形成内部定稿的任务才能提交到平台")
+
+        execution_id, action_id = self._store.create_execution(
+            listing_task_id=task.id,
+            listing_version=task.approved_version,
+            sku=task.sku,
+            platform=request.platform,
+            idempotency_key=request.idempotency_key,
+            actor=request.actor,
+        )
+        try:
+            # 外部调用只有参数准备完成且本地意图已经提交后才发生.
+            receipt = await self._adapter.submit_listing(
+                operation_key=execution_id,
+                sku=task.sku,
+                title=task.draft.title.text,
+            )
+        except PlatformDefinitiveError as exc:
+            return self._store.finish_action(
+                execution_id=execution_id,
+                action_id=action_id,
+                status=ExecutionStatus.FAILED,
+                action_status=ExecutionActionStatus.FAILED,
+                event_type="submission_failed",
+                actor=request.actor,
+                detail=f"平台明确拒绝: {exc}",
+                last_error=str(exc),
+            )
+        except Exception:
+            # 超时、断线或未知异常都可能发生在平台落库之后, 绝不能盲目重试提交.
+            return self._store.finish_action(
+                execution_id=execution_id,
+                action_id=action_id,
+                status=ExecutionStatus.RECONCILING,
+                action_status=ExecutionActionStatus.UNKNOWN,
+                event_type="submission_unknown",
+                actor=request.actor,
+                detail="平台结果未知, 等待对账后再决定是否重试",
+                last_error="平台响应超时或连接中断, 结果待对账",
+            )
+        return self._store.finish_action(
+            execution_id=execution_id,
+            action_id=action_id,
+            status=ExecutionStatus.ACTIVE,
+            action_status=ExecutionActionStatus.SUCCEEDED,
+            event_type="submission_confirmed",
+            actor=request.actor,
+            detail=f"平台已确认 active, 外部编号 {receipt.external_id}",
+            external_id=receipt.external_id,
+        )
+
+    async def pause_listing(
+        self, execution_id: str, request: ExecutionActionRequest
+    ) -> ExecutionDetail:
+        """暂停已上架商品; 已暂停时直接返回幂等结果."""
+        existing = self._idempotent_result(execution_id, ExecutionActionType.PAUSE, request)
+        if existing is not None:
+            return existing
+        detail = self._store.get_execution(execution_id)
+        if detail.status == ExecutionStatus.PAUSED:
+            return detail
+        external_id = self._require_external_id(detail)
+        action_id = self._store.begin_action(
+            execution_id=execution_id,
+            action_type=ExecutionActionType.PAUSE,
+            idempotency_key=request.idempotency_key,
+            actor=request.actor,
+            allowed_status=ExecutionStatus.ACTIVE,
+            next_status=ExecutionStatus.PAUSING,
+            event_type="pause_requested",
+            detail="运营请求暂停平台商品",
+        )
+        try:
+            receipt = await self._adapter.pause_listing(external_id)
+        except PlatformDefinitiveError as exc:
+            return self._store.finish_action(
+                execution_id=execution_id,
+                action_id=action_id,
+                status=ExecutionStatus.ACTIVE,
+                action_status=ExecutionActionStatus.FAILED,
+                event_type="pause_failed",
+                actor=request.actor,
+                detail=f"暂停被明确拒绝: {exc}",
+                last_error=str(exc),
+            )
+        except Exception:
+            return self._store.finish_action(
+                execution_id=execution_id,
+                action_id=action_id,
+                status=ExecutionStatus.RECONCILING,
+                action_status=ExecutionActionStatus.UNKNOWN,
+                event_type="pause_unknown",
+                actor=request.actor,
+                detail="暂停结果未知, 等待读回平台状态",
+                last_error="平台响应超时或连接中断, 结果待对账",
+            )
+        return self._store.finish_action(
+            execution_id=execution_id,
+            action_id=action_id,
+            status=ExecutionStatus.PAUSED,
+            action_status=ExecutionActionStatus.SUCCEEDED,
+            event_type="pause_confirmed",
+            actor=request.actor,
+            detail=f"平台已确认 {receipt.state}, 外部编号 {receipt.external_id}",
+        )
+
+    async def resume_listing(
+        self, execution_id: str, request: ExecutionActionRequest
+    ) -> ExecutionDetail:
+        """恢复已暂停商品; 已 active 时直接返回幂等结果."""
+        existing = self._idempotent_result(execution_id, ExecutionActionType.RESUME, request)
+        if existing is not None:
+            return existing
+        detail = self._store.get_execution(execution_id)
+        if detail.status == ExecutionStatus.ACTIVE:
+            return detail
+        external_id = self._require_external_id(detail)
+        action_id = self._store.begin_action(
+            execution_id=execution_id,
+            action_type=ExecutionActionType.RESUME,
+            idempotency_key=request.idempotency_key,
+            actor=request.actor,
+            allowed_status=ExecutionStatus.PAUSED,
+            next_status=ExecutionStatus.RESUMING,
+            event_type="resume_requested",
+            detail="运营请求恢复平台商品",
+        )
+        try:
+            receipt = await self._adapter.resume_listing(external_id)
+        except PlatformDefinitiveError as exc:
+            return self._store.finish_action(
+                execution_id=execution_id,
+                action_id=action_id,
+                status=ExecutionStatus.PAUSED,
+                action_status=ExecutionActionStatus.FAILED,
+                event_type="resume_failed",
+                actor=request.actor,
+                detail=f"恢复被明确拒绝: {exc}",
+                last_error=str(exc),
+            )
+        except Exception:
+            return self._store.finish_action(
+                execution_id=execution_id,
+                action_id=action_id,
+                status=ExecutionStatus.RECONCILING,
+                action_status=ExecutionActionStatus.UNKNOWN,
+                event_type="resume_unknown",
+                actor=request.actor,
+                detail="恢复结果未知, 等待读回平台状态",
+                last_error="平台响应超时或连接中断, 结果待对账",
+            )
+        return self._store.finish_action(
+            execution_id=execution_id,
+            action_id=action_id,
+            status=ExecutionStatus.ACTIVE,
+            action_status=ExecutionActionStatus.SUCCEEDED,
+            event_type="resume_confirmed",
+            actor=request.actor,
+            detail=f"平台已确认 {receipt.state}, 外部编号 {receipt.external_id}",
+        )
+
+    async def reconcile(
+        self, execution_id: str, request: ExecutionActionRequest
+    ) -> ExecutionDetail:
+        """对提交、暂停、恢复或中断中的命令读回平台真实状态."""
+        existing = self._idempotent_result(execution_id, ExecutionActionType.RECONCILE, request)
+        if existing is not None:
+            return existing
+        detail = self._store.get_execution(execution_id)
+        uncertain = {
+            ExecutionStatus.SUBMITTING,
+            ExecutionStatus.PAUSING,
+            ExecutionStatus.RESUMING,
+            ExecutionStatus.RECONCILING,
+        }
+        if detail.status not in uncertain:
+            raise InvalidExecutionStateError(
+                f"执行任务当前状态为 {detail.status.value}, 不需要对账"
+            )
+        action_id = self._store.begin_action(
+            execution_id=execution_id,
+            action_type=ExecutionActionType.RECONCILE,
+            idempotency_key=request.idempotency_key,
+            actor=request.actor,
+            allowed_status=detail.status,
+            next_status=ExecutionStatus.RECONCILING,
+            event_type="reconciliation_started",
+            detail="开始向平台读回真实状态",
+        )
+        try:
+            observation = await self._adapter.get_listing_state(
+                operation_key=execution_id,
+                external_id=detail.external_id,
+            )
+        except Exception as exc:
+            return self._store.finish_action(
+                execution_id=execution_id,
+                action_id=action_id,
+                status=ExecutionStatus.RECONCILING,
+                action_status=ExecutionActionStatus.UNKNOWN,
+                event_type="reconciliation_deferred",
+                actor=request.actor,
+                detail="平台仍无法读取, 保持待对账状态",
+                last_error=str(exc),
+            )
+        if not observation.exists or observation.external_id is None or observation.state is None:
+            return self._store.finish_action(
+                execution_id=execution_id,
+                action_id=action_id,
+                status=ExecutionStatus.FAILED,
+                action_status=ExecutionActionStatus.SUCCEEDED,
+                event_type="reconciliation_completed",
+                actor=request.actor,
+                detail="平台确认不存在对应商品, 执行任务标记失败",
+            )
+        reconciled_status = (
+            ExecutionStatus.ACTIVE if observation.state == "active" else ExecutionStatus.PAUSED
+        )
+        return self._store.finish_action(
+            execution_id=execution_id,
+            action_id=action_id,
+            status=reconciled_status,
+            action_status=ExecutionActionStatus.SUCCEEDED,
+            event_type="reconciliation_completed",
+            actor=request.actor,
+            detail=f"对账确认平台状态为 {observation.state}, 外部编号 {observation.external_id}",
+            external_id=observation.external_id,
+        )
+
+    def _idempotent_result(
+        self,
+        execution_id: str,
+        action_type: ExecutionActionType,
+        request: ExecutionActionRequest,
+    ) -> ExecutionDetail | None:
+        """检查动作幂等键, 同键同任务直接返回当前结果, 跨任务使用则拒绝."""
+        identity = self._store.get_action_identity(request.idempotency_key)
+        if identity is None:
+            return None
+        existing_execution_id, existing_type = identity
+        if existing_execution_id != execution_id or existing_type is not action_type:
+            raise IdempotencyConflictError("幂等键已用于其他执行任务或动作")
+        return self._store.get_execution(execution_id)
+
+    @staticmethod
+    def _require_external_id(detail: ExecutionDetail) -> str:
+        """暂停和恢复必须已有平台外部编号, 否则拒绝调用适配器."""
+        if detail.external_id is None:
+            raise InvalidExecutionStateError("执行任务尚无平台外部编号, 不能执行该动作")
+        return detail.external_id

@@ -1,0 +1,392 @@
+"""平台执行任务、幂等动作和审计事件的 SQLite 持久化."""
+
+import sqlite3
+from collections.abc import Generator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+from sellerflow.execution.errors import (
+    ExecutionNotFoundError,
+    IdempotencyConflictError,
+    InvalidExecutionStateError,
+)
+from sellerflow.execution.models import (
+    ExecutionActionRecord,
+    ExecutionActionStatus,
+    ExecutionActionType,
+    ExecutionAuditEvent,
+    ExecutionDetail,
+    ExecutionListResponse,
+    ExecutionStatus,
+)
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS platform_executions (
+    id TEXT PRIMARY KEY,
+    listing_task_id TEXT NOT NULL,
+    listing_version INTEGER NOT NULL,
+    sku TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    external_id TEXT,
+    status TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    last_error TEXT,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS execution_actions (
+    id TEXT PRIMARY KEY,
+    execution_id TEXT NOT NULL,
+    action_type TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (execution_id) REFERENCES platform_executions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS execution_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    execution_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    detail TEXT,
+    FOREIGN KEY (execution_id) REFERENCES platform_executions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_platform_executions_updated
+    ON platform_executions(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_execution_actions_execution
+    ON execution_actions(execution_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_execution_events_execution
+    ON execution_events(execution_id, id);
+"""
+
+
+def _now() -> str:
+    """返回统一带时区的 UTC 时间字符串."""
+    return datetime.now(UTC).isoformat()
+
+
+class ExecutionStore:
+    """保存本地执行意图、每个幂等动作和不可变审计事件."""
+
+    def __init__(self, database_path: Path) -> None:
+        self._database_path = database_path
+
+    @property
+    def database_path(self) -> Path:
+        """返回数据库路径供测试和运行手册确认存储位置."""
+        return self._database_path
+
+    @contextmanager
+    def _connection(self) -> Generator[sqlite3.Connection, None, None]:
+        """打开连接并确保执行相关表存在."""
+        self._database_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self._database_path, timeout=5.0, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            connection.executescript(_SCHEMA)
+            yield connection
+        finally:
+            connection.close()
+
+    @contextmanager
+    def _transaction(self) -> Generator[sqlite3.Connection, None, None]:
+        """写操作使用立即事务, 保证状态、动作和事件原子提交."""
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                yield connection
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+            else:
+                connection.execute("COMMIT")
+
+    def get_by_submission_key(self, idempotency_key: str) -> ExecutionDetail | None:
+        """按提交幂等键查询已有执行任务, 用于重复请求直接返回原结果."""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT id FROM platform_executions WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+        return self.get_execution(str(row["id"])) if row is not None else None
+
+    def get_action_identity(self, idempotency_key: str) -> tuple[str, ExecutionActionType] | None:
+        """返回幂等键已绑定的执行任务与动作类型, 冲突时由服务层拒绝."""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT execution_id, action_type FROM execution_actions WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return str(row["execution_id"]), ExecutionActionType(str(row["action_type"]))
+
+    def create_execution(
+        self,
+        *,
+        listing_task_id: str,
+        listing_version: int,
+        sku: str,
+        platform: str,
+        idempotency_key: str,
+        actor: str,
+    ) -> tuple[str, str]:
+        """在调用平台前先持久化提交意图和待执行动作, 返回执行编号与动作编号."""
+        execution_id = str(uuid4())
+        action_id = str(uuid4())
+        now = _now()
+        with self._transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO platform_executions (
+                    id, listing_task_id, listing_version, sku, platform, status,
+                    actor, idempotency_key, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    execution_id,
+                    listing_task_id,
+                    listing_version,
+                    sku,
+                    platform,
+                    ExecutionStatus.SUBMITTING.value,
+                    actor,
+                    idempotency_key,
+                    now,
+                    now,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO execution_actions (
+                    id, execution_id, action_type, idempotency_key, status, actor,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    action_id,
+                    execution_id,
+                    ExecutionActionType.SUBMIT.value,
+                    idempotency_key,
+                    ExecutionActionStatus.PENDING.value,
+                    actor,
+                    now,
+                    now,
+                ),
+            )
+            self._insert_event(
+                connection,
+                execution_id,
+                "submission_requested",
+                actor,
+                now,
+                f"提交已批准草稿版本 v{listing_version} 到 {platform}",
+            )
+        return execution_id, action_id
+
+    def begin_action(
+        self,
+        *,
+        execution_id: str,
+        action_type: ExecutionActionType,
+        idempotency_key: str,
+        actor: str,
+        allowed_status: ExecutionStatus,
+        next_status: ExecutionStatus,
+        event_type: str,
+        detail: str,
+    ) -> str:
+        """校验状态并在外部调用前持久化动作意图和中间状态."""
+        action_id = str(uuid4())
+        now = _now()
+        with self._transaction() as connection:
+            row = self._fetch_row(connection, execution_id)
+            current = ExecutionStatus(str(row["status"]))
+            if current is not allowed_status:
+                raise InvalidExecutionStateError(
+                    f"执行任务当前状态为 {current.value}, 不允许 {action_type.value}"
+                )
+            existing = connection.execute(
+                "SELECT execution_id, action_type FROM execution_actions WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            if existing is not None:
+                if (
+                    str(existing["execution_id"]) != execution_id
+                    or str(existing["action_type"]) != action_type.value
+                ):
+                    raise IdempotencyConflictError("幂等键已用于其他执行任务或动作")
+                return str(existing["id"])
+            connection.execute(
+                """
+                INSERT INTO execution_actions (
+                    id, execution_id, action_type, idempotency_key, status, actor,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    action_id,
+                    execution_id,
+                    action_type.value,
+                    idempotency_key,
+                    ExecutionActionStatus.PENDING.value,
+                    actor,
+                    now,
+                    now,
+                ),
+            )
+            connection.execute(
+                "UPDATE platform_executions SET status = ?, updated_at = ? WHERE id = ?",
+                (next_status.value, now, execution_id),
+            )
+            self._insert_event(connection, execution_id, event_type, actor, now, detail)
+        return action_id
+
+    def finish_action(
+        self,
+        *,
+        execution_id: str,
+        action_id: str,
+        status: ExecutionStatus,
+        action_status: ExecutionActionStatus,
+        event_type: str,
+        actor: str,
+        detail: str | None,
+        external_id: str | None = None,
+        last_error: str | None = None,
+    ) -> ExecutionDetail:
+        """在一次事务中写入外部结果、动作状态、任务状态和审计事件."""
+        now = _now()
+        with self._transaction() as connection:
+            self._fetch_row(connection, execution_id)
+            connection.execute(
+                "UPDATE execution_actions SET status = ?, error = ?, updated_at = ? WHERE id = ?",
+                (action_status.value, last_error, now, action_id),
+            )
+            connection.execute(
+                """
+                UPDATE platform_executions
+                SET status = ?, external_id = COALESCE(?, external_id), last_error = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (status.value, external_id, last_error, now, execution_id),
+            )
+            self._insert_event(connection, execution_id, event_type, actor, now, detail)
+        return self.get_execution(execution_id)
+
+    def get_execution(self, execution_id: str) -> ExecutionDetail:
+        """读取执行任务、动作历史和事件时间线."""
+        with self._connection() as connection:
+            row = self._fetch_row(connection, execution_id)
+            action_rows = connection.execute(
+                """
+                SELECT id, action_type, idempotency_key, status, actor, error,
+                       created_at, updated_at
+                FROM execution_actions WHERE execution_id = ? ORDER BY created_at, id
+                """,
+                (execution_id,),
+            ).fetchall()
+            event_rows = connection.execute(
+                """
+                SELECT id, event_type, actor, occurred_at, detail
+                FROM execution_events WHERE execution_id = ? ORDER BY id
+                """,
+                (execution_id,),
+            ).fetchall()
+        actions = [
+            ExecutionActionRecord(
+                id=str(item["id"]),
+                action_type=ExecutionActionType(str(item["action_type"])),
+                idempotency_key=str(item["idempotency_key"]),
+                status=ExecutionActionStatus(str(item["status"])),
+                actor=str(item["actor"]),
+                error=str(item["error"]) if item["error"] is not None else None,
+                created_at=datetime.fromisoformat(str(item["created_at"])),
+                updated_at=datetime.fromisoformat(str(item["updated_at"])),
+            )
+            for item in action_rows
+        ]
+        events = [
+            ExecutionAuditEvent(
+                id=int(item["id"]),
+                event_type=str(item["event_type"]),
+                actor=str(item["actor"]),
+                occurred_at=datetime.fromisoformat(str(item["occurred_at"])),
+                detail=str(item["detail"]) if item["detail"] is not None else None,
+            )
+            for item in event_rows
+        ]
+        return ExecutionDetail(
+            id=str(row["id"]),
+            listing_task_id=str(row["listing_task_id"]),
+            listing_version=int(row["listing_version"]),
+            sku=str(row["sku"]),
+            platform=str(row["platform"]),
+            external_id=str(row["external_id"]) if row["external_id"] is not None else None,
+            status=ExecutionStatus(str(row["status"])),
+            actor=str(row["actor"]),
+            last_error=str(row["last_error"]) if row["last_error"] is not None else None,
+            created_at=datetime.fromisoformat(str(row["created_at"])),
+            updated_at=datetime.fromisoformat(str(row["updated_at"])),
+            actions=actions,
+            events=events,
+        )
+
+    def list_executions(self, limit: int, offset: int) -> ExecutionListResponse:
+        """分页返回执行任务, 最近更新的任务排在前面."""
+        with self._connection() as connection:
+            count_row = connection.execute(
+                "SELECT COUNT(*) AS total FROM platform_executions"
+            ).fetchone()
+            rows = connection.execute(
+                "SELECT id FROM platform_executions "
+                "ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+        total = int(count_row["total"]) if count_row is not None else 0
+        return ExecutionListResponse(
+            items=[self.get_execution(str(row["id"])) for row in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    @staticmethod
+    def _fetch_row(connection: sqlite3.Connection, execution_id: str) -> sqlite3.Row:
+        """读取执行主记录, 不存在时抛出带编号的业务异常."""
+        row = connection.execute(
+            "SELECT * FROM platform_executions WHERE id = ?", (execution_id,)
+        ).fetchone()
+        if row is None:
+            raise ExecutionNotFoundError(f"平台执行任务 {execution_id} 不存在")
+        return row
+
+    @staticmethod
+    def _insert_event(
+        connection: sqlite3.Connection,
+        execution_id: str,
+        event_type: str,
+        actor: str,
+        occurred_at: str,
+        detail: str | None,
+    ) -> None:
+        """在当前事务中追加审计事件, 禁止后续更新或删除."""
+        connection.execute(
+            """
+            INSERT INTO execution_events (execution_id, event_type, actor, occurred_at, detail)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (execution_id, event_type, actor, occurred_at, detail),
+        )
