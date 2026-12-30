@@ -23,6 +23,9 @@ RUN groupadd --gid 10001 sellerflow \
        --shell /usr/sbin/nologin sellerflow
 WORKDIR /app
 COPY --from=builder --chown=sellerflow:sellerflow /app/.venv /app/.venv
+# Compose 连接 PostgreSQL 时在启动 API 前执行版本化迁移; 独立 SQLite 容器仍沿用原 CMD.
+COPY --chown=sellerflow:sellerflow alembic.ini ./
+COPY --chown=sellerflow:sellerflow migrations ./migrations
 USER sellerflow
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

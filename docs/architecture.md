@@ -68,8 +68,9 @@ flowchart LR
 | `api/inventory_rules.py` | 提供规则当前配置、版本历史和追加版本接口 |
 | `auth/store.py`、`auth/password.py` | scrypt 密码哈希、本地用户、会话签发/撤销与过期检查 |
 | `auth/access.py`、`api/auth.py` | Cookie 与 CSRF 认证依赖、四角色权限矩阵、登录/会话/注销接口 |
-| `database.py` | 统一 SQLite/PostgreSQL 连接入口、审计只读连接和受控方言转换 |
+| `database.py` | 统一 SQLite/PostgreSQL 连接入口、psycopg 读写/只读连接池和受控方言转换 |
 | `sqlite_to_postgres.py` | 固定表清单、单事务、序列同步和逐表行数校验的一次性迁移工具 |
+| `alembic.ini`、`migrations/` | PostgreSQL 版本化 DDL、基线升级/降级和后续 schema revision |
 
 依赖库中已经声明 `structlog` 和 OpenTelemetry，但当前业务代码尚未接入结构化日志和链路追踪；目前主要使用 Uvicorn 默认访问日志，这是生产化前需要补齐的内容。
 

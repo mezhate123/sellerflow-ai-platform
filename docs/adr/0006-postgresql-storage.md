@@ -10,9 +10,11 @@
 - 通过 `SELLERFLOW_DATABASE_URL` 配置目标；设置时全部领域存储使用同一个 PostgreSQL，未设置时保留 SQLite 作为测试和兼容后端。
 - 引入 psycopg 3，并用 `database.py` 统一连接、只读审计连接和少量方言转换。该适配器让现有确定性 SQL 和事务语义逐步迁移，不引入 ORM 重写。
 - 提供 `sellerflow.sqlite_to_postgres` 一次性工具，固定表清单、单事务复制、保留自增序列并逐表核对；目标非空时拒绝覆盖。
+- 使用 Alembic 管理 PostgreSQL 版本化 DDL；首个 revision 以 `IF NOT EXISTS` 建立既有完整基线，Compose 中 API 启动前执行 `alembic upgrade head`。
+- 使用 psycopg_pool 提供进程内读写和独立只读连接池；读写池最多 10 个、只读池最多 5 个连接，事务结束归还。
 
 ## 结果与限制
 
 现有的 4 个审核任务、版本、执行、库存、审计和本地管理员已真实迁入 PostgreSQL，并通过正式应用入口完成登录、读取和注销验证。普通 CI 继续使用临时 SQLite；`tests/test_postgres_integration.py` 在显式提供隔离 PostgreSQL 时运行。
 
-当前建表仍由各领域 `CREATE TABLE IF NOT EXISTS` 初始化，尚无 Alembic 等版本化 DDL 迁移、连接池、自动备份、恢复演练和生产 TLS。这个兼容适配层适合当前仍在迭代的 schema；每次生产结构变更前必须先建立正式迁移工具，不能把本次接入称为生产数据库硬化完成。
+业务存储仍保留 `CREATE TABLE IF NOT EXISTS` 供 SQLite 测试和兼容，但 PostgreSQL 正式结构变更统一通过 Alembic。首个迁移已验证空库升级、完整降级和再次升级；连接复用由真实 PostgreSQL 全链路测试覆盖。尚无自动备份、恢复演练和生产 TLS，不能把本次接入称为生产数据库硬化全部完成。
