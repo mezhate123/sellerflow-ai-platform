@@ -18,6 +18,7 @@ import {
   executionEventLabel,
   executionStatusLabel,
   formatDateTime,
+  isPausedByInventory,
   parseInventoryBatch,
 } from "../format";
 import type { ExecutionDetail, ExecutionStatus, InventoryBatchResult, ListingTaskSummary } from "../types";
@@ -184,7 +185,8 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
     setBusy("inventory");
     setError(null);
     setNotice(null);
-    const wasAutoPaused = selected.paused_by_inventory;
+    // 只有当前仍处于暂停状态的记录才能被视为自动暂停，避免旧标记造成恢复提示误判。
+    const wasAutoPaused = isPausedByInventory(selected);
     const operation = `inventory:${selected.id}:${quantity}`;
     try {
       const result = await updateExecutionInventory(
@@ -322,7 +324,7 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
                     <p>库存为 0 自动暂停可售商品；补货后只恢复由库存规则暂停的商品，人工暂停不会被自动恢复。</p>
                     <div className="inventory-state">
                       <span>最近库存：{selected.inventory_quantity ?? "未上报"}</span>
-                      <span>{selected.paused_by_inventory ? "由库存规则暂停" : "非库存规则暂停"}</span>
+                      <span>{isPausedByInventory(selected) ? "由库存规则暂停" : "非库存规则暂停"}</span>
                     </div>
                   </div>
                   <div className="inventory-controls">

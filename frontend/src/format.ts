@@ -2,6 +2,7 @@
 import type {
   ExecutionActionStatus,
   ExecutionActionType,
+  ExecutionDetail,
   ExecutionStatus,
   ReviewEventType,
   TaskStatus,
@@ -130,6 +131,13 @@ export function executionStatusLabel(status: ExecutionStatus): string {
     failed: "执行失败",
   };
   return labels[status];
+}
+
+/** 判断执行任务当前是否确实由库存规则暂停; 状态已恢复时忽略历史遗留标记. */
+export function isPausedByInventory(
+  execution: Pick<ExecutionDetail, "status" | "paused_by_inventory">,
+): boolean {
+  return execution.status === "paused" && execution.paused_by_inventory;
 }
 
 /** 返回平台动作类型的中文名称. */

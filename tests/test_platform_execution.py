@@ -371,6 +371,33 @@ async def test_manual_pause_is_not_auto_resumed_by_inventory(tmp_path: Path) -> 
     assert adapter.effect_count == 2
 
 
+async def test_manual_resume_clears_inventory_pause_source(tmp_path: Path) -> None:
+    """库存规则暂停后由运营手工恢复时, 必须清除规则暂停来源, 避免总览继续统计为自动暂停."""
+    adapter = SandboxPlatformAdapter()
+    app = build_app(tmp_path, adapter)
+    execution_id = await active_execution(app)
+    depleted = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/inventory",
+        {"quantity": 0, "idempotency_key": "manual-resume-stock", "actor": "ERP同步"},
+    )
+    assert depleted.json()["status"] == "paused"
+    assert depleted.json()["paused_by_inventory"] is True
+
+    resumed = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/resume",
+        {"idempotency_key": "manual-resume", "actor": "运营"},
+    )
+
+    assert resumed.status_code == 200
+    assert resumed.json()["status"] == "active"
+    assert resumed.json()["paused_by_inventory"] is False
+    assert resumed.json()["inventory_quantity"] == 0
+
+
 async def test_duplicate_inventory_event_does_not_repeat_rule_action(tmp_path: Path) -> None:
     """同一库存幂等键重试不重复暂停, 不产生第二个规则动作或平台效果."""
     adapter = SandboxPlatformAdapter()
