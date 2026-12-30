@@ -2,8 +2,10 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from sellerflow.auth.access import AccessControl, actor_for
+from sellerflow.auth.models import Permission, User
 from sellerflow.listing.errors import (
     AIProviderNotConfiguredError,
     AIProviderRequestError,
@@ -28,6 +30,7 @@ from sellerflow.listing.task_store import ReviewTaskStore
 def create_listing_draft_router(
     generator: ListingGenerator,
     task_store: ReviewTaskStore,
+    access: AccessControl,
 ) -> APIRouter:
     """使用模型生成器和任务存储创建路由, 便于正式运行和测试时分别替换."""
     router = APIRouter(prefix="/api/v1/listing-drafts", tags=["listing-drafts"])
@@ -38,8 +41,12 @@ def create_listing_draft_router(
         response_model=ListingTaskDetail,
         summary="生成并保存待审核的 Amazon US 商品上架草稿",
     )
-    async def generate_listing_draft(source: ProductSource) -> ListingTaskDetail:
+    async def generate_listing_draft(
+        source: ProductSource,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_CREATE))],
+    ) -> ListingTaskDetail:
         """接收商品原始资料, 生成草稿后保存为审核任务并返回任务详情."""
+        del user
         try:
             return await service.generate_task(source)
         except AIProviderNotConfiguredError as exc:
@@ -57,6 +64,7 @@ def create_listing_draft_router(
         summary="分页查询上架审核任务列表",
     )
     def list_listing_tasks(
+        user: Annotated[User, Depends(access.require(Permission.LISTING_READ))],
         status_filter: Annotated[
             ListingTaskStatus | None,
             Query(alias="status", description="按任务状态筛选, 不传时返回全部任务"),
@@ -65,6 +73,7 @@ def create_listing_draft_router(
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> ListingTaskListResponse:
         """按最近更新时间倒序返回任务摘要, 供运营审核队列展示."""
+        del user
         return service.list_tasks(status=status_filter, limit=limit, offset=offset)
 
     @router.get(
@@ -72,8 +81,12 @@ def create_listing_draft_router(
         response_model=ListingTaskDetail,
         summary="查看单个上架审核任务详情",
     )
-    def get_listing_task(task_id: str) -> ListingTaskDetail:
+    def get_listing_task(
+        task_id: str,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_READ))],
+    ) -> ListingTaskDetail:
         """返回当前草稿、AI 原稿、依据、检查报告和操作历史."""
+        del user
         try:
             return service.get_task(task_id)
         except ListingTaskNotFoundError as exc:
@@ -84,10 +97,17 @@ def create_listing_draft_router(
         response_model=ListingTaskDetail,
         summary="保存运营对草稿的人工修改",
     )
-    def edit_listing_task(task_id: str, request: DraftEditRequest) -> ListingTaskDetail:
+    def edit_listing_task(
+        task_id: str,
+        request: DraftEditRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_EDIT))],
+    ) -> ListingTaskDetail:
         """把运营修改保存为新的草稿版本, 并返回重新计算后的检查报告."""
+        trusted_request = request.model_copy(
+            update={"editor_name": actor_for(user, request.editor_name)}
+        )
         try:
-            return service.edit_draft(task_id, request)
+            return service.edit_draft(task_id, trusted_request)
         except ListingTaskNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except InvalidTaskStateError as exc:
@@ -105,10 +125,14 @@ def create_listing_draft_router(
     def review_listing_task(
         task_id: str,
         request: ReviewDecisionRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_REVIEW))],
     ) -> ListingTaskDetail:
         """记录审核人、时间、意见和最终版本; 审核通过不会写入真实店铺."""
+        trusted_request = request.model_copy(
+            update={"reviewer_name": actor_for(user, request.reviewer_name)}
+        )
         try:
-            return service.submit_review(task_id, request)
+            return service.submit_review(task_id, trusted_request)
         except ListingTaskNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except InvalidTaskStateError as exc:

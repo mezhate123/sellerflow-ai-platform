@@ -3,9 +3,11 @@ import { useEffect, useState } from "react";
 
 import {
   createListingTask,
+  getAuthSession,
   getErrorMessage,
   getListingTask,
   listListingTasks,
+  logoutSession,
   saveListingDraft,
   submitListingReview,
 } from "./api";
@@ -15,30 +17,57 @@ import ExecutionCenter from "./components/ExecutionCenter";
 import OverviewPage from "./components/OverviewPage";
 import InventoryCenter from "./components/InventoryCenter";
 import RuleConfiguration from "./components/RuleConfiguration";
+import LoginPage from "./components/LoginPage";
 import QueueSidebar, { type TaskFilter } from "./components/QueueSidebar";
 import ReviewWorkspace, { type ReviewBusyAction } from "./components/ReviewWorkspace";
 import { formatSearchTerms, parseSearchTerms } from "./format";
 import type {
   CreateTaskInput,
+  AuthSession,
   ListingDraft,
   ListingTaskDetail,
   ListingTaskSummary,
   ReviewAction,
 } from "./types";
 
-const OPERATOR_STORAGE_KEY = "sellerflow.review.operator";
+/** 根组件先恢复服务端会话, 未登录时只显示登录页, 不加载任何受保护业务数据. */
+export default function App() {
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
 
-/** 读取上次使用的本地操作人名称, 读取失败时使用安全默认值. */
-function readStoredOperator(): string {
-  try {
-    return window.localStorage.getItem(OPERATOR_STORAGE_KEY)?.trim() || "本地运营";
-  } catch {
-    return "本地运营";
+  useEffect(() => {
+    let cancelled = false;
+    void getAuthSession()
+      .then((restored) => { if (!cancelled) { setSession(restored); } })
+      .catch(() => { if (!cancelled) { setSession(null); } })
+      .finally(() => { if (!cancelled) { setCheckingSession(false); } });
+    return () => { cancelled = true; };
+  }, []);
+
+  if (checkingSession) {
+    return <main className="login-page"><div className="center-state" role="status"><span className="spinner large" aria-hidden="true" /><strong>正在检查登录会话…</strong></div></main>;
   }
+  if (session === null) {
+    return <LoginPage onLogin={setSession} />;
+  }
+
+  /** 注销成功后卸载整个业务工作台, 清空内存中的任务草稿和可信操作人状态. */
+  async function handleLogout() {
+    await logoutSession();
+    setSession(null);
+  }
+  return <Workbench session={session} onLogout={() => void handleLogout()} />;
 }
 
-/** SellerFlow AI 内部审核工作台, 连接真实 FastAPI 接口. */
-export default function App() {
+interface WorkbenchProps {
+  /** 后端验证过的当前登录用户, 业务请求不再接受手填身份作为授权依据. */
+  session: AuthSession;
+  /** 撤销服务端会话并返回登录页. */
+  onLogout: () => void;
+}
+
+/** 已认证的 SellerFlow AI 工作台, 负责业务页面状态与 API 交互. */
+function Workbench({ session, onLogout }: WorkbenchProps) {
   const [view, setView] = useState<"overview" | "review" | "executions" | "inventory" | "audit" | "rules">("overview");
   const [filter, setFilter] = useState<TaskFilter>("needs_review");
   const [tasks, setTasks] = useState<ListingTaskSummary[]>([]);
@@ -55,7 +84,8 @@ export default function App() {
   const [detailReloadKey, setDetailReloadKey] = useState(0);
   const [dirty, setDirty] = useState(false);
 
-  const [operator, setOperator] = useState(readStoredOperator);
+  // 显示名只作为界面提示; 后端始终从 HttpOnly Cookie 会话解析真实操作人.
+  const operator = session.user.display_name;
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState<ReviewBusyAction>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -133,15 +163,6 @@ export default function App() {
       cancelled = true;
     };
   }, [selectedId, detailReloadKey]);
-
-  // 记住最近一次填写的操作人, 减少本地试用时重复输入.
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(OPERATOR_STORAGE_KEY, operator);
-    } catch {
-      // 无痕模式或浏览器禁用本地存储时不影响审核功能.
-    }
-  }, [operator]);
 
   /** 切换前若存在未保存修改, 通过浏览器确认框防止误丢工作. */
   function confirmDiscardDirty(): boolean {
@@ -313,8 +334,9 @@ export default function App() {
         <div className="topbar-meta">
           <span className="market-chip">Amazon US · 英文草稿</span>
           <span className="environment-chip">
-            <i aria-hidden="true" /> 内部试运行
+            <i aria-hidden="true" /> {session.user.display_name} · {session.user.role}
           </span>
+          <button className="logout-button" type="button" onClick={onLogout}>退出登录</button>
         </div>
       </header>
 
@@ -371,7 +393,7 @@ export default function App() {
               actionError={actionError}
               onDraftChange={changeDraft}
               onSearchTermsTextChange={setSearchTermsText}
-              onOperatorChange={setOperator}
+              onOperatorChange={() => undefined}
               onCommentChange={setComment}
               onSave={() => void handleSave()}
               onApprove={() => void handleReview("approve")}
@@ -394,7 +416,7 @@ export default function App() {
             </div>
           ) : null}
         </main>
-      </div> : <main className="execution-page"><ExecutionCenter operator={operator} onOperatorChange={setOperator} /></main>}
+      </div> : <main className="execution-page"><ExecutionCenter operator={operator} onOperatorChange={() => undefined} /></main>}
 
       {newTaskOpen ? <NewTaskDialog onClose={() => setNewTaskOpen(false)} onCreate={handleCreate} /> : null}
     </div>

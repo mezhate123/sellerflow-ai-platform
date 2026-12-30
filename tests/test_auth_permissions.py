@@ -1,0 +1,255 @@
+"""认证与权限测试: 验证可信身份、Cookie 会话、CSRF、角色矩阵和审批分离."""
+
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from sellerflow.auth.models import Role, SessionGrant
+from sellerflow.auth.password import hash_password, verify_password
+from sellerflow.auth.store import AuthStore
+from sellerflow.execution.sandbox import SandboxPlatformAdapter
+from sellerflow.execution.store import ExecutionStore
+from sellerflow.listing.models import (
+    DraftAttribute,
+    GeneratedListingContent,
+    GroundedText,
+    ListingDraft,
+    ListingFact,
+    ProductSource,
+)
+from sellerflow.listing.task_store import ReviewTaskStore
+from sellerflow.main import create_app
+
+USER_PASSWORD = "correct-horse-battery-staple"
+SOURCE = {
+    "sku": "AUTH-BTL-001",
+    "product_name": "权限测试保温杯",
+    "target_marketplace": "amazon_us",
+    "source_text": "品牌: ExampleBrand\n材质: 304 stainless steel",
+}
+
+
+class FakeGenerator:
+    """返回可核验固定草稿, 让权限测试不调用外部模型."""
+
+    @property
+    def model_name(self) -> str:
+        """返回固定模型名称."""
+        return "auth-fake-model"
+
+    async def generate(self, source: ProductSource) -> GeneratedListingContent:
+        """生成与原文一致的简单事实和草稿."""
+        del source
+        return GeneratedListingContent(
+            facts=[
+                ListingFact(field="brand", value="ExampleBrand", evidence="品牌: ExampleBrand"),
+                ListingFact(
+                    field="material",
+                    value="304 stainless steel",
+                    evidence="材质: 304 stainless steel",
+                ),
+            ],
+            draft=ListingDraft(
+                title=GroundedText(text="ExampleBrand Bottle", source_fields=["brand"]),
+                key_points=[
+                    GroundedText(text="Made with 304 stainless steel.", source_fields=["material"])
+                ],
+                description=GroundedText(text="A steel bottle.", source_fields=["material"]),
+                search_terms=["steel bottle"],
+                attributes=[
+                    DraftAttribute(
+                        name="material", value="304 stainless steel", source_fields=["material"]
+                    )
+                ],
+            ),
+        )
+
+
+def build_secure_app(tmp_path: Path) -> Any:
+    """构造默认开启认证的应用, 并创建四种角色账号."""
+    database = tmp_path / "auth-test.db"
+    app = create_app(
+        generator=FakeGenerator(),
+        task_store=ReviewTaskStore(database),
+        execution_store=ExecutionStore(database),
+        platform_adapter=SandboxPlatformAdapter(),
+    )
+    store = AuthStore(database)
+    store.create_user("admin", "平台管理员", USER_PASSWORD, Role.ADMIN)
+    store.create_user("reviewer1", "审核一号", USER_PASSWORD, Role.REVIEWER)
+    store.create_user("reviewer2", "审核二号", USER_PASSWORD, Role.REVIEWER)
+    store.create_user("operator", "库存运营", USER_PASSWORD, Role.OPERATOR)
+    store.create_user("auditor", "只读审计", USER_PASSWORD, Role.AUDITOR)
+    return app
+
+
+async def login_client(app: Any, username: str) -> tuple[httpx.AsyncClient, str]:
+    """登录并返回携带 Cookie 的客户端与 CSRF 请求头, 模拟独立浏览器."""
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+    response = await client.post(
+        "/api/v1/auth/login",
+        json={"username": username, "password": USER_PASSWORD},
+    )
+    assert response.status_code == 200
+    return client, response.json()["csrf_token"]
+
+
+async def test_login_session_csrf_logout_and_forged_actor_is_overridden(tmp_path: Path) -> None:
+    """未登录被拒绝, 登录 Cookie 不可由脚本读取, 写请求校验 CSRF 并忽略伪造操作人."""
+    app = build_secure_app(tmp_path)
+    anonymous = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    )
+    assert (await anonymous.get("/api/v1/listing-drafts")).status_code == 401
+    wrong = await anonymous.post(
+        "/api/v1/auth/login", json={"username": "reviewer1", "password": "wrong-password"}
+    )
+    assert wrong.status_code == 401
+    assert wrong.json()["detail"] == "用户名或密码错误"
+    await anonymous.aclose()
+
+    client, csrf = await login_client(app, "reviewer1")
+    # 重新登录一次以检查 Set-Cookie 属性, 新会话会替代客户端 Cookie Jar 中的旧令牌.
+    login_response = await client.post(
+        "/api/v1/auth/login", json={"username": "reviewer1", "password": USER_PASSWORD}
+    )
+    csrf = login_response.json()["csrf_token"]
+    set_cookie = login_response.headers["set-cookie"]
+    assert "httponly" in set_cookie.lower()
+    assert "samesite=lax" in set_cookie.lower()
+    created = await client.post("/api/v1/listing-drafts", json=SOURCE)
+    assert created.status_code == 403
+    assert created.json()["detail"] == "CSRF 校验失败, 请刷新会话后重试"
+
+    created = await client.post(
+        "/api/v1/listing-drafts", json=SOURCE, headers={"X-CSRF-Token": csrf}
+    )
+    assert created.status_code == 200
+    task = created.json()
+    edited_draft = dict(task["draft"])
+    edited_draft["title"] = {"text": "ExampleBrand Updated Bottle", "source_fields": ["brand"]}
+    edited = await client.patch(
+        f"/api/v1/listing-drafts/{task['id']}",
+        json={"editor_name": "平台管理员 (admin)", "draft": edited_draft},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert edited.status_code == 200
+    assert edited.json()["history"][-1]["actor"] == "审核一号 (reviewer1)"
+
+    logout = await client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf})
+    assert logout.status_code == 204
+    assert (await client.get("/api/v1/auth/session")).status_code == 401
+    await client.aclose()
+
+
+async def test_roles_and_four_eye_review_are_enforced_by_backend(tmp_path: Path) -> None:
+    """角色只能执行授权动作, 编辑草稿的人不能自批, 另一名审核人可独立通过."""
+    app = build_secure_app(tmp_path)
+    reviewer_one, csrf_one = await login_client(app, "reviewer1")
+    reviewer_two, csrf_two = await login_client(app, "reviewer2")
+    operator, operator_csrf = await login_client(app, "operator")
+    auditor, auditor_csrf = await login_client(app, "auditor")
+
+    assert (
+        await operator.post(
+            "/api/v1/listing-drafts", json=SOURCE, headers={"X-CSRF-Token": operator_csrf}
+        )
+    ).status_code == 403
+    assert (await operator.get("/api/v1/audit-events")).status_code == 403
+    assert (await operator.get("/api/v1/executions")).status_code == 200
+    assert (await auditor.get("/api/v1/audit-events")).status_code == 200
+    assert (
+        await auditor.post(
+            "/api/v1/listing-drafts", json=SOURCE, headers={"X-CSRF-Token": auditor_csrf}
+        )
+    ).status_code == 403
+
+    created = await reviewer_one.post(
+        "/api/v1/listing-drafts", json=SOURCE, headers={"X-CSRF-Token": csrf_one}
+    )
+    task = created.json()
+    draft = dict(task["draft"])
+    draft["title"] = {"text": "Reviewer One Revised Bottle", "source_fields": ["brand"]}
+    edited = await reviewer_one.patch(
+        f"/api/v1/listing-drafts/{task['id']}",
+        json={"editor_name": "审核二号", "draft": draft},
+        headers={"X-CSRF-Token": csrf_one},
+    )
+    assert edited.status_code == 200
+    self_approval = await reviewer_one.post(
+        f"/api/v1/listing-drafts/{task['id']}/review",
+        json={"action": "approve", "reviewer_name": "审核二号", "comment": "自批"},
+        headers={"X-CSRF-Token": csrf_one},
+    )
+    assert self_approval.status_code == 409
+    assert "不能批准自己的修改" in self_approval.json()["detail"]
+    approved = await reviewer_two.post(
+        f"/api/v1/listing-drafts/{task['id']}/review",
+        json={"action": "approve", "reviewer_name": "审核一号", "comment": "已独立复核"},
+        headers={"X-CSRF-Token": csrf_two},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["history"][-1]["actor"] == "审核二号 (reviewer2)"
+    for client in (reviewer_one, reviewer_two, operator, auditor):
+        await client.aclose()
+
+
+async def test_admin_only_rule_update_uses_authenticated_actor(tmp_path: Path) -> None:
+    """运营和审计不能改规则, 管理员更新时审计操作人来自会话而非请求体."""
+    app = build_secure_app(tmp_path)
+    admin, admin_csrf = await login_client(app, "admin")
+    operator, operator_csrf = await login_client(app, "operator")
+    payload = {
+        "expected_version": 1,
+        "enabled": True,
+        "threshold": 3,
+        "actor": "伪造管理员",
+        "reason": "验证可信操作人覆盖",
+        "idempotency_key": "auth-rule-update",
+    }
+    forbidden = await operator.put(
+        "/api/v1/inventory-rules/sandbox-low-stock-pause",
+        json=payload,
+        headers={"X-CSRF-Token": operator_csrf},
+    )
+    assert forbidden.status_code == 403
+    updated = await admin.put(
+        "/api/v1/inventory-rules/sandbox-low-stock-pause",
+        json=payload,
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["current"]["actor"] == "平台管理员 (admin)"
+    await admin.aclose()
+    await operator.aclose()
+
+
+async def test_password_hash_and_session_expiry_never_store_plaintext_password(
+    tmp_path: Path,
+) -> None:
+    """数据库只保存随机盐密码哈希和随机会话, 过期或已撤销会话不能解析."""
+    database = tmp_path / "auth-store.db"
+    store = AuthStore(database)
+    user = store.create_user("hash-user", "哈希用户", USER_PASSWORD, Role.ADMIN)
+    encoded = hash_password(USER_PASSWORD)
+    assert encoded != hash_password(USER_PASSWORD)
+    assert verify_password(USER_PASSWORD, encoded)
+    assert not verify_password("wrong-password", encoded)
+    grant: SessionGrant = store.create_session(user, ttl_seconds=60)
+    connection = sqlite3.connect(database)
+    password_value = connection.execute(
+        "SELECT password_hash FROM auth_users WHERE id = ?", (user.id,)
+    ).fetchone()[0]
+    token_value = connection.execute(
+        "SELECT token_hash FROM auth_sessions WHERE user_id = ?", (user.id,)
+    ).fetchone()[0]
+    connection.close()
+    assert USER_PASSWORD not in password_value
+    assert token_value != grant.token
+    assert store.resolve_session(grant.token) is not None
+    store.revoke_session(grant.token)
+    assert store.resolve_session(grant.token) is None
+    expired = store.create_session(user, ttl_seconds=-1)
+    assert store.resolve_session(expired.token) is None

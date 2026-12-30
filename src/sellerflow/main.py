@@ -1,5 +1,6 @@
 """SellerFlow AI 的 HTTP 应用入口."""
 
+import os
 from typing import Literal
 
 from fastapi import FastAPI
@@ -7,10 +8,13 @@ from pydantic import BaseModel
 
 from sellerflow import __version__
 from sellerflow.api.audit_events import create_audit_router
+from sellerflow.api.auth import create_auth_router
 from sellerflow.api.executions import create_execution_router
 from sellerflow.api.inventory_rules import create_inventory_rule_router
 from sellerflow.api.listing_drafts import create_listing_draft_router
 from sellerflow.audit.service import AuditService
+from sellerflow.auth.access import AccessControl
+from sellerflow.auth.store import AuthStore
 from sellerflow.execution.sandbox import PlatformAdapter, SandboxPlatformAdapter
 from sellerflow.execution.service import PlatformExecutionService
 from sellerflow.execution.store import ExecutionStore
@@ -30,6 +34,8 @@ def create_app(
     task_store: ReviewTaskStore | None = None,
     execution_store: ExecutionStore | None = None,
     platform_adapter: PlatformAdapter | None = None,
+    auth_enabled: bool = True,
+    cookie_secure: bool = False,
 ) -> FastAPI:
     """创建并配置 HTTP 应用, 测试时可以注入模拟模型、临时数据库和平台适配器."""
     application = FastAPI(title="SellerFlow AI", version=__version__)
@@ -39,7 +45,11 @@ def create_app(
     )
     # 未传入任务存储时使用本地 SQLite 文件; 数据库只有真正发生请求时才会创建.
     review_store = task_store if task_store is not None else ReviewTaskStore.from_environment()
-    application.include_router(create_listing_draft_router(listing_generator, review_store))
+    auth_store = AuthStore(review_store.database_path)
+    auth_store.ensure_schema()
+    access = AccessControl(auth_store, enabled=auth_enabled)
+    application.include_router(create_auth_router(auth_store, cookie_secure=cookie_secure))
+    application.include_router(create_listing_draft_router(listing_generator, review_store, access))
     # 执行表与审核任务共用 SQLite 文件, 当前只装配模拟平台, 不包含任何真实店铺凭据.
     exec_store = (
         execution_store
@@ -49,11 +59,11 @@ def create_app(
     adapter = platform_adapter if platform_adapter is not None else SandboxPlatformAdapter()
     rule_store = InventoryRuleStore(review_store.database_path)
     execution_service = PlatformExecutionService(review_store, exec_store, adapter, rule_store)
-    application.include_router(create_execution_router(execution_service))
-    application.include_router(create_inventory_rule_router(rule_store))
+    application.include_router(create_execution_router(execution_service, access))
+    application.include_router(create_inventory_rule_router(rule_store, access))
     # 审计中心读取三类既有不可变记录, 自身只提供只读查询和导出, 不创建第二套影子日志.
     audit_service = AuditService(review_store, exec_store, rule_store)
-    application.include_router(create_audit_router(audit_service))
+    application.include_router(create_audit_router(audit_service, access))
 
     @application.get("/health/live", response_model=HealthResponse, tags=["health"])
     async def live() -> HealthResponse:
@@ -68,5 +78,5 @@ def create_app(
     return application
 
 
-# uvicorn 通过 sellerflow.main:app 加载这个模块级应用实例.
-app = create_app()
+# uvicorn 通过 sellerflow.main:app 加载这个模块级应用实例; HTTPS 部署必须开启 Secure Cookie.
+app = create_app(cookie_secure=os.getenv("SELLERFLOW_COOKIE_SECURE", "false").lower() == "true")

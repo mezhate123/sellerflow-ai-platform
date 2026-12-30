@@ -82,6 +82,7 @@ def build_app(tmp_path: Path) -> Any:
         task_store=ReviewTaskStore(database),
         execution_store=ExecutionStore(database),
         platform_adapter=SandboxPlatformAdapter(),
+        auth_enabled=False,
     )
 
 

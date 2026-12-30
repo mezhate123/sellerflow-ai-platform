@@ -308,3 +308,22 @@ export interface InventoryRuleUpdateRequest {
   reason: string;
   idempotency_key: string;
 }
+
+// 登录账号只包含后端公开身份字段, 永远不包含密码哈希或会话令牌.
+export type UserRole = "admin" | "reviewer" | "operator" | "auditor";
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: UserRole;
+  active: boolean;
+  created_at: string;
+}
+
+export interface AuthSession {
+  user: AuthUser;
+  /** 仅保存在页面内存并随写请求发送, 不写入浏览器本地存储. */
+  csrf_token: string;
+  expires_at: string;
+}

@@ -3,6 +3,7 @@ import type {
   AuditCsvDownload,
   AuditEventListResponse,
   AuditEventQuery,
+  AuthSession,
   CreateTaskInput,
   DraftEditRequest,
   ExecutionActionRequest,
@@ -23,6 +24,14 @@ import type {
 
 // 开发环境默认为空字符串, 请求 /api 会由 Vite 代理到 FastAPI; 部署时可用环境变量指定后端地址.
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
+
+// CSRF 令牌只保存在页面内存; 刷新后通过 HttpOnly 会话向同源后端重新读取.
+let csrfToken: string | null = null;
+
+/** 登录、会话恢复或注销时同步内存中的 CSRF 令牌. */
+function rememberCsrfToken(session: AuthSession | null): void {
+  csrfToken = session?.csrf_token ?? null;
+}
 
 /** 后端返回非 2xx 状态码或网络不可用时抛出的可读错误. */
 export class ApiError extends Error {
@@ -65,6 +74,13 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json; charset=utf-8");
+  }
+  if (
+    init.method !== undefined
+    && ["POST", "PUT", "PATCH", "DELETE"].includes(init.method.toUpperCase())
+    && csrfToken !== null
+  ) {
+    headers.set("X-CSRF-Token", csrfToken);
   }
 
   let response: Response;
@@ -302,4 +318,27 @@ export function updateInventoryRule(
     method: "PUT",
     body: JSON.stringify(body),
   });
+}
+
+/** 使用本地账号登录; 后端通过 HttpOnly Cookie 保存会话, 前端只在内存保留 CSRF 令牌. */
+export async function loginSession(username: string, password: string): Promise<AuthSession> {
+  const session = await request<AuthSession>("/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+  rememberCsrfToken(session);
+  return session;
+}
+
+/** 读取浏览器已有登录会话; 未登录时抛出 401 中文错误供登录门禁处理. */
+export async function getAuthSession(): Promise<AuthSession> {
+  const session = await request<AuthSession>("/api/v1/auth/session");
+  rememberCsrfToken(session);
+  return session;
+}
+
+/** 注销服务端会话并立即清除页面内存中的 CSRF 令牌. */
+export async function logoutSession(): Promise<void> {
+  await request<null>("/api/v1/auth/logout", { method: "POST" });
+  rememberCsrfToken(null);
 }

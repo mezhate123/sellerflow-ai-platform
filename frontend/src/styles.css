@@ -1611,3 +1611,17 @@ button:disabled {
 .rule-history-table td:last-child { min-width: 220px; }
 @media (max-width: 950px) { .rules-layout { grid-template-columns: 1fr; } .rule-form-grid { grid-template-columns: 1fr; } .rule-reason-field { grid-column: auto; } .rule-form-footer { align-items: flex-start; flex-direction: column; } }
 @media (max-width: 760px) { .rules-page { padding: 14px; } .rule-state { align-items: flex-start; flex-direction: column; } .rule-facts div { grid-template-columns: 1fr; gap: 4px; } }
+
+/* 认证入口与退出操作: 登录页独立于业务导航, 退出按钮始终位于当前可信身份旁. */
+.login-page { display: grid; place-items: center; min-height: 100vh; padding: 24px; background: radial-gradient(circle at 20% 15%, #164e63 0, #0f172a 42%, #020617 100%); }
+.login-card { box-sizing: border-box; width: min(100%, 440px); padding: 32px; color: #0f172a; background: #fff; border: 1px solid rgb(255 255 255 / 30%); border-radius: 22px; box-shadow: 0 30px 80px rgb(0 0 0 / 35%); }
+.login-brand { display: flex; align-items: center; gap: 14px; }
+.login-brand h1 { margin: 2px 0 0; font-size: 24px; }
+.login-intro { margin: 20px 0; color: #64748b; font-size: 13px; line-height: 1.7; }
+.login-card form { display: flex; flex-direction: column; gap: 16px; }
+.login-card label { display: flex; flex-direction: column; gap: 7px; color: #475569; font-size: 12px; font-weight: 800; }
+.login-card input { height: 42px; padding: 0 12px; color: #0f172a; font: inherit; border: 1px solid #cbd5e1; border-radius: 10px; outline: none; }
+.login-card input:focus { border-color: #0284c7; box-shadow: 0 0 0 3px rgb(2 132 199 / 14%); }
+.login-submit { width: 100%; min-height: 42px; }
+.login-footnote { margin: 20px 0 0; padding-top: 16px; color: #64748b; font-size: 11px; line-height: 1.6; border-top: 1px solid #e2e8f0; }
+.logout-button { padding: 6px 9px; color: #fecaca; font-size: 11px; font-weight: 800; background: rgb(127 29 29 / 35%); border: 1px solid rgb(254 202 202 / 25%); border-radius: 8px; }

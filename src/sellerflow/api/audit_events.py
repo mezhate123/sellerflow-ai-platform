@@ -9,24 +9,30 @@ from pydantic import ValidationError
 from sellerflow.audit.errors import AuditExportTooLargeError
 from sellerflow.audit.models import AuditDomain, AuditEventListResponse, AuditEventQuery
 from sellerflow.audit.service import AuditService
+from sellerflow.auth.access import AccessControl
+from sellerflow.auth.models import Permission, User
 
 
-def create_audit_router(service: AuditService) -> APIRouter:
+def create_audit_router(service: AuditService, access: AccessControl) -> APIRouter:
     """使用审计服务创建只读检索和导出路由."""
     router = APIRouter(prefix="/api/v1/audit-events", tags=["audit"])
 
     @router.get("", response_model=AuditEventListResponse, summary="统一检索审计事件")
     def list_events(
         query: Annotated[AuditEventQuery, Depends(_audit_query)],
+        user: Annotated[User, Depends(access.require(Permission.AUDIT_READ))],
     ) -> AuditEventListResponse:
         """跨审核、平台执行和库存事件检索, 默认按发生时间倒序分页."""
+        del user
         return service.list_events(query)
 
     @router.get("/export", summary="导出筛选后的审计事件 CSV")
     def export_events(
         query: Annotated[AuditEventQuery, Depends(_audit_query)],
+        user: Annotated[User, Depends(access.require(Permission.AUDIT_READ))],
     ) -> Response:
         """导出当前筛选条件的全部记录; 超量时返回 422 并提示缩小范围."""
+        del user
         try:
             content = service.export_csv(query)
         except AuditExportTooLargeError as exc:

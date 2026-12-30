@@ -3,8 +3,10 @@
 from collections.abc import Awaitable
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from sellerflow.auth.access import AccessControl, actor_for
+from sellerflow.auth.models import Permission, User
 from sellerflow.execution.errors import (
     ExecutionNotFoundError,
     IdempotencyConflictError,
@@ -22,15 +24,19 @@ from sellerflow.execution.models import (
 from sellerflow.execution.service import PlatformExecutionService
 
 
-def create_execution_router(service: PlatformExecutionService) -> APIRouter:
+def create_execution_router(service: PlatformExecutionService, access: AccessControl) -> APIRouter:
     """使用已装配的服务创建平台执行路由."""
     router = APIRouter(prefix="/api/v1/executions", tags=["platform-executions"])
 
     @router.post("/listings", response_model=ExecutionDetail, summary="将已批准草稿提交到平台")
-    async def submit_listing(request: SubmitListingRequest) -> ExecutionDetail:
+    async def submit_listing(
+        request: SubmitListingRequest,
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_WRITE))],
+    ) -> ExecutionDetail:
         """提交已审核定稿; 当前仅允许受控 sandbox 平台, 不操作真实店铺."""
+        trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
         try:
-            return await service.submit_listing(request)
+            return await service.submit_listing(trusted_request)
         except (InvalidExecutionStateError, IdempotencyConflictError) as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except ExecutionNotFoundError as exc:
@@ -41,44 +47,67 @@ def create_execution_router(service: PlatformExecutionService) -> APIRouter:
         response_model=InventoryBatchResponse,
         summary="批量导入库存并执行自动上下架规则",
     )
-    async def batch_update_inventory(request: InventoryBatchRequest) -> InventoryBatchResponse:
+    async def batch_update_inventory(
+        request: InventoryBatchRequest,
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_WRITE))],
+    ) -> InventoryBatchResponse:
         """按 SKU 清单逐项评估; 未知或归属不唯一的 SKU 跳过并返回原因."""
-        return await service.batch_update_inventory(request)
+        trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
+        return await service.batch_update_inventory(trusted_request)
 
     @router.get("", response_model=ExecutionListResponse, summary="查询平台执行任务列表")
     def list_executions(
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_READ))],
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> ExecutionListResponse:
         """按最近更新时间返回执行任务, 包含外部编号、状态、动作和审计事件."""
+        del user
         return service.list_executions(limit=limit, offset=offset)
 
     @router.get("/{execution_id}", response_model=ExecutionDetail, summary="查看平台执行任务详情")
-    def get_execution(execution_id: str) -> ExecutionDetail:
+    def get_execution(
+        execution_id: str,
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_READ))],
+    ) -> ExecutionDetail:
         """读取单个执行任务及完整时间线."""
+        del user
         try:
             return service.get_execution(execution_id)
         except ExecutionNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     @router.post("/{execution_id}/pause", response_model=ExecutionDetail, summary="暂停平台商品")
-    async def pause_listing(execution_id: str, request: ExecutionActionRequest) -> ExecutionDetail:
+    async def pause_listing(
+        execution_id: str,
+        request: ExecutionActionRequest,
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_WRITE))],
+    ) -> ExecutionDetail:
         """幂等暂停已上架商品, 并读取确认状态."""
-        return await _run_action(service.pause_listing(execution_id, request))
+        trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
+        return await _run_action(service.pause_listing(execution_id, trusted_request))
 
     @router.post("/{execution_id}/resume", response_model=ExecutionDetail, summary="恢复平台商品")
-    async def resume_listing(execution_id: str, request: ExecutionActionRequest) -> ExecutionDetail:
+    async def resume_listing(
+        execution_id: str,
+        request: ExecutionActionRequest,
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_WRITE))],
+    ) -> ExecutionDetail:
         """幂等恢复已暂停商品, 并读取确认状态."""
-        return await _run_action(service.resume_listing(execution_id, request))
+        trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
+        return await _run_action(service.resume_listing(execution_id, trusted_request))
 
     @router.post(
         "/{execution_id}/reconcile", response_model=ExecutionDetail, summary="对账未知结果"
     )
     async def reconcile_execution(
-        execution_id: str, request: ExecutionActionRequest
+        execution_id: str,
+        request: ExecutionActionRequest,
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_WRITE))],
     ) -> ExecutionDetail:
         """读回平台真实状态, 不盲目重试结果未知的外部写入."""
-        return await _run_action(service.reconcile(execution_id, request))
+        trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
+        return await _run_action(service.reconcile(execution_id, trusted_request))
 
     @router.post(
         "/{execution_id}/inventory",
@@ -86,10 +115,13 @@ def create_execution_router(service: PlatformExecutionService) -> APIRouter:
         summary="上报库存并执行自动上下架规则",
     )
     async def update_inventory(
-        execution_id: str, request: InventoryUpdateRequest
+        execution_id: str,
+        request: InventoryUpdateRequest,
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_WRITE))],
     ) -> ExecutionDetail:
         """库存为 0 自动暂停; 补货仅恢复由库存规则暂停的商品."""
-        return await _run_action(service.update_inventory(execution_id, request))
+        trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
+        return await _run_action(service.update_inventory(execution_id, trusted_request))
 
     return router
 

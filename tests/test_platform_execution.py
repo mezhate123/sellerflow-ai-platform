@@ -75,6 +75,7 @@ def build_app(tmp_path: Path, adapter: SandboxPlatformAdapter | None = None) -> 
         task_store=ReviewTaskStore(database),
         execution_store=ExecutionStore(database),
         platform_adapter=adapter or SandboxPlatformAdapter(),
+        auth_enabled=False,
     )
 
 

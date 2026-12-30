@@ -90,7 +90,7 @@ def task_store(tmp_path: Path) -> ReviewTaskStore:
 @pytest.fixture
 async def client(task_store: ReviewTaskStore) -> AsyncIterator[httpx.AsyncClient]:
     """提供连接内存应用的异步客户端, 模型和数据库都使用测试替身."""
-    app = create_app(generator=FakeGenerator(), task_store=task_store)
+    app = create_app(generator=FakeGenerator(), task_store=task_store, auth_enabled=False)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http_client:
         yield http_client
