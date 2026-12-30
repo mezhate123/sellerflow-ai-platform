@@ -13,6 +13,7 @@ const apiMocks = vi.hoisted(() => ({
   listExecutions: vi.fn(),
   getAuthSession: vi.fn(),
   logoutSession: vi.fn(),
+  getReviewMetrics: vi.fn(),
 }));
 
 vi.mock("../api", async () => {
@@ -108,6 +109,14 @@ beforeEach(() => {
   apiMocks.listListingTasks.mockResolvedValue({ items: [SUMMARY], total: 1, limit: 50, offset: 0 });
   apiMocks.getListingTask.mockResolvedValue(DETAIL);
   apiMocks.listExecutions.mockResolvedValue({ items: [], total: 0, limit: 100, offset: 0 });
+  apiMocks.getReviewMetrics.mockResolvedValue({
+    generated_at: "2026-12-30T08:00:00+00:00", total_tasks: 0, pending_tasks: 0,
+    approved_tasks: 0, returned_tasks: 0, closed_tasks: 0, average_cycle_seconds: null,
+    human_edited_tasks: 0, human_edited_task_rate: 0, human_versions: 0,
+    average_human_saves_per_task: 0, draft_edit_events: 0,
+    average_changed_fields_per_edit: null, tasks_with_risk_findings: 0,
+    tasks_with_missing_fields: 0,
+  });
 });
 
 afterEach(() => {

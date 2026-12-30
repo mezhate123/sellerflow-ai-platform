@@ -340,3 +340,22 @@ export interface UserUpdateInput {
   role?: UserRole;
   active?: boolean;
 }
+
+// 审核试用指标只包含可观测行为, 不把编辑率冒充人工判断的大幅修改比例.
+export interface ReviewMetricsSummary {
+  generated_at: string;
+  total_tasks: number;
+  pending_tasks: number;
+  approved_tasks: number;
+  returned_tasks: number;
+  closed_tasks: number;
+  average_cycle_seconds: number | null;
+  human_edited_tasks: number;
+  human_edited_task_rate: number;
+  human_versions: number;
+  average_human_saves_per_task: number;
+  draft_edit_events: number;
+  average_changed_fields_per_edit: number | null;
+  tasks_with_risk_findings: number;
+  tasks_with_missing_fields: number;
+}

@@ -23,6 +23,7 @@ import type {
   AuthUser,
   UserCreateInput,
   UserUpdateInput,
+  ReviewMetricsSummary,
 } from "./types";
 
 // 开发环境默认为空字符串, 请求 /api 会由 Vite 代理到 FastAPI; 部署时可用环境变量指定后端地址.
@@ -365,4 +366,9 @@ export function updateAuthUser(userId: string, input: UserUpdateInput): Promise<
     method: "PATCH",
     body: JSON.stringify(input),
   });
+}
+
+/** 读取审核周期、人工编辑率和风险任务等真实试用指标. */
+export function getReviewMetrics(): Promise<ReviewMetricsSummary> {
+  return request<ReviewMetricsSummary>("/api/v1/review-metrics/summary");
 }
