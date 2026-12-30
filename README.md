@@ -78,6 +78,8 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 
 执行中心还提供库存规则演练：模拟库存为 0 时自动暂停可售商品；补货大于 0 时只恢复由库存规则暂停的商品。人工暂停不会被补货自动恢复。库存上报 `POST /api/v1/executions/{id}/inventory` 保存数量、幂等键、操作人和审计事件，自动动作使用派生幂等键并复用失败与对账机制。当前库存是人工模拟，不来自真实 ERP 或仓库。
 
+批次库存导入 `POST /api/v1/executions/inventory/batch` 接收最多 500 行 `SKU,库存数量`，逐项执行同一规则并返回 `auto_paused/auto_resumed/unchanged/skipped`。未知 SKU 或同 SKU 有多个有效执行任务时安全跳过，不误操作；执行中心可粘贴清单并查看逐项结果。
+
 ## 运营审核工作台
 
 `frontend/` 是面向运营人员的 React + TypeScript 内部工作台，提供：

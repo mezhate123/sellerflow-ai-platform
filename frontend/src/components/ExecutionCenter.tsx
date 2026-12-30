@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import {
+  batchUpdateInventory,
   getErrorMessage,
   listExecutions,
   listListingTasks,
@@ -17,8 +18,9 @@ import {
   executionEventLabel,
   executionStatusLabel,
   formatDateTime,
+  parseInventoryBatch,
 } from "../format";
-import type { ExecutionDetail, ExecutionStatus, ListingTaskSummary } from "../types";
+import type { ExecutionDetail, ExecutionStatus, InventoryBatchResult, ListingTaskSummary } from "../types";
 
 interface ExecutionCenterProps {
   /** 当前操作人, 与审核工作台共享, 用于后端审计. */
@@ -44,6 +46,8 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState("");
   const [inventoryInput, setInventoryInput] = useState("0");
+  const [batchText, setBatchText] = useState("");
+  const [batchResults, setBatchResults] = useState<InventoryBatchResult[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -207,6 +211,36 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
     }
   }
 
+  /** 解析并提交批量库存清单, 展示每个 SKU 的自动决策或跳过原因. */
+  async function handleBatchInventory() {
+    if (!operator.trim()) {
+      setError("请先填写当前操作人。");
+      return;
+    }
+    let items;
+    try {
+      items = parseInventoryBatch(batchText);
+    } catch (caught) {
+      setError(getErrorMessage(caught));
+      return;
+    }
+    setBusy("batch");
+    setError(null);
+    setNotice(null);
+    const operation = `batch:${batchText}`;
+    try {
+      const response = await batchUpdateInventory(items, keyFor(operation, "batch"), operator.trim());
+      delete pendingKeys.current[operation];
+      setBatchResults(response.results);
+      setNotice(`批量库存已处理 ${response.results.length} 个 SKU，请查看逐项结果。`);
+      await load();
+    } catch (caught) {
+      setError(`${getErrorMessage(caught)} 可重试，本次批量操作会复用同一个幂等键。`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <section className="execution-center" aria-labelledby="execution-heading">
       <header className="execution-hero">
@@ -241,6 +275,14 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
           <button className="secondary-button" type="button" onClick={() => void load()} disabled={loading || busy !== null}>{loading ? "刷新中…" : "刷新"}</button>
         </div>
       </section>
+
+      <details className="batch-inventory-panel">
+        <summary>批量导入 ERP / 仓库库存清单</summary>
+        <p>每行填写 <code>SKU,库存数量</code>。系统按 SKU 唯一匹配可售或暂停的 sandbox 执行任务；未知或归属不唯一的 SKU 会跳过并说明原因。</p>
+        <textarea value={batchText} onChange={(event) => setBatchText(event.target.value)} rows={4} placeholder={"BTL-EXEC-001,0\nANOTHER-SKU,25"} disabled={busy !== null} />
+        <div className="batch-actions"><button className="primary-button" type="button" onClick={() => void handleBatchInventory()} disabled={busy !== null || !operator.trim() || batchText.trim() === ""}>{busy === "batch" ? "正在批量执行规则…" : "导入库存并批量执行规则"}</button></div>
+        {batchResults.length > 0 ? <div className="batch-results">{batchResults.map((result) => <div key={`${result.sku}-${result.quantity}`} className={`batch-result decision-${result.decision}`}><strong>{result.sku} · 库存 {result.quantity}</strong><span>{result.decision === "auto_paused" ? "自动暂停" : result.decision === "auto_resumed" ? "自动恢复" : result.decision === "unchanged" ? "无需动作" : "已跳过"}</span><p>{result.message}</p></div>)}</div> : null}
+      </details>
 
       <div className="execution-layout">
         <aside className="execution-list" aria-label="平台执行任务列表">

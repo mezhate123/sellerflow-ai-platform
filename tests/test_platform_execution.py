@@ -383,3 +383,84 @@ async def test_duplicate_inventory_event_does_not_repeat_rule_action(tmp_path: P
     assert second.json()["status"] == "paused"
     assert len(first.json()["actions"]) == len(second.json()["actions"]) == 2
     assert adapter.effect_count == 2
+
+
+async def test_batch_inventory_applies_rules_skips_unknown_and_manual_pause(tmp_path: Path) -> None:
+    """批量清单自动暂停已知 SKU, 跳过未知/归属不唯一 SKU, 并保护人工暂停."""
+    adapter = SandboxPlatformAdapter()
+    app = build_app(tmp_path, adapter)
+    execution_id = await active_execution(app)
+    payload = {
+        "idempotency_key": "erp-sync-001",
+        "actor": "ERP同步",
+        "items": [
+            {"sku": "BTL-EXEC-001", "quantity": 0},
+            {"sku": "UNKNOWN-SKU", "quantity": 5},
+        ],
+    }
+    response = await request(app, "POST", "/api/v1/executions/inventory/batch", payload)
+    results = response.json()["results"]
+    assert results[0]["decision"] == "auto_paused"
+    assert results[0]["execution_id"] == execution_id
+    assert results[0]["execution_status"] == "paused"
+    assert results[1]["decision"] == "skipped"
+    assert "没有找到" in results[1]["message"]
+    resumed = await request(
+        app,
+        "POST",
+        "/api/v1/executions/inventory/batch",
+        {
+            "idempotency_key": "erp-sync-002",
+            "actor": "ERP同步",
+            "items": [{"sku": "BTL-EXEC-001", "quantity": 12}],
+        },
+    )
+    assert resumed.json()["results"][0]["decision"] == "auto_resumed"
+    assert resumed.json()["results"][0]["execution_status"] == "active"
+    assert adapter.effect_count == 3
+
+
+async def test_batch_skips_ambiguous_sku_and_preserves_manual_pause(tmp_path: Path) -> None:
+    """同 SKU 多个有效执行任务时跳过; 人工暂停的商品补货也保持不变."""
+    app = build_app(tmp_path)
+    task_id = await approved_task(app)
+    for key in ("batch-sub-1", "batch-sub-2"):
+        await request(
+            app,
+            "POST",
+            "/api/v1/executions/listings",
+            {"listing_task_id": task_id, "idempotency_key": key, "actor": "运营"},
+        )
+    ambiguous = await request(
+        app,
+        "POST",
+        "/api/v1/executions/inventory/batch",
+        {
+            "idempotency_key": "batch-ambiguous",
+            "actor": "ERP同步",
+            "items": [{"sku": "BTL-EXEC-001", "quantity": 0}],
+        },
+    )
+    assert ambiguous.json()["results"][0]["decision"] == "skipped"
+    assert "不唯一" in ambiguous.json()["results"][0]["message"]
+
+    single_app = build_app(tmp_path / "manual")
+    execution_id = await active_execution(single_app)
+    await request(
+        single_app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/pause",
+        {"idempotency_key": "manual-pause-batch", "actor": "运营"},
+    )
+    manual = await request(
+        single_app,
+        "POST",
+        "/api/v1/executions/inventory/batch",
+        {
+            "idempotency_key": "batch-manual",
+            "actor": "ERP同步",
+            "items": [{"sku": "BTL-EXEC-001", "quantity": 20}],
+        },
+    )
+    assert manual.json()["results"][0]["decision"] == "unchanged"
+    assert manual.json()["results"][0]["execution_status"] == "paused"

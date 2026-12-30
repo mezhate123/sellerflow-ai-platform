@@ -63,6 +63,41 @@ class InventoryUpdateRequest(ExecutionActionRequest):
     quantity: int = Field(ge=0, le=10_000_000)
 
 
+class InventoryBatchItem(BaseModel):
+    """批量库存清单中的一行 SKU 与数量."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    sku: str = Field(min_length=1, max_length=100)
+    quantity: int = Field(ge=0, le=10_000_000)
+
+
+class InventoryBatchRequest(BaseModel):
+    """来自 ERP 或仓库导出的批量库存上报."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    items: list[InventoryBatchItem] = Field(min_length=1, max_length=500)
+    idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+    actor: str = Field(min_length=1, max_length=100)
+
+
+class InventoryBatchResult(BaseModel):
+    """批量库存中单个 SKU 的规则处理结果."""
+
+    sku: str
+    quantity: int
+    decision: Literal["auto_paused", "auto_resumed", "unchanged", "skipped"]
+    execution_id: str | None = None
+    execution_status: ExecutionStatus | None = None
+    message: str
+
+
+class InventoryBatchResponse(BaseModel):
+    """一次批量库存导入的逐项结果."""
+
+    actor: str
+    results: list[InventoryBatchResult]
+
+
 class ExecutionAuditEvent(BaseModel):
     """平台执行过程中追加的不可变审计事件."""
 

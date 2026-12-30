@@ -7,7 +7,7 @@
 ## 当前快照
 
 - 当前阶段：M0 已完成；M1 审核助手与 M2 平台执行沙箱进行中；M3 库存规则已在任务分支完成 sandbox 验证，等待 PR 合并。
-- 项目现状：已有审核工作台、平台执行中心、适配器协议、内存模拟平台、幂等动作、对账审计，以及库存为 0 自动暂停、补货仅恢复规则暂停商品、人工暂停保护。后端 40 个测试、前端 15 个测试通过；真实平台连接器、真实库存同步与正式登录权限尚未实现。
+- 项目现状：已有审核工作台、平台执行中心、适配器协议、内存模拟平台、幂等动作、对账审计，以及单 SKU 与批量库存规则。后端 42 个测试、前端 17 个测试通过；真实平台连接器、真实库存同步与正式登录权限尚未实现。
 - 当前重点：合入库存自动化规则 PR，随后接入合法授权的真实测试店铺与 ERP/仓库库存来源。
 - 下一项任务：本分支 PR 通过三项托管 CI 后 Squash 合并；下一分支实现真实平台连接器或库存数据接入的授权适配器。
 - 当前阻塞：服务端分支保护、Secret Scanning 和推送保护已启用，无平台配置阻塞；M1 真实运营试用、真实商品样本和量化指标仍待完成。
@@ -72,7 +72,8 @@ M0 的完成条件是 M0-03 至 M0-07 全部完成并通过验证。当前 M0-03
 | M3-01 | 库存为 0 自动暂停与补货恢复规则 | 已完成（sandbox 范围） | `update_inventory` 保存库存观察并调用既有暂停/恢复流程；只恢复 `paused_by_inventory=true` 的商品 |
 | M3-02 | 人工暂停保护与自动动作幂等审计 | 已完成（sandbox 范围） | 人工暂停保持 paused；自动动作 actor 为库存规则引擎，派生幂等键防止重复平台效果 |
 | M3-03 | 执行中心库存上报与规则展示 | 已完成 | 页面可填模拟库存并触发规则，显示最近库存和暂停来源 |
-| M3-04 | 真实 ERP/仓库库存同步与生产规则配置 | 待办 | 当前库存为手工模拟输入，不来自真实库存系统 |
+| M3-04 | sandbox 批量库存清单导入 | 已完成 | `/inventory/batch` 最多 500 SKU，逐项返回自动暂停/恢复/无需动作/跳过；未知或归属不唯一安全跳过，前端支持粘贴清单与查看结果 |
+| M3-05 | 真实 ERP/仓库库存同步与生产规则配置 | 待办 | 当前库存为手工模拟或导入文本，不来自真实库存系统 |
 
 ## 最近验证记录
 
@@ -86,10 +87,10 @@ M0 的完成条件是 M0-03 至 M0-07 全部完成并通过验证。当前 M0-03
 | `uv run --frozen pyright` | 通过 | 退出码 0，0 errors、0 warnings、0 informations |
 | `uv run --no-sync ruff check .` | 通过 | 所有检查通过 |
 | `uv run --no-sync pyright` | 通过 | 0 errors、0 warnings、0 informations |
-| `uv run --no-sync pytest` | 通过 | 退出码 0，收集 40 个测试，40 passed；新增库存规则测试覆盖 0 库存自动暂停、补货恢复、人工暂停保护和重复库存幂等 |
+| `uv run --no-sync pytest` | 通过 | 退出码 0，收集 42 个测试，42 passed；新增批量库存测试覆盖自动暂停、自动恢复、未知 SKU 跳过、归属不唯一跳过和人工暂停保护 |
 | `npm ci`（`frontend/`） | 通过 | 按 `package-lock.json` 安装 97 个前端依赖包成功 |
 | `npm run typecheck`（`frontend/`） | 通过 | TypeScript 严格类型检查退出码 0 |
-| `npm test`（`frontend/`） | 通过 | 4 个测试文件、15 个测试全部通过；新增库存上报 API 路径、数量、幂等键与操作人断言 |
+| `npm test`（`frontend/`） | 通过 | 4 个测试文件、17 个测试全部通过；新增批量清单解析和批量库存 API 请求断言 |
 | `npm run build`（`frontend/`） | 通过 | Vite 生产构建成功，输出 JS 和 CSS；验证后保留构建产物在已被 Git 忽略的 `frontend/dist/` |
 | `docker build --tag sellerflow-ai:ci .` | 未完成（环境网络） | Docker 29.6.1 可用，但解析 `docker/dockerfile:1.7` 时访问 `auth.docker.io` 超时，镜像尚未真正构建；需由 GitHub 托管 Runner 验证 |
 | GitHub Actions run `52685609985` | 通过 | PR #1 上 Python quality gates、Frontend quality gates、Container build smoke check 全部 pass；容器运行时镜像已由托管 Runner 构建成功 |

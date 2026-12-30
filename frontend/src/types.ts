@@ -216,3 +216,22 @@ export interface ExecutionActionRequest {
   idempotency_key: string;
   actor: string;
 }
+
+export interface InventoryBatchItem {
+  sku: string;
+  quantity: number;
+}
+
+export interface InventoryBatchResult {
+  sku: string;
+  quantity: number;
+  decision: "auto_paused" | "auto_resumed" | "unchanged" | "skipped";
+  execution_id: string | null;
+  execution_status: ExecutionStatus | null;
+  message: string;
+}
+
+export interface InventoryBatchResponse {
+  actor: string;
+  results: InventoryBatchResult[];
+}

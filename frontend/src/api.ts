@@ -5,6 +5,8 @@ import type {
   ExecutionActionRequest,
   ExecutionDetail,
   ExecutionListResponse,
+  InventoryBatchItem,
+  InventoryBatchResponse,
   ListingDraft,
   ListingTaskDetail,
   ListingTaskListResponse,
@@ -220,4 +222,16 @@ export function updateExecutionInventory(
       }),
     },
   );
+}
+
+/** 批量上报 ERP/仓库库存清单并获取每个 SKU 的规则决策. */
+export function batchUpdateInventory(
+  items: InventoryBatchItem[],
+  idempotencyKey: string,
+  actor: string,
+): Promise<InventoryBatchResponse> {
+  return request<InventoryBatchResponse>("/api/v1/executions/inventory/batch", {
+    method: "POST",
+    body: JSON.stringify({ items, idempotency_key: idempotencyKey, actor }),
+  });
 }

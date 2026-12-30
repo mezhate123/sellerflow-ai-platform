@@ -149,6 +149,7 @@ stateDiagram-v2
 | `GET /api/v1/executions`、`GET /api/v1/executions/{id}` | 200，执行列表或详情 | 404 执行任务不存在 |
 | `POST /api/v1/executions/{id}/pause`、`/resume`、`/reconcile` | 200，更新后的执行状态、动作和审计事件 | 404；409 当前状态不允许或幂等键冲突 |
 | `POST /api/v1/executions/{id}/inventory` | 200，更新库存并按规则暂停或恢复 | 404；409 中间状态或幂等键冲突；422 数量无效 |
+| `POST /api/v1/executions/inventory/batch` | 200，逐 SKU 返回规则决策与原因 | 422 清单无效；未知或归属不唯一 SKU 以 skipped 返回 |
 
 交互式接口文档位于后端 `/docs`。
 

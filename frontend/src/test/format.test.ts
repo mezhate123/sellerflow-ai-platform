@@ -9,6 +9,7 @@ import {
   executionStatusLabel,
   fieldLabel,
   parseSearchTerms,
+  parseInventoryBatch,
   sectionLabel,
   statusLabel,
 } from "../format";
@@ -36,5 +37,14 @@ describe("审核页面展示辅助函数", () => {
       "wide mouth",
     ]);
     expect(parseSearchTerms(" , \n ， ")).toEqual([]);
+  });
+
+  it("解析批量库存清单并拒绝无效数量", () => {
+    expect(parseInventoryBatch("SKU-1,0\nSKU-2，30\nSKU-3\t5")).toEqual([
+      { sku: "SKU-1", quantity: 0 },
+      { sku: "SKU-2", quantity: 30 },
+      { sku: "SKU-3", quantity: 5 },
+    ]);
+    expect(() => parseInventoryBatch("SKU-1,-1")).toThrow("无效");
   });
 });

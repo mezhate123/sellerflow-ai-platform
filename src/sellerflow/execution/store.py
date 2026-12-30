@@ -200,6 +200,19 @@ class ExecutionStore:
             )
         return True
 
+    def find_rule_execution_ids_by_sku(self, sku: str) -> list[str]:
+        """查找 SKU 对应的可售或已暂停执行任务; 多个结果表示归属不唯一需要跳过."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT id FROM platform_executions
+                WHERE sku = ? AND status IN ('active', 'paused')
+                ORDER BY updated_at DESC, id DESC
+                """,
+                (sku,),
+            ).fetchall()
+        return [str(row["id"]) for row in rows]
+
     def mark_paused_by_inventory(self, execution_id: str, value: bool) -> None:
         """记录暂停是否由库存规则触发, 防止人工暂停被补货自动恢复."""
         with self._transaction() as connection:
