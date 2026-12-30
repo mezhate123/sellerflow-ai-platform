@@ -1,5 +1,5 @@
 // 根组件集成测试: 使用模拟 API 验证队列加载、详情联动和错误提示.
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ListingTaskDetail, ListingTaskSummary } from "../types";
@@ -10,6 +10,7 @@ const apiMocks = vi.hoisted(() => ({
   createListingTask: vi.fn(),
   saveListingDraft: vi.fn(),
   submitListingReview: vi.fn(),
+  listExecutions: vi.fn(),
 }));
 
 vi.mock("../api", async () => {
@@ -91,6 +92,7 @@ const DETAIL: ListingTaskDetail = {
 beforeEach(() => {
   apiMocks.listListingTasks.mockResolvedValue({ items: [SUMMARY], total: 1, limit: 50, offset: 0 });
   apiMocks.getListingTask.mockResolvedValue(DETAIL);
+  apiMocks.listExecutions.mockResolvedValue({ items: [], total: 0, limit: 100, offset: 0 });
 });
 
 afterEach(() => {
@@ -102,6 +104,8 @@ describe("运营审核工作台根组件", () => {
   it("启动后加载待审核队列并自动打开第一条任务详情", async () => {
     render(<App />);
 
+    expect(await screen.findByRole("heading", { name: "运营总览" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "审核工作台" }));
     expect(await screen.findByRole("heading", { name: "Insulated Bottle" })).toBeInTheDocument();
     expect(await screen.findByText("品牌: ExampleBrand")).toBeInTheDocument();
     expect(screen.getByLabelText("商品标题")).toHaveValue("ExampleBrand Insulated Bottle");
@@ -112,7 +116,7 @@ describe("运营审核工作台根组件", () => {
   });
 
   it("后端不可用时在队列区域显示中文错误", async () => {
-    apiMocks.listListingTasks.mockRejectedValueOnce(new Error("无法连接后端服务"));
+    apiMocks.listListingTasks.mockRejectedValue(new Error("无法连接后端服务"));
 
     render(<App />);
 
