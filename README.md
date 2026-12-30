@@ -123,13 +123,22 @@ docker compose ps
 
 `.env` 至少配置 `POSTGRES_PASSWORD` 和对应的 `SELLERFLOW_DATABASE_URL`，示例见 `.env.example`。配置 URL 后，审核、执行、库存规则、认证和审计存储统一使用 PostgreSQL；不配置时继续使用本地 SQLite 文件供测试和兼容试用。
 
+启动或更新应用前执行版本化表结构迁移：
+
+```powershell
+uv run alembic upgrade head
+uv run alembic current
+```
+
+`compose.yaml` 中 API 容器也会在启动 Uvicorn 前执行同一迁移命令。读写连接池默认每个进程最多 10 个连接，只读审计池独立限制为 5 个，避免两种会话状态混用。
+
 从旧 SQLite 数据迁移时，先确保 PostgreSQL 目标表为空，再执行：
 
 ```powershell
 uv run python -m sellerflow.sqlite_to_postgres --source data/sellerflow.db
 ```
 
-迁移在单个 PostgreSQL 事务中复制固定表清单并逐表核对行数；目标表已有业务数据时会拒绝覆盖。迁移前建议停止旧服务并备份 `data/sellerflow.db`。数据库连接与迁移不会把密码写入日志。当前还没有正式版本化 DDL 迁移工具，结构升级前仍需补齐数据库迁移框架与恢复演练。
+迁移在单个 PostgreSQL 事务中复制固定表清单并逐表核对行数；目标表已有业务数据时会拒绝覆盖。迁移前建议停止旧服务并备份 `data/sellerflow.db`。数据库连接与迁移不会把密码写入日志。结构变更必须新增 Alembic revision，不能在已共享数据库上直接改表；自动备份与恢复演练仍需补齐。
 
 PostgreSQL 集成测试默认跳过，使用独立测试库时可以运行：
 

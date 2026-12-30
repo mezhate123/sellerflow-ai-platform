@@ -8,8 +8,10 @@ from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 
 DatabaseTarget = Path | str
+_POSTGRES_POOLS: dict[tuple[str, bool], Any] = {}
 
 
 def is_postgres_target(target: DatabaseTarget) -> bool:
@@ -31,11 +33,10 @@ def database_connection(
 ) -> Generator[Any, None, None]:
     """按目标类型打开连接并保证关闭; SQLite 保留原事务语义, PostgreSQL 使用统一适配器."""
     if is_postgres_target(target):
-        connection = _PostgresConnection(str(target), read_only=read_only)
-        try:
-            yield connection
-        finally:
-            connection.close()
+        pool = _postgres_pool(str(target), read_only=read_only)
+        with pool.connection() as raw_connection:
+            # 连接由池复用, 离开上下文时归还并检查事务状态, 不在每次请求重新握手.
+            yield _PostgresConnection(raw_connection)
         return
 
     path = Path(target)
@@ -66,17 +67,9 @@ class _NoOpCursor:
 class _PostgresConnection:
     """把现有 SQLite 风格 SQL 轻量适配到 psycopg, 不改变领域层调用方式."""
 
-    def __init__(self, url: str, *, read_only: bool) -> None:
-        options = "-c default_transaction_read_only=on" if read_only else None
-        # psycopg 的 row_factory 泛型无法表达运行时切换的 dict_row, 这里统一收敛到 Any 连接边界.
-        connection_factory: Any = psycopg.connect
-        self._connection: Any = connection_factory(
-            url,
-            autocommit=True,
-            row_factory=dict_row,
-            connect_timeout=5,
-            options=options,
-        )
+    def __init__(self, connection: Any) -> None:
+        # 底层连接来自 psycopg_pool, 其生命周期由池上下文管理.
+        self._connection: Any = connection
 
     def execute(self, query: str, parameters: Sequence[object] = ()) -> Any:
         """翻译参数占位符和少量 SQLite 方言; 唯一约束错误继续表现为 sqlite3.IntegrityError."""
@@ -96,8 +89,7 @@ class _PostgresConnection:
                 self.execute(statement)
 
     def close(self) -> None:
-        """关闭 psycopg 连接, 未提交的显式事务由驱动回滚."""
-        self._connection.close()
+        """适配器自身不持有连接所有权, 实际归还由连接池上下文完成."""
 
     @property
     def row_factory(self) -> Any:
@@ -108,6 +100,34 @@ class _PostgresConnection:
     def row_factory(self, value: Any) -> None:
         """PostgreSQL 行工厂固定为 dict_row, 忽略重复赋值."""
         del value
+
+
+def _postgres_pool(url: str, *, read_only: bool) -> Any:
+    """按数据库 URL 和读写属性复用连接池; 只读池独立, 避免会话只读状态串用."""
+    key = (url, read_only)
+    existing = _POSTGRES_POOLS.get(key)
+    if existing is not None:
+        return existing
+    connection_kwargs: dict[str, Any] = {
+        "autocommit": True,
+        "row_factory": dict_row,
+        "connect_timeout": 5,
+    }
+    if read_only:
+        connection_kwargs["options"] = "-c default_transaction_read_only=on"
+    # psycopg_pool 的泛型连接类型无法表达 dict_row 运行时工厂, 与适配器边界统一用 Any.
+    pool_factory: Any = ConnectionPool
+    pool = pool_factory(
+        conninfo=url,
+        min_size=1,
+        max_size=5 if read_only else 10,
+        timeout=5,
+        open=True,
+        kwargs=connection_kwargs,
+        name="sellerflow-audit-ro" if read_only else "sellerflow-rw",
+    )
+    _POSTGRES_POOLS[key] = pool
+    return pool
 
 
 def _translate_sql(query: str) -> str:

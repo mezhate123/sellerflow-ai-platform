@@ -5,6 +5,8 @@ import os
 import httpx
 import psycopg
 import pytest
+from alembic import command
+from alembic.config import Config
 from psycopg import sql
 
 from sellerflow.auth.models import Role
@@ -74,6 +76,7 @@ class FakeGenerator:
 def reset_database(url: str) -> None:
     """清空隔离测试库中的业务表, 防止测试数据或序列影响结果."""
     tables = [
+        "alembic_version",
         "auth_login_attempts",
         "auth_events",
         "auth_sessions",
@@ -100,6 +103,7 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
     """真实 PostgreSQL 完成建表、审核版本、审批、执行、库存、规则和审计链路."""
     assert TEST_DATABASE_URL is not None
     reset_database(TEST_DATABASE_URL)
+
     app = create_app(
         generator=FakeGenerator(),
         task_store=ReviewTaskStore(TEST_DATABASE_URL),
@@ -196,4 +200,27 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
         assert audit.json()["total"] >= 10
         domains = {item["domain"] for item in audit.json()["items"]}
         assert {"review", "execution", "inventory", "rules", "auth"}.issubset(domains)
+    reset_database(TEST_DATABASE_URL)
+
+
+def test_postgres_alembic_upgrade_downgrade_and_reapply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """隔离 PostgreSQL 可从空库升级、完整降级回滚并再次升级到同一 head."""
+    assert TEST_DATABASE_URL is not None
+    reset_database(TEST_DATABASE_URL)
+    monkeypatch.setenv("SELLERFLOW_DATABASE_URL", TEST_DATABASE_URL)
+    config = Config("alembic.ini")
+    command.upgrade(config, "head")
+    with psycopg.connect(TEST_DATABASE_URL) as connection:
+        version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
+        assert version == ("20261230_0001",)
+    command.downgrade(config, "base")
+    with psycopg.connect(TEST_DATABASE_URL) as connection:
+        remaining = connection.execute(
+            "SELECT COUNT(*) FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_name LIKE 'listing_%'"
+        ).fetchone()
+        assert remaining == (0,)
+    command.upgrade(config, "head")
     reset_database(TEST_DATABASE_URL)

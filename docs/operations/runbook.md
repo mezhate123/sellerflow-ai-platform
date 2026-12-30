@@ -226,3 +226,12 @@ docker cp sellerflow-postgres:/tmp/sellerflow.dump .\artifacts\sellerflow.dump
 ```
 
 当前备份为人工命令，尚未自动化，也没有完成恢复演练。连接失败时先确认容器健康、端口只绑定本机及 `.env` 中 URL 与 `POSTGRES_*` 一致；日志和命令输出不得打印完整数据库 URL。
+
+数据库结构升级使用：
+
+```powershell
+uv run alembic current
+uv run alembic upgrade head
+```
+
+执行升级前先停止写入并备份。不要手工修改已共享数据库的表结构；新增变更应创建新的 revision，并在隔离 PostgreSQL 测试库验证升级和必要回滚。`compose.yaml` 的 API 容器启动前会自动执行 `alembic upgrade head`。
