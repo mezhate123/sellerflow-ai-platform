@@ -56,6 +56,7 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 返回的任务还包含 `id`、`status`、`current_version`、`original_draft`、`original_review`、`reviewer_name`、`reviewed_at`、`review_comment` 和按时间排序的 `history`。AI 原稿固定保存为版本 1，每次人工保存都会追加新版本，模型输出或保存失败时不会写入半成品任务。
 
 缺少 `DEEPSEEK_API_KEY` 时接口返回 HTTP 503；模型服务失败或输出不合法、依据无法核对时返回 HTTP 502。该接口当前只实现通用完整性与风险用语检查，不替代平台类目资质审核。
+风险规则会扫描标题、卖点、描述、搜索词和结构化属性。`food-grade`、`food-safe`、`BPA-free`、`LFGB-certified` 等食品接触或材质安全宣称会阻断通过，直到草稿删除该措辞或审核人补充可核验依据并记录处理结论；规则依据、真实漏报样本和维护门槛见 [合规规则目录](docs/listing-compliance-rules.md)。
 
 审核任务接口：
 

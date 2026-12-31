@@ -24,6 +24,8 @@ describe("审核页面展示辅助函数", () => {
     expect(draftFieldLabel("key_points")).toBe("卖点");
     expect(eventLabel("approved")).toBe("审核通过");
     expect(sectionLabel("key_points[2]")).toBe("卖点 3");
+    expect(sectionLabel("search_terms[0]")).toBe("搜索词 1");
+    expect(sectionLabel("attributes[3]")).toBe("结构化属性 4");
     expect(executionStatusLabel("reconciling")).toBe("待对账");
     expect(executionActionLabel("pause_listing")).toBe("暂停商品");
     expect(executionEventLabel("pause_unknown")).toBe("暂停结果未知, 等待对账");

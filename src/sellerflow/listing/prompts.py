@@ -50,7 +50,9 @@ Rules:
 6. Avoid unverifiable promotional language such as best, number one, guaranteed, 100%, perfect,
    risk-free, cure, treat, FDA approved, waterproof, unbreakable, eco-friendly, or carbon neutral
    unless the exact claim is explicitly supported by the source. Even supported claims may need
-   evidence review.
+   evidence review. Do not turn a supplier's material description or oral statement into
+   food-grade, food-safe, food-contact-safe, BPA-free, or LFGB-certified wording when the source
+   says test reports or written documents are not provided.
 7. Output JSON only. Do not use markdown fences or add commentary.
 """
 

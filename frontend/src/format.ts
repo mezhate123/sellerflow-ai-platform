@@ -116,6 +116,14 @@ export function sectionLabel(section: string): string {
   if (pointMatch) {
     return `卖点 ${Number(pointMatch[1]) + 1}`;
   }
+  const searchTermMatch = /^search_terms\[(\d+)\]$/.exec(section);
+  if (searchTermMatch) {
+    return `搜索词 ${Number(searchTermMatch[1]) + 1}`;
+  }
+  const attributeMatch = /^attributes\[(\d+)\]$/.exec(section);
+  if (attributeMatch) {
+    return `结构化属性 ${Number(attributeMatch[1]) + 1}`;
+  }
   return section;
 }
 
