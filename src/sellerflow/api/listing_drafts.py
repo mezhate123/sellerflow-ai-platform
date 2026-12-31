@@ -15,7 +15,7 @@ from sellerflow.listing.errors import (
     ListingTaskNotFoundError,
 )
 from sellerflow.listing.export import ListingExportFormat, build_listing_export
-from sellerflow.listing.models import ListingSourceRequest, ProductSource
+from sellerflow.listing.models import ListingDataSource, ListingSourceRequest, ProductSource
 from sellerflow.listing.provider import ListingGenerator
 from sellerflow.listing.task_models import (
     DraftEditRequest,
@@ -27,6 +27,7 @@ from sellerflow.listing.task_models import (
     MissedIssueReportRequest,
     ReopenRevisionRequest,
     ReviewDecisionRequest,
+    TaskSort,
 )
 from sellerflow.listing.task_service import ListingTaskService
 from sellerflow.listing.task_store import ReviewTaskStore
@@ -75,12 +76,41 @@ def create_listing_draft_router(
             ListingTaskStatus | None,
             Query(alias="status", description="按任务状态筛选, 不传时返回全部任务"),
         ] = None,
+        query: Annotated[
+            str | None,
+            Query(alias="q", max_length=200, description="按 SKU 或商品名称进行不区分大小写搜索"),
+        ] = None,
+        data_source: Annotated[
+            ListingDataSource | None,
+            Query(description="按资料真实来源筛选"),
+        ] = None,
+        has_risk: Annotated[
+            bool | None,
+            Query(description="按当前版本是否命中风险文案筛选"),
+        ] = None,
+        has_missing_fields: Annotated[
+            bool | None,
+            Query(description="按当前版本是否存在缺失核心字段筛选"),
+        ] = None,
+        sort: Annotated[
+            TaskSort,
+            Query(description="更新时间、风险数量或缺失数量的排序方式"),
+        ] = "updated_desc",
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> ListingTaskListResponse:
-        """按最近更新时间倒序返回任务摘要, 供运营审核队列展示."""
+        """按可组合条件筛选、排序并分页, 返回过滤后的任务总数供队列展示."""
         del user
-        return service.list_tasks(status=status_filter, limit=limit, offset=offset)
+        return service.list_tasks(
+            status=status_filter,
+            limit=limit,
+            offset=offset,
+            query=query,
+            data_source=data_source,
+            has_risk=has_risk,
+            has_missing_fields=has_missing_fields,
+            sort=sort,
+        )
 
     @router.get(
         "/{task_id}",

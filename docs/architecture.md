@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - React + TypeScript 运营审核工作台；
-- 后端 71 个常规测试、前端 42 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 72 个常规测试、前端 45 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -171,6 +171,10 @@ stateDiagram-v2
 
 `GET /api/v1/listing-drafts/{task_id}/export?format=json|csv` 只读取已批准任务。导出器先确认当前版本等于 `approved_version`，再用显式白名单生成页面内容和必要审核元数据；供应商原文、内部事实引用、反馈记录和事件历史不会被序列化。JSON 带格式版本，CSV 带 UTF-8 BOM 并对公式起始字符加单引号。导出不改变任务，也不产生外部平台副作用。
 
+### 6.7 审核队列组合查询
+
+列表接口在状态过滤之外支持 `q` 搜索 SKU/商品名、`data_source`、`has_risk`、`has_missing_fields` 和 `sort`。状态在数据库先用参数绑定缩小范围；由于风险与缺失摘要位于跨数据库的 `review_json`，其余条件在应用层按统一 casefold 和摘要语义过滤，先得到真实总数，再执行稳定排序与 `limit/offset` 分页。工作台只读取每页 20 条，显示过滤后总数、当前页和上一页/下一页，并在条件或状态变化时回到第一页。
+
 ## 7. 当前 API
 
 | 方法与路径 | 成功结果 | 常见错误 |
@@ -178,7 +182,7 @@ stateDiagram-v2
 | `GET /health/live` | 200，进程存活 | - |
 | `GET /health/ready` | 200，当前版本无外部就绪依赖 | - |
 | `POST /api/v1/listing-drafts` | 200，保存后的任务详情 | 422 输入无效；502 模型或依据异常；503 缺模型凭据 |
-| `GET /api/v1/listing-drafts` | 200，分页任务摘要，可按状态筛选 | 422 查询参数或状态无效 |
+| `GET /api/v1/listing-drafts` | 200，按文本、状态、来源、风险、缺失及排序组合查询并分页 | 422 查询参数、来源、排序或状态无效 |
 | `GET /api/v1/listing-drafts/{task_id}` | 200，任务详情与历史 | 404 任务不存在 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 200，更新后的任务详情 | 404；409 已关闭；422 草稿或事实引用无效 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 200，通过或退回后的任务详情 | 404；409 重复审核；422 退回原因缺失 |

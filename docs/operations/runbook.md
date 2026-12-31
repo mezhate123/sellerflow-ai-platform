@@ -91,6 +91,14 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/listing-drafts?status=needs_revi
 
 状态值：`needs_review`（待审核）、`approved`（已通过）、`returned`（已退回）。不传 `status` 返回全部任务。
 
+队列可以组合搜索和排序，例如查找测试来源、有风险、无缺失且 SKU/商品名含 `alpha` 的待审核任务，按风险数量降序：
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/listing-drafts?status=needs_review&q=alpha&data_source=test&has_risk=true&has_missing_fields=false&sort=risk_desc&limit=20&offset=0'
+```
+
+`q` 同时匹配 SKU 和商品名称，不区分大小写；布尔值只接受 `true`/`false`；`sort` 支持 `updated_desc`、`updated_asc`、`risk_desc`、`missing_desc`。`total` 是全部条件过滤后的总数，分页在过滤和排序之后执行。工作台侧栏提供同一组条件、清空按钮和上一页/下一页。
+
 ### 4.3 新建任务
 
 在 `http://127.0.0.1:8000/docs` 找到 `POST /api/v1/listing-drafts`，使用 `examples/thermos_bottle.json`，或运行：
@@ -143,7 +151,7 @@ uv run --frozen pyright
 uv run --frozen pytest
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `71 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `72 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
 
 ### 5.2 前端
 
@@ -154,7 +162,7 @@ npm test
 npm run build
 ```
 
-截至本手册更新时，前端应得到 TypeScript 通过、Vitest `42 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `45 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
 
 ## 6. 数据位置、备份与恢复
 

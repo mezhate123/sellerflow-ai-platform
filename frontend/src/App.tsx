@@ -24,7 +24,11 @@ import InventoryCenter from "./components/InventoryCenter";
 import RuleConfiguration from "./components/RuleConfiguration";
 import LoginPage from "./components/LoginPage";
 import AccountManagement from "./components/AccountManagement";
-import QueueSidebar, { type TaskFilter } from "./components/QueueSidebar";
+import QueueSidebar, {
+  EMPTY_QUEUE_CONTROLS,
+  type TaskFilter,
+  type TaskQueueControls,
+} from "./components/QueueSidebar";
 import ReviewWorkspace, { type ReviewBusyAction } from "./components/ReviewWorkspace";
 import { formatSearchTerms, parseSearchTerms } from "./format";
 import type {
@@ -35,10 +39,14 @@ import type {
   ListingDraft,
   ListingExportFormat,
   ListingTaskDetail,
+  ListingTaskListOptions,
   ListingTaskSummary,
   ReviewAction,
   MissedIssueCategory,
 } from "./types";
+
+// 每页只读取二十条, 让队列筛选与分页在任务增多后仍保持清晰.
+const QUEUE_PAGE_SIZE = 20;
 
 /** 根组件先恢复服务端会话, 未登录时只显示登录页, 不加载任何受保护业务数据. */
 export default function App() {
@@ -80,6 +88,9 @@ interface WorkbenchProps {
 function Workbench({ session, onLogout }: WorkbenchProps) {
   const [view, setView] = useState<"overview" | "review" | "executions" | "inventory" | "audit" | "rules" | "accounts">("overview");
   const [filter, setFilter] = useState<TaskFilter>("needs_review");
+  const [queueControls, setQueueControls] = useState<TaskQueueControls>(EMPTY_QUEUE_CONTROLS);
+  const [queuePage, setQueuePage] = useState(0);
+  const [queueTotal, setQueueTotal] = useState(0);
   const [tasks, setTasks] = useState<ListingTaskSummary[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -107,9 +118,33 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     let cancelled = false;
     setListLoading(true);
     setListError(null);
-    void listListingTasks(filter === "all" ? null : filter)
+    const options: ListingTaskListOptions = {
+      limit: QUEUE_PAGE_SIZE,
+      offset: queuePage * QUEUE_PAGE_SIZE,
+      sort: queueControls.sort,
+    };
+    if (queueControls.q.trim()) {
+      options.q = queueControls.q.trim();
+    }
+    if (queueControls.dataSource) {
+      options.data_source = queueControls.dataSource;
+    }
+    if (queueControls.risk !== "any") {
+      options.has_risk = queueControls.risk === "yes";
+    }
+    if (queueControls.missing !== "any") {
+      options.has_missing_fields = queueControls.missing === "yes";
+    }
+    void listListingTasks(filter === "all" ? null : filter, options)
       .then((response) => {
         if (cancelled) {
+          return;
+        }
+        setQueueTotal(response.total);
+        // 状态变化或任务移出筛选后, 若当前页已空则自动回到最后一个有效页.
+        if (response.items.length === 0 && response.total > 0 && queuePage > 0) {
+          setTasks([]);
+          setQueuePage(Math.max(0, Math.ceil(response.total / QUEUE_PAGE_SIZE) - 1));
           return;
         }
         setTasks(response.items);
@@ -133,7 +168,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     return () => {
       cancelled = true;
     };
-  }, [filter, refreshKey]);
+  }, [filter, queueControls, queuePage, refreshKey]);
 
   // 详情加载: 选中任务变化时读取最新版本和操作历史, 切换时丢弃上一任务的本地编辑.
   useEffect(() => {
@@ -197,6 +232,28 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     setNotice(null);
     setActionError(null);
     setFilter(nextFilter);
+    setQueuePage(0);
+  }
+
+  /** 应用队列搜索、来源、风险、缺失或排序条件, 并回到第一页. */
+  function changeQueueControls(nextControls: TaskQueueControls) {
+    if (!confirmDiscardDirty()) {
+      return;
+    }
+    setNotice(null);
+    setActionError(null);
+    setQueueControls(nextControls);
+    setQueuePage(0);
+  }
+
+  /** 切换审核队列页码; 有未保存草稿时先确认再丢弃. */
+  function changeQueuePage(nextPage: number) {
+    if (nextPage === queuePage || nextPage < 0 || !confirmDiscardDirty()) {
+      return;
+    }
+    setNotice(null);
+    setActionError(null);
+    setQueuePage(nextPage);
   }
 
   /** 同时刷新队列和当前任务详情. */
@@ -324,6 +381,8 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     try {
       const updated = await reopenListingTask(detail.id, reason);
       setFilter("needs_review");
+      setQueueControls(EMPTY_QUEUE_CONTROLS);
+      setQueuePage(0);
       setSelectedId(updated.id);
       applyUpdatedDetail(updated);
       setComment("");
@@ -445,6 +504,8 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
   async function handleCreate(input: CreateTaskInput) {
     const created = await createListingTask(input);
     setFilter("needs_review");
+    setQueueControls(EMPTY_QUEUE_CONTROLS);
+    setQueuePage(0);
     setSelectedId(created.id);
     applyUpdatedDetail(created);
     setComment("");
@@ -493,14 +554,20 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
         </div>
       ) : null}
 
-      {view === "overview" ? <OverviewPage onOpenReview={(nextFilter) => { setFilter(nextFilter); setView("review"); }} onOpenExecutions={() => setView("executions")} onOpenInventory={() => setView("inventory")} onOpenAudit={() => setView("audit")} /> : view === "accounts" && session.user.role === "admin" ? <AccountManagement /> : view === "rules" ? <RuleConfiguration operator={operator} /> : view === "audit" ? <AuditCenter onOpenDomain={(domain) => setView(domain === "execution" ? "executions" : domain === "rules" ? "rules" : domain === "auth" ? (session.user.role === "admin" ? "accounts" : "audit") : domain)} /> : view === "inventory" ? <InventoryCenter onOpenExecutions={() => setView("executions")} /> : view === "review" ? <div className="app-body">
+      {view === "overview" ? <OverviewPage onOpenReview={(nextFilter) => { setFilter(nextFilter); setQueuePage(0); setView("review"); }} onOpenExecutions={() => setView("executions")} onOpenInventory={() => setView("inventory")} onOpenAudit={() => setView("audit")} /> : view === "accounts" && session.user.role === "admin" ? <AccountManagement /> : view === "rules" ? <RuleConfiguration operator={operator} /> : view === "audit" ? <AuditCenter onOpenDomain={(domain) => setView(domain === "execution" ? "executions" : domain === "rules" ? "rules" : domain === "auth" ? (session.user.role === "admin" ? "accounts" : "audit") : domain)} /> : view === "inventory" ? <InventoryCenter onOpenExecutions={() => setView("executions")} /> : view === "review" ? <div className="app-body">
         <QueueSidebar
           filter={filter}
           tasks={tasks}
           selectedId={selectedId}
           loading={listLoading}
           error={listError}
+          total={queueTotal}
+          page={queuePage}
+          pageSize={QUEUE_PAGE_SIZE}
+          controls={queueControls}
           onFilterChange={changeFilter}
+          onControlsChange={changeQueueControls}
+          onPageChange={changeQueuePage}
           onSelect={selectTask}
           onRefresh={refreshAll}
           onNewTask={openNewTask}

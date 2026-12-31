@@ -33,7 +33,7 @@ export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInv
     setError(null);
     try {
       const [taskPage, executionPage, reviewMetrics] = await Promise.all([
-        listListingTasks(null, 100, 0),
+        listListingTasks(null, { limit: 100, offset: 0 }),
         listExecutions(100, 0),
         getReviewMetrics(),
       ]);

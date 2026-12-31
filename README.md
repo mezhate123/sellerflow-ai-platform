@@ -55,6 +55,8 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 
 返回的任务还包含 `id`、`status`、`current_version`、`original_draft`、`original_review`、`reviewer_name`、`reviewed_at`、`review_comment` 和按时间排序的 `history`。AI 原稿固定保存为版本 1，每次人工保存都会追加新版本，模型输出或保存失败时不会写入半成品任务。
 
+审核队列支持组合查询：`q` 对 SKU 和商品名称做不区分大小写搜索；`data_source` 按真实试用、构造样例、测试或历史未分类筛选；`has_risk=true|false` 按风险文案数量筛选；`has_missing_fields=true|false` 按缺失核心字段筛选；`sort=updated_desc|updated_asc|risk_desc|missing_desc` 控制排序。`total` 始终是组合过滤后的总数，再按 `limit/offset` 分页，SQLite 与 PostgreSQL 使用同一语义。
+
 缺少 `DEEPSEEK_API_KEY` 时接口返回 HTTP 503；模型服务失败或输出不合法、依据无法核对时返回 HTTP 502。该接口当前只实现通用完整性与风险用语检查，不替代平台类目资质审核。
 风险规则会扫描标题、卖点、描述、搜索词和结构化属性。`food-grade`、`food-safe`、`BPA-free`、`LFGB-certified` 等食品接触或材质安全宣称会阻断通过，直到草稿删除该措辞或审核人补充可核验依据并记录处理结论；规则依据、构造样例暴露的漏报和维护门槛见 [合规规则目录](docs/listing-compliance-rules.md)。
 
@@ -63,7 +65,7 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 | 方法与地址 | 用途 |
 | --- | --- |
 | `POST /api/v1/listing-drafts` | 生成、核验并保存一份待审核任务，响应含任务编号和版本信息 |
-| `GET /api/v1/listing-drafts?status=needs_review` | 分页查询审核队列；状态还支持 `approved`、`returned`，不传时返回全部 |
+| `GET /api/v1/listing-drafts?status=needs_review` | 分页查询审核队列；支持 `q` 搜索 SKU/商品名，以及来源、风险、缺失、排序组合筛选 |
 | `GET /api/v1/listing-drafts/{task_id}` | 读取当前草稿、AI 原稿、检查报告和操作历史 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 提交 `editor_name` 和完整 `draft`，保存人工修改并追加版本 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 提交 `approve` 或 `return`、`reviewer_name`、`comment`；退回必须填写原因 |
@@ -185,7 +187,7 @@ uv run pytest tests/test_postgres_integration.py
 
 `frontend/` 是面向运营人员的 React + TypeScript 内部工作台，提供：
 
-- 待审核、已通过、已退回和全部任务队列；
+- 待审核、已通过、已退回和全部任务队列，支持 SKU/商品名搜索、组合筛选、排序和分页；
 - 新建商品上架审核任务，可一键填入保温杯样例；
 - 商品原文、AI 提取事实和每条事实的原文依据；
 - 可编辑的英文标题、卖点、描述、搜索关键词和结构化属性；

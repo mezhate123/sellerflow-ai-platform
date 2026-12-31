@@ -38,6 +38,7 @@ from sellerflow.listing.task_models import (
     ReviewAuditEvent,
     ReviewDecisionRequest,
     ReviewEventType,
+    TaskSort,
 )
 
 
@@ -376,42 +377,58 @@ class ReviewTaskStore:
         status: ListingTaskStatus | None,
         limit: int,
         offset: int,
+        *,
+        query: str | None = None,
+        data_source: ListingDataSource | None = None,
+        has_risk: bool | None = None,
+        has_missing_fields: bool | None = None,
+        sort: TaskSort = "updated_desc",
     ) -> ListingTaskListResponse:
-        """按更新时间和可选状态分页查询审核任务摘要."""
-        # 使用固定的 SQL 片段而不是拼接用户输入, 状态值同时通过参数绑定传入.
-        if status is None:
-            count_sql = "SELECT COUNT(*) AS total FROM listing_tasks"
-            list_sql = """
-                SELECT t.*, v.review_json
-                FROM listing_tasks t
-                JOIN listing_task_versions v
-                  ON v.task_id = t.id AND v.version = t.current_version
-                ORDER BY t.updated_at DESC, t.id DESC
-                LIMIT ? OFFSET ?
-            """
-            count_parameters: list[object] = []
-            list_parameters: list[object] = [limit, offset]
-        else:
-            count_sql = "SELECT COUNT(*) AS total FROM listing_tasks WHERE status = ?"
-            list_sql = """
-                SELECT t.*, v.review_json
-                FROM listing_tasks t
-                JOIN listing_task_versions v
-                  ON v.task_id = t.id AND v.version = t.current_version
-                WHERE t.status = ?
-                ORDER BY t.updated_at DESC, t.id DESC
-                LIMIT ? OFFSET ?
-            """
-            count_parameters = [status.value]
-            list_parameters = [status.value, limit, offset]
-
+        """按状态、文本、来源和审核结果组合筛选, 排序分页后返回真实总数."""
+        # 风险数和缺失字段位于跨数据库的 review_json 中;
+        # 在应用层过滤能保持 SQLite 与 PostgreSQL 语义一致.
+        list_sql = """
+            SELECT t.*, v.review_json
+            FROM listing_tasks t
+            JOIN listing_task_versions v
+              ON v.task_id = t.id AND v.version = t.current_version
+        """
+        parameters: list[object] = []
+        if status is not None:
+            list_sql += " WHERE t.status = ?"
+            parameters.append(status.value)
         with self._connection() as connection:
-            count_row = connection.execute(count_sql, count_parameters).fetchone()
-            total = int(count_row["total"]) if count_row is not None else 0
-            rows = connection.execute(list_sql, list_parameters).fetchall()
-
+            rows = connection.execute(list_sql, parameters).fetchall()
         items = [self._build_summary(row) for row in rows]
-        return ListingTaskListResponse(items=items, total=total, limit=limit, offset=offset)
+        needle = query.strip().casefold() if query and query.strip() else None
+        if needle is not None:
+            items = [
+                item for item in items if needle in f"{item.sku}\n{item.product_name}".casefold()
+            ]
+        if data_source is not None:
+            items = [item for item in items if item.data_source is data_source]
+        if has_risk is not None:
+            items = [item for item in items if (item.risk_finding_count > 0) is has_risk]
+        if has_missing_fields is not None:
+            items = [item for item in items if (len(item.missing_fields) > 0) is has_missing_fields]
+
+        if sort == "updated_asc":
+            items.sort(key=lambda item: (item.updated_at, item.id))
+        else:
+            # 先按时间稳定排序, 再按风险/缺失数量降序, 保证同数量任务仍按最近更新排列.
+            items.sort(key=lambda item: (item.updated_at, item.id), reverse=True)
+            if sort == "risk_desc":
+                items.sort(key=lambda item: item.risk_finding_count, reverse=True)
+            elif sort == "missing_desc":
+                items.sort(key=lambda item: len(item.missing_fields), reverse=True)
+
+        total = len(items)
+        return ListingTaskListResponse(
+            items=items[offset : offset + limit],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     def get_task(self, task_id: str) -> ListingTaskDetail:
         """读取任务当前版本、AI 原稿和完整操作历史, 不存在时抛出业务异常."""

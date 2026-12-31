@@ -1,7 +1,7 @@
 """把审核任务生成、人工修改和审核结论编排成可持久化的工作流."""
 
 from sellerflow.listing.errors import InvalidDraftEditError, InvalidTaskStateError
-from sellerflow.listing.models import GeneratedListingContent, ProductSource
+from sellerflow.listing.models import GeneratedListingContent, ListingDataSource, ProductSource
 from sellerflow.listing.provider import ListingGenerator
 from sellerflow.listing.review import find_unknown_field_references, review_listing
 from sellerflow.listing.service import ListingDraftService
@@ -15,6 +15,7 @@ from sellerflow.listing.task_models import (
     MissedIssueReportRequest,
     ReopenRevisionRequest,
     ReviewDecisionRequest,
+    TaskSort,
 )
 from sellerflow.listing.task_store import ReviewTaskStore
 
@@ -37,9 +38,24 @@ class ListingTaskService:
         status: ListingTaskStatus | None,
         limit: int,
         offset: int,
+        *,
+        query: str | None = None,
+        data_source: ListingDataSource | None = None,
+        has_risk: bool | None = None,
+        has_missing_fields: bool | None = None,
+        sort: TaskSort = "updated_desc",
     ) -> ListingTaskListResponse:
-        """把列表查询委托给存储层, 接口层不直接拼接 SQL."""
-        return self._store.list_tasks(status=status, limit=limit, offset=offset)
+        """把组合筛选和排序委托给存储层, 接口层不直接拼接查询逻辑."""
+        return self._store.list_tasks(
+            status=status,
+            limit=limit,
+            offset=offset,
+            query=query,
+            data_source=data_source,
+            has_risk=has_risk,
+            has_missing_fields=has_missing_fields,
+            sort=sort,
+        )
 
     def get_task(self, task_id: str) -> ListingTaskDetail:
         """读取一个任务的当前草稿、原始 AI 草稿和全部操作历史."""

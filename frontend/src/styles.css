@@ -311,6 +311,90 @@ button:disabled {
   min-height: 42px;
 }
 
+.queue-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.queue-search input,
+.queue-advanced-filters select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 12px;
+  color: #1e293b;
+  background: #fff;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+
+.queue-search input:focus,
+.queue-advanced-filters select:focus {
+  border-color: var(--blue);
+  outline: none;
+  box-shadow: 0 0 0 3px rgb(37 99 235 / 10%);
+}
+
+.queue-advanced-filters {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.queue-advanced-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.queue-advanced-filters label > span {
+  font-size: 10px;
+  font-weight: 750;
+  color: #64748b;
+}
+
+.queue-filter-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.queue-result-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.queue-pagination {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.queue-pagination .secondary-button {
+  min-height: 30px;
+  padding: 5px 8px;
+  font-size: 11px;
+}
+
+.queue-pagination .secondary-button:last-child {
+  justify-self: end;
+}
+
 .filter-tabs {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -337,6 +421,7 @@ button:disabled {
 }
 
 .queue-list {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 10px;

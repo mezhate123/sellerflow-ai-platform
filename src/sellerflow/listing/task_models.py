@@ -25,6 +25,9 @@ class ListingTaskStatus(StrEnum):
     RETURNED = "returned"
 
 
+TaskSort = Literal["updated_desc", "updated_asc", "risk_desc", "missing_desc"]
+
+
 class ReviewAction(StrEnum):
     """运营可以提交的审核结论."""
 
