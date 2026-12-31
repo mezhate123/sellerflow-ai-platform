@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 
 from sellerflow.auth.access import AccessControl, actor_for
 from sellerflow.auth.models import Permission, User
@@ -24,6 +24,8 @@ from sellerflow.listing.task_models import (
     ListingTaskDetail,
     ListingTaskListResponse,
     ListingTaskStatus,
+    ListingVersionDetail,
+    ListingVersionHistoryResponse,
     MissedIssueReportRequest,
     ReopenRevisionRequest,
     ReviewDecisionRequest,
@@ -125,6 +127,39 @@ def create_listing_draft_router(
         del user
         try:
             return service.get_task(task_id)
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @router.get(
+        "/{task_id}/versions",
+        response_model=ListingVersionHistoryResponse,
+        summary="查看任务全部修订版本与关联事件",
+    )
+    def list_listing_versions(
+        task_id: str,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_READ))],
+    ) -> ListingVersionHistoryResponse:
+        """返回 AI 原稿、人工版本及各版本上的修改、审核或重开事件."""
+        del user
+        try:
+            return service.list_versions(task_id)
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @router.get(
+        "/{task_id}/versions/{version}",
+        response_model=ListingVersionDetail,
+        summary="读取指定历史版本用于对照",
+    )
+    def get_listing_version(
+        task_id: str,
+        version: Annotated[int, Path(ge=1)],
+        user: Annotated[User, Depends(access.require(Permission.LISTING_READ))],
+    ) -> ListingVersionDetail:
+        """返回指定不可变版本的草稿、事实与检查报告, 不修改当前任务."""
+        del user
+        try:
+            return service.get_version(task_id, version)
         except ListingTaskNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 

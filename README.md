@@ -67,6 +67,8 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 | `POST /api/v1/listing-drafts` | 生成、核验并保存一份待审核任务，响应含任务编号和版本信息 |
 | `GET /api/v1/listing-drafts?status=needs_review` | 分页查询审核队列；支持 `q` 搜索 SKU/商品名，以及来源、风险、缺失、排序组合筛选 |
 | `GET /api/v1/listing-drafts/{task_id}` | 读取当前草稿、AI 原稿、检查报告和操作历史 |
+| `GET /api/v1/listing-drafts/{task_id}/versions` | 查看全部不可变草稿版本及每版关联的修改、审核和重开事件 |
+| `GET /api/v1/listing-drafts/{task_id}/versions/{version}` | 读取指定历史版本的草稿、事实和检查报告用于对照 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 提交 `editor_name` 和完整 `draft`，保存人工修改并追加版本 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 提交 `approve` 或 `return`、`reviewer_name`、`comment`；退回必须填写原因 |
 | `POST /api/v1/listing-drafts/{task_id}/reopen` | 填写原因，把已退回任务重新放回待审核队列并继续修订 |
@@ -76,6 +78,8 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 | `POST /api/v1/listing-drafts/{task_id}/feedback/missed` | 记录规则没有发现、但审核人认为应提示的疑似漏报及位置和原文片段 |
 
 待审核任务可以保存修改、通过或退回；通过后任务关闭，重复审核或继续修改返回 HTTP 409。退回后任务默认关闭，但具备审核权限的用户可以填写原因将任务重新打开修订：任务回到待审核队列，当前版本保持不变，原退回人、原因和时间继续留在历史中；后续修改追加新版本，再由审核人处理。审核通过只记录内部审核结论和定稿版本，不调用任何电商平台。数据库默认保存在 `data/sellerflow.db`，可通过 `SELLERFLOW_DATABASE_PATH` 修改；`data/` 已被 Git 忽略。
+
+工作台“版本时间线与修订对照”把 AI 原稿和每次人工保存展示为不可变版本卡片，并把创建、修改字段、退回、重开和通过事件归到对应版本。运营可以选择任意基准版本和目标版本，并排查看标题、卖点、描述、搜索词、结构化属性以及缺失/风险数量变化。历史版本接口只读，不会恢复、覆盖当前草稿或绕过审批。
 
 已批准定稿可以在工作台下载 JSON 或 CSV。JSON 使用带 `export_schema_version: 1` 的稳定白名单结构；CSV 使用 UTF-8 BOM 中文表头和公式注入保护。文件只包含定稿标题、卖点、描述、搜索词、属性及必要审核元信息，不包含供应商原文、内部事实引用、版本或操作历史。待审核、已退回和定稿版本不一致的任务返回 409；导出不会修改任务，也不会写入任何外部平台。设计见 [ADR 0010](docs/adr/0010-approved-listing-export.md)。
 
@@ -194,7 +198,8 @@ uv run pytest tests/test_postgres_integration.py
 - 缺失核心字段与风险文案检查报告；
 - 保存修改、通过形成内部定稿、退回修改、填写原因重新打开修订和查看每轮审核记录；
 - 下载已批准定稿的 JSON/CSV 交接文件；
-- 查看 AI 原始草稿、当前版本、操作人和完整操作历史。
+- 查看 AI 原始草稿、当前版本、操作人和完整操作历史；
+- 查看多轮修订时间线，并选择任意两个版本按字段对照；
 
 本机首次使用先在 `frontend/` 安装依赖，然后打开两个终端：
 

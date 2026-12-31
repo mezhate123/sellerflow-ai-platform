@@ -209,6 +209,34 @@ export interface ListingTaskDetail {
   history: ReviewAuditEvent[];
 }
 
+export interface ListingVersionSummary {
+  /** 从 1 开始递增的不可变草稿版本. */
+  version: number;
+  author_type: "ai" | "human";
+  author_name: string;
+  created_at: string;
+  /** 该版本上发生的创建、修改、审核或重开事件. */
+  events: ReviewAuditEvent[];
+}
+
+export interface ListingVersionHistoryResponse {
+  task_id: string;
+  current_version: number;
+  approved_version: number | null;
+  versions: ListingVersionSummary[];
+}
+
+export interface ListingVersionDetail {
+  task_id: string;
+  version: number;
+  author_type: "ai" | "human";
+  author_name: string;
+  created_at: string;
+  facts: ListingFact[];
+  draft: ListingDraft;
+  review: ReviewReport;
+}
+
 export interface ListingExportDownload {
   /** 定稿交接文件内容. */
   blob: Blob;

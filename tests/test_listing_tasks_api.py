@@ -251,6 +251,89 @@ async def test_task_provenance_is_saved_and_real_trial_requires_explicit_cohort(
     assert legacy.status_code == 422
 
 
+async def test_version_history_groups_events_and_reads_any_immutable_draft(
+    client: httpx.AsyncClient,
+) -> None:
+    """多轮退回重开和修改后, 时间线能关联各版本并按版本读取原稿与修订稿."""
+    created = await create_task(client)
+    task_id = created["id"]
+    edited = deepcopy(created["draft"])
+    edited["title"]["text"] = "Revised ExampleBrand Bottle"
+    saved_v2 = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}",
+        json={"editor_name": "运营小王", "draft": edited},
+    )
+    assert saved_v2.status_code == 200
+    returned = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/review",
+        json={"action": "return", "reviewer_name": "主管李", "comment": "补充描述"},
+    )
+    assert returned.status_code == 200
+    reopened = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/reopen", json={"reason": "供应商补充信息"}
+    )
+    assert reopened.status_code == 200
+    edited_v3 = deepcopy(reopened.json()["draft"])
+    edited_v3["description"]["text"] = "Final approved description after revision."
+    saved_v3 = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}",
+        json={"editor_name": "运营小李", "draft": edited_v3},
+    )
+    assert saved_v3.status_code == 200
+    approved = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/review",
+        json={"action": "approve", "reviewer_name": "主管李", "comment": "定稿"},
+    )
+    assert approved.status_code == 200
+
+    history = await client.get(f"/api/v1/listing-drafts/{task_id}/versions")
+    assert history.status_code == 200
+    result = history.json()
+    assert result["current_version"] == 3
+    assert result["approved_version"] == 3
+    assert [(item["version"], item["author_type"]) for item in result["versions"]] == [
+        (1, "ai"),
+        (2, "human"),
+        (3, "human"),
+    ]
+    assert [event["event_type"] for event in result["versions"][0]["events"]] == ["created"]
+    assert [event["event_type"] for event in result["versions"][1]["events"]] == [
+        "draft_edited",
+        "returned",
+        "reopened",
+    ]
+    assert result["versions"][1]["events"][0]["changed_fields"] == ["title"]
+    assert [event["event_type"] for event in result["versions"][2]["events"]] == [
+        "draft_edited",
+        "approved",
+    ]
+
+    original = await client.get(f"/api/v1/listing-drafts/{task_id}/versions/1")
+    version_two = await client.get(f"/api/v1/listing-drafts/{task_id}/versions/2")
+    version_three = await client.get(f"/api/v1/listing-drafts/{task_id}/versions/3")
+    assert original.json()["draft"]["title"]["text"] == created["draft"]["title"]["text"]
+    assert version_two.json()["draft"]["title"]["text"] == "Revised ExampleBrand Bottle"
+    assert (
+        version_two.json()["draft"]["description"]["text"]
+        == created["draft"]["description"]["text"]
+    )
+    assert version_three.json()["draft"]["description"]["text"] == (
+        "Final approved description after revision."
+    )
+    assert version_three.json()["review"]["missing_fields"] == [
+        "dimensions",
+        "weight",
+        "package_contents",
+    ]
+
+    missing_version = await client.get(f"/api/v1/listing-drafts/{task_id}/versions/99")
+    assert missing_version.status_code == 404
+    invalid_version = await client.get(f"/api/v1/listing-drafts/{task_id}/versions/0")
+    assert invalid_version.status_code == 422
+    missing_task = await client.get("/api/v1/listing-drafts/not-found/versions")
+    assert missing_task.status_code == 404
+
+
 async def test_created_task_can_be_listed_filtered_and_loaded(
     client: httpx.AsyncClient,
 ) -> None:

@@ -12,6 +12,8 @@ from sellerflow.listing.task_models import (
     ListingTaskDetail,
     ListingTaskListResponse,
     ListingTaskStatus,
+    ListingVersionDetail,
+    ListingVersionHistoryResponse,
     MissedIssueReportRequest,
     ReopenRevisionRequest,
     ReviewDecisionRequest,
@@ -60,6 +62,14 @@ class ListingTaskService:
     def get_task(self, task_id: str) -> ListingTaskDetail:
         """读取一个任务的当前草稿、原始 AI 草稿和全部操作历史."""
         return self._store.get_task(task_id)
+
+    def list_versions(self, task_id: str) -> ListingVersionHistoryResponse:
+        """读取全部不可变版本及关联事件, 供多轮修订时间线和版本对照使用."""
+        return self._store.list_versions(task_id)
+
+    def get_version(self, task_id: str, version: int) -> ListingVersionDetail:
+        """读取指定历史版本的草稿、事实和检查报告."""
+        return self._store.get_version(task_id, version)
 
     def edit_draft(self, task_id: str, request: DraftEditRequest) -> ListingTaskDetail:
         """校验人工修改稿并追加为新版本, 同时重新计算风险提示."""

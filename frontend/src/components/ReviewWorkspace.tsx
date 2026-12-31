@@ -21,6 +21,7 @@ import type {
 } from "../types";
 import ReviewFeedbackPanel from "./ReviewFeedbackPanel";
 import StatusBadge from "./StatusBadge";
+import VersionHistoryPanel from "./VersionHistoryPanel";
 
 export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "resolve" | "feedback" | null;
 
@@ -520,6 +521,12 @@ export default function ReviewWorkspace({
           </div>
         </section>
       ) : null}
+
+      <VersionHistoryPanel
+        taskId={detail.id}
+        currentVersion={detail.current_version}
+        refreshToken={`${detail.current_version}:${detail.history.length}`}
+      />
 
       <section className="history-panel" aria-labelledby="history-heading">
         <div className="panel-head">

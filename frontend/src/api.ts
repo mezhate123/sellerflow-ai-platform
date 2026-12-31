@@ -19,6 +19,8 @@ import type {
   ListingTaskDetail,
   ListingTaskListOptions,
   ListingTaskListResponse,
+  ListingVersionDetail,
+  ListingVersionHistoryResponse,
   ReviewAction,
   ReviewDecisionRequest,
   SubmitListingRequest,
@@ -163,6 +165,20 @@ export function listListingTasks(
 /** 读取单个任务的当前草稿、AI 原稿、检查报告和操作历史. */
 export function getListingTask(taskId: string): Promise<ListingTaskDetail> {
   return request<ListingTaskDetail>(`/api/v1/listing-drafts/${encodeURIComponent(taskId)}`);
+}
+
+/** 读取任务的全部不可变版本和每版关联事件, 用于多轮修订时间线. */
+export function listListingVersions(taskId: string): Promise<ListingVersionHistoryResponse> {
+  return request<ListingVersionHistoryResponse>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/versions`,
+  );
+}
+
+/** 读取一个指定历史版本用于字段级对照. */
+export function getListingVersion(taskId: string, version: number): Promise<ListingVersionDetail> {
+  return request<ListingVersionDetail>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/versions/${version}`,
+  );
 }
 
 /** 保存运营修改, 后端会追加新版本并重新计算风险提示. */
