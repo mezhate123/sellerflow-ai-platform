@@ -28,6 +28,7 @@ describe("审核队列组合筛选", () => {
           page={1}
           pageSize={20}
           controls={controls}
+          currentUserId="user-1"
           selectedForExport={new Set()}
           exporting={false}
           exportError={null}
@@ -61,6 +62,7 @@ describe("审核队列组合筛选", () => {
       risk: "yes",
       missing: "no",
       sort: "risk_desc",
+      assignment: "any",
     });
     expect(screen.getByText("共 45 个匹配任务")).toBeInTheDocument();
     expect(screen.getByText("第 2 / 3 页")).toBeInTheDocument();
@@ -85,6 +87,7 @@ describe("审核队列组合筛选", () => {
         page={0}
         pageSize={20}
         controls={EMPTY_QUEUE_CONTROLS}
+        currentUserId="user-1"
         selectedForExport={new Set()}
         exporting={false}
         exportError={null}
@@ -116,6 +119,9 @@ describe("审核队列组合筛选", () => {
       target_marketplace: "amazon_us" as const,
       data_source: "constructed_sample" as const,
       trial_cohort: null,
+      assigned_reviewer_id: null,
+      assigned_reviewer_name: null,
+      assigned_at: null,
       status: "approved" as const,
       generator_model: "fake-model",
       current_version: 1,
@@ -137,6 +143,7 @@ describe("审核队列组合筛选", () => {
         page={0}
         pageSize={20}
         controls={EMPTY_QUEUE_CONTROLS}
+        currentUserId="user-1"
         selectedForExport={new Set([task.id])}
         exporting={false}
         exportError={null}

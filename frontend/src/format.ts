@@ -77,6 +77,8 @@ export function eventLabel(eventType: ReviewEventType): string {
     approved: "审核通过",
     returned: "退回修改",
     reopened: "重新打开修订",
+    assigned: "分配负责人",
+    unassigned: "取消负责人",
   };
   return labels[eventType];
 }

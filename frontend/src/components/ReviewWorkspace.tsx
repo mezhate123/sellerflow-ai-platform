@@ -11,6 +11,7 @@ import {
 } from "../format";
 import type {
   FeedbackSection,
+  AuthUser,
   IssueAccuracyFeedbackRecord,
   IssueResolution,
   ListingDraft,
@@ -20,10 +21,11 @@ import type {
   ReviewIssue,
 } from "../types";
 import ReviewFeedbackPanel from "./ReviewFeedbackPanel";
+import ReviewAssignmentPanel from "./ReviewAssignmentPanel";
 import StatusBadge from "./StatusBadge";
 import VersionHistoryPanel from "./VersionHistoryPanel";
 
-export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "restore" | "resolve" | "feedback" | null;
+export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "restore" | "resolve" | "feedback" | "assign" | null;
 
 interface ReviewWorkspaceProps {
   /** 当前任务的完整详情, 包含当前稿、AI 原稿和操作历史. */
@@ -34,6 +36,8 @@ interface ReviewWorkspaceProps {
   searchTermsText: string;
   /** 当前操作人, 用于保存修改和审核留痕. */
   operator: string;
+  /** 当前可信登录用户, 用于限制可见的负责人操作. */
+  currentUser: AuthUser;
   /** 审核意见, 退回修改时必填. */
   comment: string;
   /** 当前正在执行的写操作. */
@@ -62,6 +66,8 @@ interface ReviewWorkspaceProps {
   onExport: (format: ListingExportFormat) => void;
   /** 把历史版本恢复成新的待审核草稿并重算检查. */
   onRestoreVersion: (version: number, reason: string) => Promise<boolean>;
+  /** 分配、认领或取消负责人. */
+  onAssign: (assigneeUserId: string | null, reason: string) => Promise<boolean>;
   /** 记录当前版本某条问题的接受风险或不适用结论. */
   onResolveIssue: (issueId: string, decision: IssueResolution["decision"], reason: string) => void;
   /** 反馈一条检查问题是否有效或属于误报. */
@@ -85,6 +91,7 @@ export default function ReviewWorkspace({
   draft,
   searchTermsText,
   operator,
+  currentUser,
   comment,
   busy,
   dirty,
@@ -99,6 +106,7 @@ export default function ReviewWorkspace({
   onReopen,
   onExport,
   onRestoreVersion,
+  onAssign,
   onResolveIssue,
   onClassifyIssue,
   onReportMissedIssue,
@@ -244,6 +252,8 @@ export default function ReviewWorkspace({
           {actionError}
         </div>
       ) : null}
+
+      <ReviewAssignmentPanel detail={detail} currentUser={currentUser} busy={busy !== null} onAssign={onAssign} />
 
       <div className="review-grid">
         <section className="panel source-panel" aria-labelledby="source-heading">

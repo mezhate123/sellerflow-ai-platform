@@ -10,7 +10,7 @@ export type TaskStatus = "needs_review" | "approved" | "returned";
 export type ReviewAction = "approve" | "return";
 export type ListingExportFormat = "json" | "csv";
 export type ListingTaskSort = "updated_desc" | "updated_asc" | "risk_desc" | "missing_desc";
-export type ReviewEventType = "created" | "draft_edited" | "approved" | "returned" | "reopened";
+export type ReviewEventType = "created" | "draft_edited" | "approved" | "returned" | "reopened" | "assigned" | "unassigned";
 
 export interface GroundedText {
   /** 草稿文案, 例如英文标题或一条卖点. */
@@ -161,6 +161,8 @@ export interface ReviewAuditEvent {
   changed_fields: string[];
   /** 人工保存若从历史版本恢复, 记录来源版本; 普通保存为空. */
   restored_from_version?: number | null;
+  assignee_user_id?: string | null;
+  assignee_name?: string | null;
 }
 
 export interface ListingTaskSummary {
@@ -170,6 +172,9 @@ export interface ListingTaskSummary {
   target_marketplace: TargetMarketplace;
   data_source: ListingDataSource;
   trial_cohort: string | null;
+  assigned_reviewer_id: string | null;
+  assigned_reviewer_name: string | null;
+  assigned_at: string | null;
   status: TaskStatus;
   generator_model: string;
   current_version: number;
@@ -188,6 +193,10 @@ export interface ListingTaskDetail {
   target_marketplace: TargetMarketplace;
   data_source: ListingDataSource;
   trial_cohort: string | null;
+  assigned_reviewer_id: string | null;
+  assigned_reviewer_name: string | null;
+  assigned_at: string | null;
+  assigned_by: string | null;
   status: TaskStatus;
   generator_model: string;
   current_version: number;
@@ -260,6 +269,7 @@ export interface ListingTaskListOptions {
   has_risk?: boolean;
   has_missing_fields?: boolean;
   sort?: ListingTaskSort;
+  assignment?: "any" | "mine" | "unassigned";
   limit?: number;
   offset?: number;
 }

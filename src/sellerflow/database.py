@@ -11,7 +11,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 DatabaseTarget = Path | str
-REQUIRED_SCHEMA_REVISION = "20261231_0005"
+REQUIRED_SCHEMA_REVISION = "20261231_0006"
 _POSTGRES_POOLS: dict[tuple[str, bool], Any] = {}
 
 

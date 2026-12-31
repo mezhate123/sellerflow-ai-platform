@@ -603,6 +603,13 @@ button:disabled {
 .source-constructed_sample { color: #92400e; background: #fef3c7; border: 1px solid #fcd34d; }
 .source-test { color: #475569; background: #f1f5f9; border: 1px solid #cbd5e1; }
 .source-legacy_unclassified { color: #9a3412; background: #ffedd5; border: 1px solid #fdba74; }
+.assignment-chip { display: inline-flex; margin-top: 6px; padding: 2px 7px; font-size: 10px; font-weight: 700; color: #64748b; background: #f1f5f9; border-radius: 999px; }
+.assignment-chip.mine { color: #6d28d9; background: #ede9fe; }
+.assignment-panel { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 13px; background: #f8fafc; border: 1px solid #dbe3ee; border-radius: 11px; }
+.assignment-panel > div:first-child { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.assignment-panel small { color: #64748b; font-size: 10px; }
+.assignment-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
+.assignment-controls input, .assignment-controls select { min-height: 34px; padding: 6px 8px; font: inherit; font-size: 11px; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; }
 
 .status-badge {
   display: inline-flex;

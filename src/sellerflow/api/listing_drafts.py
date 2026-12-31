@@ -5,7 +5,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 
 from sellerflow.auth.access import AccessControl, actor_for
-from sellerflow.auth.models import Permission, User
+from sellerflow.auth.models import Permission, Role, User
+from sellerflow.auth.store import AuthStore
 from sellerflow.listing.errors import (
     AIProviderNotConfiguredError,
     AIProviderRequestError,
@@ -35,6 +36,8 @@ from sellerflow.listing.task_models import (
     ReopenRevisionRequest,
     RestoreVersionRequest,
     ReviewDecisionRequest,
+    TaskAssignmentFilter,
+    TaskAssignmentRequest,
     TaskSort,
 )
 from sellerflow.listing.task_service import ListingTaskService
@@ -45,6 +48,7 @@ def create_listing_draft_router(
     generator: ListingGenerator,
     task_store: ReviewTaskStore,
     access: AccessControl,
+    auth_store: AuthStore,
 ) -> APIRouter:
     """使用模型生成器和任务存储创建路由, 便于正式运行和测试时分别替换."""
     router = APIRouter(prefix="/api/v1/listing-drafts", tags=["listing-drafts"])
@@ -104,11 +108,14 @@ def create_listing_draft_router(
             TaskSort,
             Query(description="更新时间、风险数量或缺失数量的排序方式"),
         ] = "updated_desc",
+        assignment: Annotated[
+            TaskAssignmentFilter,
+            Query(description="any 全部, mine 我的待办, unassigned 未分配"),
+        ] = "any",
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> ListingTaskListResponse:
         """按可组合条件筛选、排序并分页, 返回过滤后的任务总数供队列展示."""
-        del user
         return service.list_tasks(
             status=status_filter,
             limit=limit,
@@ -117,8 +124,67 @@ def create_listing_draft_router(
             data_source=data_source,
             has_risk=has_risk,
             has_missing_fields=has_missing_fields,
+            assigned_to_user_id=(
+                user.id if assignment == "mine" and user.id != "local-unauthenticated" else None
+            ),
+            unassigned_only=assignment == "unassigned",
             sort=sort,
         )
+
+    @router.put(
+        "/{task_id}/assignment", response_model=ListingTaskDetail, summary="分配或取消任务负责人"
+    )
+    def assign_listing_task(
+        task_id: str,
+        request: TaskAssignmentRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_REVIEW))],
+    ) -> ListingTaskDetail:
+        """管理员可分配或改派, 审核员只能认领自己或释放自己的任务."""
+        try:
+            current = service.get_task(task_id)
+            desired_id = request.assignee_user_id
+            assignee_name: str | None = None
+            if desired_id is None:
+                if user.role is not Role.ADMIN and current.assigned_reviewer_id != user.id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN, detail="只能释放分配给自己的任务"
+                    )
+            else:
+                if user.role is not Role.ADMIN and desired_id != user.id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN, detail="审核员只能认领自己"
+                    )
+                if (
+                    user.role is not Role.ADMIN
+                    and current.assigned_reviewer_id is not None
+                    and current.assigned_reviewer_id != user.id
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN, detail="任务已分配给其他审核员"
+                    )
+                target = next(
+                    (item for item in auth_store.list_users() if item.id == desired_id), None
+                )
+                if target is None or not target.active:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND, detail="负责人账号不存在或已停用"
+                    )
+                if target.role not in {Role.ADMIN, Role.REVIEWER}:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="负责人必须是启用中的管理员或审核员",
+                    )
+                assignee_name = target.display_name
+            return service.assign_task(
+                task_id,
+                request,
+                actor_for(user, "本地审核员"),
+                assignee_name,
+            )
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     @router.post("/batch-export", summary="批量导出多个已批准内部定稿")
     def batch_export_listing_tasks(

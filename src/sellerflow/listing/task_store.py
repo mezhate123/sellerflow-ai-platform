@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS listing_tasks (
         data_source IN ('real_trial', 'constructed_sample', 'test', 'legacy_unclassified')
     ),
     trial_cohort TEXT,
+    assigned_reviewer_id TEXT,
+    assigned_reviewer_name TEXT,
+    assigned_at TEXT,
+    assigned_by TEXT,
     source_text TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('needs_review', 'approved', 'returned')),
     generator_model TEXT NOT NULL,
@@ -98,7 +102,10 @@ CREATE TABLE IF NOT EXISTS listing_task_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id TEXT NOT NULL,
     event_type TEXT NOT NULL CHECK (
-        event_type IN ('created', 'draft_edited', 'approved', 'returned', 'reopened')
+        event_type IN (
+            'created', 'draft_edited', 'approved', 'returned', 'reopened',
+            'assigned', 'unassigned'
+        )
     ),
     actor TEXT NOT NULL,
     version INTEGER NOT NULL,
@@ -217,6 +224,15 @@ class ReviewTaskStore:
             )
         if "trial_cohort" not in columns:
             connection.execute("ALTER TABLE listing_tasks ADD COLUMN trial_cohort TEXT")
+        # 分配字段均可空, 旧测试任务保持未分配, 不需要数据回填.
+        for name in (
+            "assigned_reviewer_id",
+            "assigned_reviewer_name",
+            "assigned_at",
+            "assigned_by",
+        ):
+            if name not in columns:
+                connection.execute(f"ALTER TABLE listing_tasks ADD COLUMN {name} TEXT")
 
     @staticmethod
     def _ensure_sqlite_reopened_event_support(connection: sqlite3.Connection) -> None:
@@ -224,7 +240,7 @@ class ReviewTaskStore:
         row = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'listing_task_events'"
         ).fetchone()
-        if row is None or "'reopened'" in str(row["sql"]):
+        if row is None or "'assigned'" in str(row["sql"]):
             return
         # SQLite 不能直接修改 CHECK 约束; 在同一事务复制原事件, 失败时保留旧表.
         connection.execute("BEGIN IMMEDIATE")
@@ -239,7 +255,8 @@ class ReviewTaskStore:
                     task_id TEXT NOT NULL,
                     event_type TEXT NOT NULL CHECK (
                         event_type IN (
-                            'created', 'draft_edited', 'approved', 'returned', 'reopened'
+                            'created', 'draft_edited', 'approved', 'returned', 'reopened',
+                            'assigned', 'unassigned'
                         )
                     ),
                     actor TEXT NOT NULL,
@@ -385,6 +402,8 @@ class ReviewTaskStore:
         data_source: ListingDataSource | None = None,
         has_risk: bool | None = None,
         has_missing_fields: bool | None = None,
+        assigned_to_user_id: str | None = None,
+        unassigned_only: bool = False,
         sort: TaskSort = "updated_desc",
     ) -> ListingTaskListResponse:
         """按状态、文本、来源和审核结果组合筛选, 排序分页后返回真实总数."""
@@ -414,6 +433,10 @@ class ReviewTaskStore:
             items = [item for item in items if (item.risk_finding_count > 0) is has_risk]
         if has_missing_fields is not None:
             items = [item for item in items if (len(item.missing_fields) > 0) is has_missing_fields]
+        if assigned_to_user_id is not None:
+            items = [item for item in items if item.assigned_reviewer_id == assigned_to_user_id]
+        if unassigned_only:
+            items = [item for item in items if item.assigned_reviewer_id is None]
 
         if sort == "updated_asc":
             items.sort(key=lambda item: (item.updated_at, item.id))
@@ -827,6 +850,65 @@ class ReviewTaskStore:
             )
         return self.get_task(task_id)
 
+    def assign_task(
+        self,
+        task_id: str,
+        assignee_user_id: str | None,
+        assignee_name: str | None,
+        actor: str,
+        reason: str = "",
+    ) -> ListingTaskDetail:
+        """分配、认领或取消负责人, 状态和留痕事件在同一事务提交."""
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            row = self._fetch_task_row(connection, task_id)
+            status = ListingTaskStatus(str(row["status"]))
+            if status not in {ListingTaskStatus.NEEDS_REVIEW, ListingTaskStatus.RETURNED}:
+                raise InvalidTaskStateError("只有待审核或已退回任务可以调整负责人")
+            current_id = (
+                str(row["assigned_reviewer_id"])
+                if row["assigned_reviewer_id"] is not None
+                else None
+            )
+            if current_id == assignee_user_id:
+                raise InvalidTaskStateError("任务负责人没有变化")
+            if assignee_user_id is None:
+                connection.execute(
+                    "UPDATE listing_tasks SET assigned_reviewer_id = NULL, "
+                    "assigned_reviewer_name = NULL, assigned_at = NULL, assigned_by = NULL, "
+                    "updated_at = ? WHERE id = ?",
+                    (now, task_id),
+                )
+                event_type = ReviewEventType.UNASSIGNED
+                details: dict[str, object] = {"comment": reason or "取消负责人"}
+            else:
+                connection.execute(
+                    "UPDATE listing_tasks SET assigned_reviewer_id = ?, "
+                    "assigned_reviewer_name = ?, assigned_at = ?, assigned_by = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (assignee_user_id, assignee_name, now, actor, now, task_id),
+                )
+                event_type = ReviewEventType.ASSIGNED
+                details = {
+                    "assignee_user_id": assignee_user_id,
+                    "assignee_name": assignee_name,
+                    "comment": reason or f"分配给 {assignee_name}",
+                }
+            connection.execute(
+                "INSERT INTO listing_task_events "
+                "(task_id, event_type, actor, version, occurred_at, details_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    event_type.value,
+                    actor,
+                    int(row["current_version"]),
+                    now,
+                    json.dumps(details, ensure_ascii=False),
+                ),
+            )
+        return self.get_task(task_id)
+
     def resolve_issue(
         self,
         task_id: str,
@@ -989,6 +1071,19 @@ class ReviewTaskStore:
             target_marketplace=target_marketplace,
             data_source=ListingDataSource(str(row["data_source"])),
             trial_cohort=(str(row["trial_cohort"]) if row["trial_cohort"] is not None else None),
+            assigned_reviewer_id=(
+                str(row["assigned_reviewer_id"])
+                if row["assigned_reviewer_id"] is not None
+                else None
+            ),
+            assigned_reviewer_name=(
+                str(row["assigned_reviewer_name"])
+                if row["assigned_reviewer_name"] is not None
+                else None
+            ),
+            assigned_at=(
+                _parse_datetime(str(row["assigned_at"])) if row["assigned_at"] is not None else None
+            ),
             status=ListingTaskStatus(str(row["status"])),
             generator_model=str(row["generator_model"]),
             current_version=int(row["current_version"]),
@@ -1039,6 +1134,24 @@ class ReviewTaskStore:
             target_marketplace=source.target_marketplace,
             data_source=source.data_source,
             trial_cohort=source.trial_cohort,
+            assigned_reviewer_id=(
+                str(task_row["assigned_reviewer_id"])
+                if task_row["assigned_reviewer_id"] is not None
+                else None
+            ),
+            assigned_reviewer_name=(
+                str(task_row["assigned_reviewer_name"])
+                if task_row["assigned_reviewer_name"] is not None
+                else None
+            ),
+            assigned_at=(
+                _parse_datetime(str(task_row["assigned_at"]))
+                if task_row["assigned_at"] is not None
+                else None
+            ),
+            assigned_by=(
+                str(task_row["assigned_by"]) if task_row["assigned_by"] is not None else None
+            ),
             status=ListingTaskStatus(str(task_row["status"])),
             generator_model=str(task_row["generator_model"]),
             current_version=int(task_row["current_version"]),
@@ -1125,6 +1238,8 @@ class ReviewTaskStore:
         comment_value = details.get("comment")
         changed_value = details.get("changed_fields")
         restored_value = details.get("restored_from_version")
+        assignee_id_value = details.get("assignee_user_id")
+        assignee_name_value = details.get("assignee_name")
         changed_fields = (
             [str(item) for item in cast(list[object], changed_value)]
             if isinstance(changed_value, list)
@@ -1140,5 +1255,11 @@ class ReviewTaskStore:
             changed_fields=changed_fields,
             restored_from_version=(
                 int(restored_value) if isinstance(restored_value, int) else None
+            ),
+            assignee_user_id=(
+                str(assignee_id_value) if isinstance(assignee_id_value, str) else None
+            ),
+            assignee_name=(
+                str(assignee_name_value) if isinstance(assignee_name_value, str) else None
             ),
         )

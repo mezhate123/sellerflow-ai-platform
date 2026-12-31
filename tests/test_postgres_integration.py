@@ -274,7 +274,7 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
     command.upgrade(config, "head")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("20261231_0005",)
+        assert version == ("20261231_0006",)
         migrated = connection.execute(
             "SELECT data_source, trial_cohort FROM listing_tasks "
             "WHERE id = 'legacy-before-provenance'"
