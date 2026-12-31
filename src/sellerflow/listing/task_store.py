@@ -41,6 +41,8 @@ from sellerflow.listing.task_models import (
     ReviewAuditEvent,
     ReviewDecisionRequest,
     ReviewEventType,
+    TaskCommentMention,
+    TaskCommentRecord,
     TaskSort,
 )
 
@@ -167,6 +169,24 @@ CREATE TABLE IF NOT EXISTS listing_missed_issue_reports (
 
 CREATE INDEX IF NOT EXISTS idx_listing_missed_reports_task
     ON listing_missed_issue_reports(task_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS listing_task_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    author_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    mentions_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    resolved_by_id TEXT,
+    resolved_by_name TEXT,
+    resolution_note TEXT,
+    FOREIGN KEY (task_id) REFERENCES listing_tasks(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_listing_task_comments_task
+    ON listing_task_comments(task_id, id);
 """
 
 # 数据库里的 facts_json 是事实数组, 用 Pydantic 适配器恢复成强类型对象.
@@ -491,6 +511,12 @@ class ReviewTaskStore:
                 "WHERE task_id = ? ORDER BY id ASC",
                 (task_id,),
             ).fetchall()
+            comment_rows = connection.execute(
+                "SELECT id, task_id, version, author_id, author_name, body, mentions_json, "
+                "created_at, resolved_at, resolved_by_id, resolved_by_name, resolution_note "
+                "FROM listing_task_comments WHERE task_id = ? ORDER BY id ASC",
+                (task_id,),
+            ).fetchall()
         return self._build_detail(
             task_row,
             current_row,
@@ -499,6 +525,7 @@ class ReviewTaskStore:
             resolution_rows,
             feedback_rows,
             missed_rows,
+            comment_rows,
         )
 
     def list_versions(self, task_id: str) -> ListingVersionHistoryResponse:
@@ -909,6 +936,61 @@ class ReviewTaskStore:
             )
         return self.get_task(task_id)
 
+    def add_comment(
+        self,
+        task_id: str,
+        author_id: str,
+        author_name: str,
+        body: str,
+        mentions: list[TaskCommentMention],
+    ) -> ListingTaskDetail:
+        """追加一条任务跟进备注, 记录当前版本、作者和被 @ 的启用账号快照."""
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            row = self._fetch_task_row(connection, task_id)
+            connection.execute(
+                "INSERT INTO listing_task_comments "
+                "(task_id, version, author_id, author_name, body, mentions_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    int(row["current_version"]),
+                    author_id,
+                    author_name,
+                    body,
+                    json.dumps([item.model_dump() for item in mentions], ensure_ascii=False),
+                    now,
+                ),
+            )
+        return self.get_task(task_id)
+
+    def resolve_comment(
+        self,
+        task_id: str,
+        comment_id: int,
+        resolved_by_id: str,
+        resolved_by_name: str,
+        note: str,
+    ) -> ListingTaskDetail:
+        """把一条未解决跟进标记为已解决; 重复解决返回冲突而不是覆盖原结论."""
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            self._fetch_task_row(connection, task_id)
+            row = connection.execute(
+                "SELECT resolved_at FROM listing_task_comments WHERE id = ? AND task_id = ?",
+                (comment_id, task_id),
+            ).fetchone()
+            if row is None:
+                raise ListingTaskNotFoundError(f"跟进备注 {comment_id} 不存在")
+            if row["resolved_at"] is not None:
+                raise InvalidTaskStateError("该跟进备注已经标记为解决")
+            connection.execute(
+                "UPDATE listing_task_comments SET resolved_at = ?, resolved_by_id = ?, "
+                "resolved_by_name = ?, resolution_note = ? WHERE id = ? AND task_id = ?",
+                (now, resolved_by_id, resolved_by_name, note or None, comment_id, task_id),
+            )
+        return self.get_task(task_id)
+
     def resolve_issue(
         self,
         task_id: str,
@@ -1106,6 +1188,7 @@ class ReviewTaskStore:
         resolution_rows: list[sqlite3.Row] | None = None,
         feedback_rows: list[sqlite3.Row] | None = None,
         missed_rows: list[sqlite3.Row] | None = None,
+        comment_rows: list[sqlite3.Row] | None = None,
     ) -> ListingTaskDetail:
         """把任务主表、当前版本、AI 原稿和操作事件组装成完整详情."""
         source = ProductSource(
@@ -1227,6 +1310,40 @@ class ReviewTaskStore:
                     reported_at=_parse_datetime(str(row["reported_at"])),
                 )
                 for row in (missed_rows or [])
+            ],
+            comments=[
+                TaskCommentRecord(
+                    id=int(row["id"]),
+                    task_id=str(row["task_id"]),
+                    version=int(row["version"]),
+                    author_id=str(row["author_id"]),
+                    author_name=str(row["author_name"]),
+                    body=str(row["body"]),
+                    mentions=[
+                        TaskCommentMention.model_validate(item)
+                        for item in cast(
+                            list[dict[str, object]], json.loads(str(row["mentions_json"]))
+                        )
+                    ],
+                    created_at=_parse_datetime(str(row["created_at"])),
+                    resolved_at=(
+                        _parse_datetime(str(row["resolved_at"]))
+                        if row["resolved_at"] is not None
+                        else None
+                    ),
+                    resolved_by_id=(
+                        str(row["resolved_by_id"]) if row["resolved_by_id"] is not None else None
+                    ),
+                    resolved_by_name=(
+                        str(row["resolved_by_name"])
+                        if row["resolved_by_name"] is not None
+                        else None
+                    ),
+                    resolution_note=(
+                        str(row["resolution_note"]) if row["resolution_note"] is not None else None
+                    ),
+                )
+                for row in (comment_rows or [])
             ],
         )
 
