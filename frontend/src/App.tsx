@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   createListingTask,
   assignListingTask,
+  addListingComment,
   exportApprovedListings,
   exportApprovedListing,
   getAuthSession,
@@ -14,6 +15,7 @@ import {
   reportMissedListingIssue,
   reopenListingTask,
   restoreListingVersion,
+  resolveListingComment,
   saveListingDraft,
   resolveListingIssue,
   submitIssueAccuracyFeedback,
@@ -532,6 +534,24 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
   }
 
+  /** 追加任务协作备注并刷新任务详情. */
+  async function handleAddComment(body: string): Promise<boolean> {
+    if (detail === null) return false;
+    setBusy("comment"); setActionError(null);
+    try { applyUpdatedDetail(await addListingComment(detail.id, body)); setNotice("跟进备注已保存。"); return true; }
+    catch (caught) { setActionError(getErrorMessage(caught)); return false; }
+    finally { setBusy(null); }
+  }
+
+  /** 标记跟进备注已解决并刷新详情. */
+  async function handleResolveComment(commentId: number, note: string): Promise<boolean> {
+    if (detail === null) return false;
+    setBusy("comment"); setActionError(null);
+    try { applyUpdatedDetail(await resolveListingComment(detail.id, commentId, note)); setNotice("跟进备注已标记为解决。"); return true; }
+    catch (caught) { setActionError(getErrorMessage(caught)); return false; }
+    finally { setBusy(null); }
+  }
+
   /** 记录审核人对当前版本问题的明确处理结论, 并刷新审批门禁状态. */
   async function handleResolveIssue(
     issueId: string,
@@ -735,6 +755,8 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
               onExport={(format) => void handleExport(format)}
               onRestoreVersion={handleRestoreVersion}
               onAssign={handleAssign}
+              onAddComment={handleAddComment}
+              onResolveComment={handleResolveComment}
               onResolveIssue={(issueId, decision, reason) => void handleResolveIssue(issueId, decision, reason)}
               onClassifyIssue={handleClassifyIssue}
               onReportMissedIssue={handleReportMissedIssue}
