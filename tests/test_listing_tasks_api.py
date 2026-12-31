@@ -331,6 +331,78 @@ async def test_return_requires_reason_and_records_decision(client: httpx.AsyncCl
     assert second_review.status_code == 409
 
 
+async def test_returned_task_can_be_reopened_revised_and_reviewed_again(
+    client: httpx.AsyncClient,
+) -> None:
+    """退回任务可填写原因重开, 保留原退回记录, 修改后再由审核人处理."""
+    created = await create_task(client)
+    task_id = created["id"]
+    returned = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/review",
+        json={
+            "action": "return",
+            "reviewer_name": "主管李",
+            "comment": "卖点需要补充包装信息",
+        },
+    )
+    assert returned.status_code == 200
+
+    too_short = await client.post(f"/api/v1/listing-drafts/{task_id}/reopen", json={"reason": " "})
+    assert too_short.status_code == 422
+
+    reopened = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/reopen",
+        json={"reason": "供应商已补充包装资料, 重新修订卖点"},
+    )
+    assert reopened.status_code == 200
+    detail = reopened.json()
+    assert detail["status"] == "needs_review"
+    assert detail["current_version"] == 1
+    assert detail["reviewer_name"] is None
+    assert detail["reviewed_at"] is None
+    assert detail["review_comment"] is None
+    assert [item["event_type"] for item in detail["history"]][-2:] == ["returned", "reopened"]
+    assert detail["history"][-1]["comment"] == "供应商已补充包装资料, 重新修订卖点"
+    assert detail["history"][-1]["actor"] == "当前审核人"
+
+    # 已进入待审核后重复重开必须返回冲突, 防止重复事件和并发状态覆盖.
+    duplicate = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/reopen", json={"reason": "重复重开"}
+    )
+    assert duplicate.status_code == 409
+
+    edited = deepcopy(detail["draft"])
+    edited["description"]["text"] = "Revised description for another review round."
+    saved = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}",
+        json={"editor_name": "运营小王", "draft": edited},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["current_version"] == 2
+
+    approved = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/review",
+        json={"action": "approve", "reviewer_name": "主管李", "comment": "修订完成"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["approved_version"] == 2
+    assert [item["event_type"] for item in approved.json()["history"]][-3:] == [
+        "reopened",
+        "draft_edited",
+        "approved",
+    ]
+    audit = await client.get("/api/v1/audit-events", params={"event_type": "reopened"})
+    assert audit.status_code == 200
+    assert audit.json()["total"] == 1
+    assert audit.json()["items"][0]["summary"] == "重新打开修订"
+
+    approved_reopen = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/reopen", json={"reason": "定稿后不能重开"}
+    )
+    assert approved_reopen.status_code == 409
+
+
 async def test_list_supports_status_filter_and_pagination(client: httpx.AsyncClient) -> None:
     """审核列表应按状态筛选、按分页参数返回, 并统计真实总数."""
     first = await create_task(client)

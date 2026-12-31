@@ -33,12 +33,14 @@ class ReviewAction(StrEnum):
 
 
 class ReviewEventType(StrEnum):
-    """写入操作记录表的四类审核任务事件."""
+    """写入操作记录表的审核任务事件."""
 
     CREATED = "created"
     DRAFT_EDITED = "draft_edited"
     APPROVED = "approved"
     RETURNED = "returned"
+    # 退回任务重新进入可编辑状态时记录, 不覆盖原退回意见.
+    REOPENED = "reopened"
 
 
 class DraftEditRequest(BaseModel):
@@ -66,6 +68,14 @@ class ReviewDecisionRequest(BaseModel):
         if self.action is ReviewAction.RETURN and not self.comment:
             raise ValueError("退回修改时必须填写原因")
         return self
+
+
+class ReopenRevisionRequest(BaseModel):
+    """重新打开退回任务时提交的原因, 用于区分主动重审和无意重复操作."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(min_length=2, max_length=2000)
 
 
 class IssueResolutionRequest(BaseModel):

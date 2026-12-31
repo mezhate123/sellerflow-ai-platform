@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS listing_task_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id TEXT NOT NULL,
     event_type TEXT NOT NULL CHECK (
-        event_type IN ('created', 'draft_edited', 'approved', 'returned')
+        event_type IN ('created', 'draft_edited', 'approved', 'returned', 'reopened')
     ),
     actor TEXT NOT NULL,
     version INTEGER NOT NULL,
@@ -214,6 +214,61 @@ class ReviewTaskStore:
         if "trial_cohort" not in columns:
             connection.execute("ALTER TABLE listing_tasks ADD COLUMN trial_cohort TEXT")
 
+    @staticmethod
+    def _ensure_sqlite_reopened_event_support(connection: sqlite3.Connection) -> None:
+        """重建仍带旧事件约束的 SQLite 表, 让退回任务可以写入重新打开事件."""
+        row = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'listing_task_events'"
+        ).fetchone()
+        if row is None or "'reopened'" in str(row["sql"]):
+            return
+        # SQLite 不能直接修改 CHECK 约束; 在同一事务复制原事件, 失败时保留旧表.
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            connection.execute(
+                "ALTER TABLE listing_task_events RENAME TO listing_task_events_legacy"
+            )
+            connection.execute(
+                """
+                CREATE TABLE listing_task_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL CHECK (
+                        event_type IN (
+                            'created', 'draft_edited', 'approved', 'returned', 'reopened'
+                        )
+                    ),
+                    actor TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    details_json TEXT NOT NULL,
+                    FOREIGN KEY (task_id) REFERENCES listing_tasks(id) ON DELETE CASCADE
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO listing_task_events (
+                    id, task_id, event_type, actor, version, occurred_at, details_json
+                )
+                SELECT id, task_id, event_type, actor, version, occurred_at, details_json
+                FROM listing_task_events_legacy
+                """
+            )
+            connection.execute("DROP TABLE listing_task_events_legacy")
+            connection.execute(
+                "CREATE INDEX idx_listing_task_events_task ON listing_task_events(task_id, id)"
+            )
+            connection.execute(
+                "CREATE INDEX idx_listing_task_events_occurred "
+                "ON listing_task_events(occurred_at DESC, id DESC)"
+            )
+        except BaseException:
+            connection.execute("ROLLBACK")
+            raise
+        else:
+            connection.execute("COMMIT")
+
     @contextmanager
     def _connection(self) -> Generator[sqlite3.Connection, None, None]:
         """打开一次数据库连接并确保表结构存在, 退出时关闭连接."""
@@ -223,6 +278,7 @@ class ReviewTaskStore:
             # PostgreSQL 的结构变化只由 Alembic 管理; SQLite 试运行文件则在连接时安全补列.
             if not is_postgres_target(self._database_target):
                 self._ensure_sqlite_provenance_columns(connection)
+                self._ensure_sqlite_reopened_event_support(connection)
             yield connection
 
     @contextmanager
@@ -638,6 +694,48 @@ class ReviewTaskStore:
                     current_version,
                     now,
                     json.dumps(details, ensure_ascii=False),
+                ),
+            )
+        return self.get_task(task_id)
+
+    def reopen_returned_task(self, task_id: str, reason: str, actor: str) -> ListingTaskDetail:
+        """把已退回任务重新置为待审核并追加原因; 原退回结论保留在事件历史中."""
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            row = self._fetch_task_row(connection, task_id)
+            if str(row["status"]) != ListingTaskStatus.RETURNED.value:
+                raise InvalidTaskStateError(
+                    f"审核任务当前状态为 {row['status']}, 只有已退回任务可以重新打开修订"
+                )
+            version = int(row["current_version"])
+            # 清空当前展示的退回元数据, 原意见仍在 returned 与 reopened 事件里可追溯.
+            connection.execute(
+                """
+                UPDATE listing_tasks
+                SET status = ?, approved_version = NULL, reviewer_name = NULL,
+                    reviewed_at = NULL, review_comment = NULL, updated_at = ?
+                WHERE id = ? AND status = ?
+                """,
+                (
+                    ListingTaskStatus.NEEDS_REVIEW.value,
+                    now,
+                    task_id,
+                    ListingTaskStatus.RETURNED.value,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO listing_task_events (
+                    task_id, event_type, actor, version, occurred_at, details_json
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    ReviewEventType.REOPENED.value,
+                    actor,
+                    version,
+                    now,
+                    json.dumps({"comment": reason}, ensure_ascii=False),
                 ),
             )
         return self.get_task(task_id)

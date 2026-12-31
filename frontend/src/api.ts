@@ -175,6 +175,14 @@ export function submitListingReview(
   );
 }
 
+/** 将已退回任务重新打开修订; 原因由服务端与可信操作人一起写入操作历史. */
+export function reopenListingTask(taskId: string, reason: string): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/reopen`,
+    { method: "POST", body: JSON.stringify({ reason }) },
+  );
+}
+
 /** 把 unknown 异常转换为页面可以显示的中文消息. */
 export function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "操作失败, 请稍后重试";

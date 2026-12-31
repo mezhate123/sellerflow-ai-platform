@@ -8,7 +8,7 @@ export type ListingDataSource =
   | "legacy_unclassified";
 export type TaskStatus = "needs_review" | "approved" | "returned";
 export type ReviewAction = "approve" | "return";
-export type ReviewEventType = "created" | "draft_edited" | "approved" | "returned";
+export type ReviewEventType = "created" | "draft_edited" | "approved" | "returned" | "reopened";
 
 export interface GroundedText {
   /** 草稿文案, 例如英文标题或一条卖点. */

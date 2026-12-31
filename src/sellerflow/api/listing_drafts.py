@@ -24,6 +24,7 @@ from sellerflow.listing.task_models import (
     ListingTaskListResponse,
     ListingTaskStatus,
     MissedIssueReportRequest,
+    ReopenRevisionRequest,
     ReviewDecisionRequest,
 )
 from sellerflow.listing.task_service import ListingTaskService
@@ -137,6 +138,24 @@ def create_listing_draft_router(
         )
         try:
             return service.submit_review(task_id, trusted_request)
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    @router.post(
+        "/{task_id}/reopen",
+        response_model=ListingTaskDetail,
+        summary="重新打开已退回任务继续修订",
+    )
+    def reopen_listing_task(
+        task_id: str,
+        request: ReopenRevisionRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_REVIEW))],
+    ) -> ListingTaskDetail:
+        """记录重开原因并把退回任务恢复为待审核; 不修改原版本和退回历史."""
+        try:
+            return service.reopen_returned_task(task_id, request, actor_for(user, "当前审核人"))
         except ListingTaskNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except InvalidTaskStateError as exc:

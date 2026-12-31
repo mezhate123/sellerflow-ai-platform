@@ -13,6 +13,7 @@ from sellerflow.listing.task_models import (
     ListingTaskListResponse,
     ListingTaskStatus,
     MissedIssueReportRequest,
+    ReopenRevisionRequest,
     ReviewDecisionRequest,
 )
 from sellerflow.listing.task_store import ReviewTaskStore
@@ -75,6 +76,12 @@ class ListingTaskService:
     ) -> ListingTaskDetail:
         """提交通过或退回结论, 状态变更与操作记录在同一数据库事务内完成."""
         return self._store.submit_review(task_id, request)
+
+    def reopen_returned_task(
+        self, task_id: str, request: ReopenRevisionRequest, actor: str
+    ) -> ListingTaskDetail:
+        """用可信操作人重新打开退回任务, 让原版本进入可修订状态并保留退回历史."""
+        return self._store.reopen_returned_task(task_id, request.reason, actor)
 
     def resolve_issue(
         self, task_id: str, issue_id: str, request: IssueResolutionRequest, actor: str
