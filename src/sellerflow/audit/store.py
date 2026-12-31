@@ -34,6 +34,8 @@ SELECT
         WHEN 'approved' THEN '审核通过并形成内部定稿'
         WHEN 'returned' THEN '退回修改'
         WHEN 'reopened' THEN '重新打开修订'
+        WHEN 'assigned' THEN '分配审核负责人'
+        WHEN 'unassigned' THEN '取消审核负责人'
         ELSE '审核事件'
     END AS summary,
     e.details_json AS raw_detail,
