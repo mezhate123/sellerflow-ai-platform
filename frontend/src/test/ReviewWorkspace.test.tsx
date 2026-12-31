@@ -1,5 +1,5 @@
 // 审核工作区组件测试: 验证三栏关键信息、按钮状态和编辑回调.
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import ReviewWorkspace from "../components/ReviewWorkspace";
@@ -89,6 +89,8 @@ function renderWorkspace(overrides: Partial<React.ComponentProps<typeof ReviewWo
     onApprove: vi.fn(),
     onReturn: vi.fn(),
     onResolveIssue: vi.fn(),
+    onClassifyIssue: vi.fn(async () => true),
+    onReportMissedIssue: vi.fn(async () => true),
   };
   return { props, merged: { ...props, ...overrides }, ...render(<ReviewWorkspace {...props} {...overrides} />) };
 }
@@ -125,6 +127,54 @@ describe("运营审核工作区", () => {
     fireEvent.change(screen.getByLabelText("处理理由（至少 2 个字符）"), { target: { value: "已取得合规确认" } });
     fireEvent.click(screen.getByRole("button", { name: "保存处理结论" }));
     expect(onResolveIssue).toHaveBeenCalledWith("risk:health_or_safety_claim:title:1", "accepted_risk", "已取得合规确认");
+  });
+
+  it("展示最新规则反馈并把新判断作为不可覆盖记录提交", async () => {
+    const onClassifyIssue = vi.fn(async () => true);
+    const issue = {
+      id: "missing:package_contents",
+      category: "missing_field" as const,
+      rule_code: "required_field",
+      severity: "warning" as const,
+      section: "facts",
+      excerpt: null,
+      message: "缺少商品事实字段 package_contents",
+      suggestion: "补充包装清单",
+    };
+    const detail: ListingTaskDetail = {
+      ...DETAIL,
+      review: { ...DETAIL.review, issues: [issue] },
+      issue_accuracy_feedback: [
+        { id: 1, issue_id: issue.id, version: 1, classification: "false_positive", note: "初次判断", actor: "运营甲", recorded_at: "2026-12-30T08:00:00+00:00" },
+        { id: 2, issue_id: issue.id, version: 1, classification: "confirmed", note: "回看后确认", actor: "运营乙", recorded_at: "2026-12-30T09:00:00+00:00" },
+      ],
+    };
+
+    renderWorkspace({ detail, onClassifyIssue });
+
+    expect(screen.getByText(/已确认是有效问题/)).toBeInTheDocument();
+    expect(screen.getByText(/运营乙/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("判断说明（至少 2 个字符）"), { target: { value: "该缺失不影响当前平台必填项" } });
+    fireEvent.click(screen.getByRole("button", { name: "标记误报" }));
+    await waitFor(() => expect(onClassifyIssue).toHaveBeenCalledWith(issue.id, "false_positive", "该缺失不影响当前平台必填项"));
+  });
+
+  it("允许运营记录位置和原文明确的疑似漏报", async () => {
+    const onReportMissedIssue = vi.fn(async () => true);
+    renderWorkspace({ onReportMissedIssue });
+
+    fireEvent.change(screen.getByLabelText("问题类别"), { target: { value: "risk_claim" } });
+    fireEvent.change(screen.getByLabelText("所在位置"), { target: { value: "attributes" } });
+    fireEvent.change(screen.getByLabelText("被漏掉的原文片段（有则填写）"), { target: { value: "food-grade material" } });
+    fireEvent.change(screen.getByLabelText("漏报说明（至少 2 个字符）"), { target: { value: "供应商只有口头声明却写成属性" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存疑似漏报" }));
+
+    await waitFor(() => expect(onReportMissedIssue).toHaveBeenCalledWith({
+      category: "risk_claim",
+      section: "attributes",
+      excerpt: "food-grade material",
+      note: "供应商只有口头声明却写成属性",
+    }));
   });
 
   it("修改标题时保留事实引用并通知父组件", () => {

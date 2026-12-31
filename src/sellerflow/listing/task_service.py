@@ -7,10 +7,12 @@ from sellerflow.listing.review import find_unknown_field_references, review_list
 from sellerflow.listing.service import ListingDraftService
 from sellerflow.listing.task_models import (
     DraftEditRequest,
+    IssueAccuracyFeedbackRequest,
     IssueResolutionRequest,
     ListingTaskDetail,
     ListingTaskListResponse,
     ListingTaskStatus,
+    MissedIssueReportRequest,
     ReviewDecisionRequest,
 )
 from sellerflow.listing.task_store import ReviewTaskStore
@@ -79,3 +81,28 @@ class ListingTaskService:
     ) -> ListingTaskDetail:
         """用可信操作人记录问题处理结论, 供审批门禁和历史核查."""
         return self._store.resolve_issue(task_id, issue_id, request.decision, request.reason, actor)
+
+    def record_issue_feedback(
+        self, task_id: str, request: IssueAccuracyFeedbackRequest, actor: str
+    ) -> ListingTaskDetail:
+        """记录审核人对规则判断准确性的判断, 不改变问题和审批状态."""
+        return self._store.record_issue_feedback(
+            task_id,
+            request.issue_id,
+            request.classification,
+            request.note,
+            actor,
+        )
+
+    def report_missed_issue(
+        self, task_id: str, request: MissedIssueReportRequest, actor: str
+    ) -> ListingTaskDetail:
+        """保存审核人发现的疑似漏报, 作为后续规则评估和回归测试的真实样本."""
+        return self._store.report_missed_issue(
+            task_id,
+            request.category,
+            request.section,
+            request.excerpt,
+            request.note,
+            actor,
+        )

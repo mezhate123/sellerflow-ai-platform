@@ -37,7 +37,14 @@ def test_review_metrics_calculates_cycle_edit_and_quality_rates() -> None:
         json.dumps({"changed_fields": ["description"]}),
     ]
 
-    metrics = calculate_review_metrics(rows, edits)
+    feedback = [
+        {"classification": "confirmed"},
+        {"classification": "false_positive"},
+        {"classification": "false_positive"},
+    ]
+    missed = [{"task_id": "task-a"}, {"task_id": "task-a"}]
+
+    metrics = calculate_review_metrics(rows, edits, feedback, missed)
 
     assert metrics.total_tasks == 3
     assert metrics.pending_tasks == 1
@@ -50,6 +57,12 @@ def test_review_metrics_calculates_cycle_edit_and_quality_rates() -> None:
     assert metrics.average_changed_fields_per_edit == 1.5
     assert metrics.tasks_with_risk_findings == 1
     assert metrics.tasks_with_missing_fields == 1
+    assert metrics.issue_classifications == 3
+    assert metrics.confirmed_issues == 1
+    assert metrics.false_positive_issues == 2
+    assert metrics.false_positive_rate == 2 / 3
+    assert metrics.missed_issue_reports == 2
+    assert metrics.tasks_with_missed_issues == 1
 
 
 def test_empty_review_metrics_are_zero_not_fabricated() -> None:
@@ -59,3 +72,7 @@ def test_empty_review_metrics_are_zero_not_fabricated() -> None:
     assert metrics.average_cycle_seconds is None
     assert metrics.human_edited_task_rate == 0.0
     assert metrics.average_changed_fields_per_edit is None
+    # 没有人工反馈时误报率保持未采集, 不能显示成看似完美的 0%。
+    assert metrics.false_positive_rate is None
+    assert metrics.confirmed_issues == 0
+    assert metrics.missed_issue_reports == 0

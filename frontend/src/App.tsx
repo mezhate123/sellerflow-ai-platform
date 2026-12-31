@@ -8,8 +8,10 @@ import {
   getListingTask,
   listListingTasks,
   logoutSession,
+  reportMissedListingIssue,
   saveListingDraft,
   resolveListingIssue,
+  submitIssueAccuracyFeedback,
   submitListingReview,
 } from "./api";
 import NewTaskDialog from "./components/NewTaskDialog";
@@ -26,10 +28,13 @@ import { formatSearchTerms, parseSearchTerms } from "./format";
 import type {
   CreateTaskInput,
   AuthSession,
+  FeedbackSection,
+  IssueAccuracyFeedbackRecord,
   ListingDraft,
   ListingTaskDetail,
   ListingTaskSummary,
   ReviewAction,
+  MissedIssueCategory,
 } from "./types";
 
 /** 根组件先恢复服务端会话, 未登录时只显示登录页, 不加载任何受保护业务数据. */
@@ -326,6 +331,61 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
   }
 
+  /** 保存审核人对规则准确性的判断; 返回值供表单只在成功时清空输入. */
+  async function handleClassifyIssue(
+    issueId: string,
+    classification: IssueAccuracyFeedbackRecord["classification"],
+    note: string,
+  ): Promise<boolean> {
+    if (detail === null) {
+      return false;
+    }
+    setBusy("feedback");
+    setActionError(null);
+    setNotice(null);
+    try {
+      applyUpdatedDetail(
+        await submitIssueAccuracyFeedback(detail.id, issueId, classification, note),
+      );
+      setNotice(
+        classification === "false_positive"
+          ? "误报反馈已保存，审批门禁不会因此自动解除。"
+          : "已确认该问题在当前商品语境下有效，并计入试用指标。",
+      );
+      return true;
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** 保存现有规则没有发现的疑似漏报, 供后续规则调整和回归测试使用. */
+  async function handleReportMissedIssue(input: {
+    category: MissedIssueCategory;
+    section: FeedbackSection;
+    excerpt: string;
+    note: string;
+  }): Promise<boolean> {
+    if (detail === null) {
+      return false;
+    }
+    setBusy("feedback");
+    setActionError(null);
+    setNotice(null);
+    try {
+      applyUpdatedDetail(await reportMissedListingIssue(detail.id, input));
+      setNotice("疑似漏报已保存，将作为规则评估线索保留在任务详情中。");
+      return true;
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
   /** 创建新任务成功后直接打开它, 并切换到待审核队列. */
   async function handleCreate(input: CreateTaskInput) {
     const created = await createListingTask(input);
@@ -428,6 +488,8 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
               onApprove={() => void handleReview("approve")}
               onReturn={() => void handleReview("return")}
               onResolveIssue={(issueId, decision, reason) => void handleResolveIssue(issueId, decision, reason)}
+              onClassifyIssue={handleClassifyIssue}
+              onReportMissedIssue={handleReportMissedIssue}
             />
           ) : null}
 

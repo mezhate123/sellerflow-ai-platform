@@ -18,10 +18,12 @@ from sellerflow.listing.models import ProductSource
 from sellerflow.listing.provider import ListingGenerator
 from sellerflow.listing.task_models import (
     DraftEditRequest,
+    IssueAccuracyFeedbackRequest,
     IssueResolutionRequest,
     ListingTaskDetail,
     ListingTaskListResponse,
     ListingTaskStatus,
+    MissedIssueReportRequest,
     ReviewDecisionRequest,
 )
 from sellerflow.listing.task_service import ListingTaskService
@@ -151,6 +153,42 @@ def create_listing_draft_router(
         """记录接受风险或不适用及理由; 操作人由认证会话覆盖, 审批门禁重新核对."""
         try:
             return service.resolve_issue(task_id, issue_id, request, actor_for(user, "当前审核人"))
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    @router.post(
+        "/{task_id}/feedback/issues",
+        response_model=ListingTaskDetail,
+        summary="反馈一条检查问题是有效问题还是误报",
+    )
+    def record_issue_feedback(
+        task_id: str,
+        request: IssueAccuracyFeedbackRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_REVIEW))],
+    ) -> ListingTaskDetail:
+        """追加规则准确性反馈; 操作人来自认证身份, 已关闭任务仍可用于试用复盘."""
+        try:
+            return service.record_issue_feedback(task_id, request, actor_for(user, "当前审核人"))
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    @router.post(
+        "/{task_id}/feedback/missed",
+        response_model=ListingTaskDetail,
+        summary="记录审核人发现的疑似漏报",
+    )
+    def report_missed_issue(
+        task_id: str,
+        request: MissedIssueReportRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_REVIEW))],
+    ) -> ListingTaskDetail:
+        """保存当前版本发现的漏报线索, 不修改草稿、问题清单或审核结论."""
+        try:
+            return service.report_missed_issue(task_id, request, actor_for(user, "当前审核人"))
         except ListingTaskNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except InvalidTaskStateError as exc:

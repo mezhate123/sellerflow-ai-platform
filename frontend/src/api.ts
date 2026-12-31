@@ -25,6 +25,9 @@ import type {
   UserUpdateInput,
   ReviewMetricsSummary,
   IssueResolution,
+  IssueAccuracyFeedbackRecord,
+  MissedIssueCategory,
+  FeedbackSection,
 } from "./types";
 
 // 开发环境默认为空字符串, 请求 /api 会由 Vite 代理到 FastAPI; 部署时可用环境变量指定后端地址.
@@ -384,5 +387,34 @@ export function resolveListingIssue(
   return request<ListingTaskDetail>(
     `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/issues/${encodeURIComponent(issueId)}`,
     { method: "PUT", body: JSON.stringify({ decision, reason }) },
+  );
+}
+
+/** 反馈当前版本的一条检查问题是有效问题还是误报, 不改变审批门禁. */
+export function submitIssueAccuracyFeedback(
+  taskId: string,
+  issueId: string,
+  classification: IssueAccuracyFeedbackRecord["classification"],
+  note: string,
+): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/feedback/issues`,
+    { method: "POST", body: JSON.stringify({ issue_id: issueId, classification, note }) },
+  );
+}
+
+/** 记录现有规则没有发现的疑似漏报, 供后续逐条分析并增加回归测试. */
+export function reportMissedListingIssue(
+  taskId: string,
+  input: {
+    category: MissedIssueCategory;
+    section: FeedbackSection;
+    excerpt: string;
+    note: string;
+  },
+): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/feedback/missed`,
+    { method: "POST", body: JSON.stringify(input) },
   );
 }

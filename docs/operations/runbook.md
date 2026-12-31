@@ -112,8 +112,10 @@ $response | Select-Object id, sku, status, current_version
 - 查看任务：`GET /api/v1/listing-drafts/{task_id}`；
 - 保存修改：`PATCH /api/v1/listing-drafts/{task_id}`，提交 `editor_name` 和完整 `draft`；
 - 通过或退回：`POST /api/v1/listing-drafts/{task_id}/review`，提交 `action`（`approve`/`return`）、`reviewer_name`、`comment`。退回时 `comment` 必填。
+- 规则准确性反馈：`POST /api/v1/listing-drafts/{task_id}/feedback/issues`，填写当前问题的 `issue_id`、`classification`（`confirmed` 或 `false_positive`）和具体说明。它不解除阻断门禁。
+- 疑似漏报：`POST /api/v1/listing-drafts/{task_id}/feedback/missed`，填写问题类别、所在位置、必要的原文片段和理由。已关闭任务也可提交，便于复盘真实决定。
 
-推荐优先通过 `http://127.0.0.1:5173` 工作台操作，前端会生成完整请求体并展示中文错误。
+推荐优先通过 `http://127.0.0.1:5173` 的“审核工作台 → 试用反馈与规则质量”操作。反馈只会追加到当前任务版本；误报、有效问题和漏报进入指标时分别计数，漏报在复核前仅视为线索。
 
 ## 5. 自动化检查与构建
 
@@ -127,7 +129,7 @@ uv run --frozen pyright
 uv run --frozen pytest
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `30 passed`。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `63 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
 
 ### 5.2 前端
 
@@ -138,11 +140,11 @@ npm test
 npm run build
 ```
 
-截至本手册更新时，前端应得到 TypeScript 通过、Vitest `13 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `38 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
 
 ## 6. 数据位置、备份与恢复
 
-- 默认数据库：`data/sellerflow.db`，整个 `data/` 目录已被 Git 忽略。
+- 未配置 `SELLERFLOW_DATABASE_URL` 时使用兜底数据库 `data/sellerflow.db`，整个 `data/` 目录已被 Git 忽略；配置 PostgreSQL 后审核反馈与其他领域数据写入同一数据库，并须先执行新的 Alembic migration。
 - 备份前先停止后端，确保没有写入。建议用带日期的文件名：
 
 ```powershell
