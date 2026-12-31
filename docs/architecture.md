@@ -14,7 +14,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - 审核任务优先级、可选截止时间、服务端 UTC 逾期 SLA、队列筛选排序与个人工作台风险汇总；
 - React + TypeScript 运营审核工作台；
-- 后端 85 个常规测试、前端 67 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 86 个常规测试、前端 67 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -207,6 +207,7 @@ stateDiagram-v2
 | `GET /api/v1/listing-drafts/{task_id}/versions` | 200，全部不可变版本及按版本归类的操作事件 | 404 任务不存在 |
 | `GET /api/v1/listing-drafts/{task_id}/versions/{version}` | 200，指定版本的草稿、事实和检查报告 | 404 任务或版本不存在；422 版本号无效 |
 | `POST /api/v1/listing-drafts/{task_id}/versions/{version}/restore` | 200，追加新版本并返回更新后的任务详情 | 404 任务或版本不存在；409 非待审核或来源为当前版本；422 原因/引用无效 |
+| `POST /api/v1/listing-drafts/{task_id}/revisions` | 200，从已批准定稿创建新的待审核修订任务 | 404 任务不存在；409 未批准或版本不一致；422 原因无效 |
 | `PUT /api/v1/listing-drafts/{task_id}/assignment` | 200，更新负责人并追加 assigned/unassigned 事件 | 404 任务/账号不存在；403 越权认领；409 已批准或负责人未变化 |
 | `PATCH /api/v1/listing-drafts/{task_id}/plan` | 200，更新优先级/截止时间并追加 plan_updated 事件 | 404；403 无审核编辑权限；409 已批准或值未变化；422 非法/空计划、无时区或过去截止时间 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 200，更新后的任务详情 | 404；409 已关闭；422 草稿或事实引用无效 |
