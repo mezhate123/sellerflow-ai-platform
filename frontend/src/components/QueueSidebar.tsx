@@ -9,6 +9,8 @@ import type {
   ListingTaskSummary,
   TaskStatus,
 } from "../types";
+import type { SavedReviewView } from "../reviewSavedViews";
+import SavedViewsPanel from "./SavedViewsPanel";
 import StatusBadge from "./StatusBadge";
 import TaskPlanBadges from "./TaskPlanBadges";
 
@@ -71,6 +73,12 @@ interface QueueSidebarProps {
   exporting: boolean;
   /** 批量导出失败时的中文错误. */
   exportError: string | null;
+  /** 当前登录用户保存在浏览器本地的个人队列视图. */
+  savedViews: SavedReviewView[];
+  /** 当前正在使用的已保存视图编号; 手动修改队列条件后为空. */
+  activeSavedViewId: string | null;
+  /** 读取本地保存视图时的中文警告. */
+  savedViewsWarning: string | null;
   /** 切换状态筛选. */
   onFilterChange: (filter: TaskFilter) => void;
   /** 应用新的组合筛选或排序条件. */
@@ -91,6 +99,14 @@ interface QueueSidebarProps {
   onSelectPageForExport: (taskIds: string[], selected: boolean) => void;
   /** 下载所选定稿的 CSV 或 JSON 批量文件. */
   onBatchExport: (format: "csv" | "json") => void;
+  /** 保存当前队列条件为个人视图; 成功返回 null. */
+  onSaveView: (name: string) => string | null;
+  /** 应用一条个人保存视图. */
+  onApplyView: (view: SavedReviewView) => void;
+  /** 重命名一条个人保存视图; 成功返回 null. */
+  onRenameView: (viewId: string, name: string) => string | null;
+  /** 删除一条个人保存视图; 成功返回 null. */
+  onDeleteView: (viewId: string) => string | null;
 }
 
 const FILTERS: Array<{ value: TaskFilter; label: string }> = [
@@ -115,6 +131,9 @@ export default function QueueSidebar({
   selectedForExport,
   exporting,
   exportError,
+  savedViews,
+  activeSavedViewId,
+  savedViewsWarning,
   onFilterChange,
   onControlsChange,
   onPageChange,
@@ -125,6 +144,10 @@ export default function QueueSidebar({
   onToggleExport,
   onSelectPageForExport,
   onBatchExport,
+  onSaveView,
+  onApplyView,
+  onRenameView,
+  onDeleteView,
 }: QueueSidebarProps) {
   const [searchDraft, setSearchDraft] = useState(controls.q);
 
@@ -291,6 +314,17 @@ export default function QueueSidebar({
           </select>
         </label>
       </div>
+
+      <SavedViewsPanel
+        views={savedViews}
+        activeViewId={activeSavedViewId}
+        loadWarning={savedViewsWarning}
+        disabled={loading}
+        onSave={onSaveView}
+        onApply={onApplyView}
+        onRename={onRenameView}
+        onDelete={onDeleteView}
+      />
 
       <div className="queue-result-summary" role="status">
         <span>共 {total} 个匹配任务</span>

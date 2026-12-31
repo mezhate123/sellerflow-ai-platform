@@ -7,8 +7,24 @@ import QueueSidebar, {
   EMPTY_QUEUE_CONTROLS,
   type TaskQueueControls,
 } from "../components/QueueSidebar";
+import type { SavedReviewView } from "../reviewSavedViews";
 
 afterEach(cleanup);
+
+const SAVED_VIEW: SavedReviewView = {
+  id: "view-urgent-overdue",
+  name: "高优先级逾期",
+  controls: {
+    q: "Bottle",
+    dataSource: "test",
+    risk: "yes",
+    missing: "no",
+    sort: "priority_desc",
+    assignment: "mine",
+    priority: "urgent",
+    overdue: "overdue",
+  },
+};
 
 describe("审核队列组合筛选", () => {
   it("组合应用搜索、来源、风险、缺失和排序条件并支持清空", () => {
@@ -32,6 +48,9 @@ describe("审核队列组合筛选", () => {
           selectedForExport={new Set()}
           exporting={false}
           exportError={null}
+          savedViews={[]}
+          activeSavedViewId={null}
+          savedViewsWarning={null}
           onFilterChange={vi.fn()}
           onControlsChange={(next) => {
             changes(next);
@@ -45,6 +64,10 @@ describe("审核队列组合筛选", () => {
           onToggleExport={vi.fn()}
           onSelectPageForExport={vi.fn()}
           onBatchExport={vi.fn()}
+          onSaveView={vi.fn(() => null)}
+          onApplyView={vi.fn()}
+          onRenameView={vi.fn(() => null)}
+          onDeleteView={vi.fn(() => null)}
         />
       );
     }
@@ -96,6 +119,9 @@ describe("审核队列组合筛选", () => {
         selectedForExport={new Set()}
         exporting={false}
         exportError={null}
+        savedViews={[]}
+        activeSavedViewId={null}
+        savedViewsWarning={null}
         onFilterChange={vi.fn()}
         onControlsChange={vi.fn()}
         onPageChange={onPageChange}
@@ -106,6 +132,10 @@ describe("审核队列组合筛选", () => {
         onToggleExport={vi.fn()}
         onSelectPageForExport={vi.fn()}
         onBatchExport={vi.fn()}
+        onSaveView={vi.fn(() => null)}
+        onApplyView={vi.fn()}
+        onRenameView={vi.fn(() => null)}
+        onDeleteView={vi.fn(() => null)}
       />,
     );
 
@@ -156,6 +186,9 @@ describe("审核队列组合筛选", () => {
         selectedForExport={new Set([task.id])}
         exporting={false}
         exportError={null}
+        savedViews={[]}
+        activeSavedViewId={null}
+        savedViewsWarning={null}
         onFilterChange={vi.fn()}
         onControlsChange={vi.fn()}
         onPageChange={vi.fn()}
@@ -166,6 +199,10 @@ describe("审核队列组合筛选", () => {
         onToggleExport={onToggleExport}
         onSelectPageForExport={onSelectPageForExport}
         onBatchExport={onBatchExport}
+        onSaveView={vi.fn(() => null)}
+        onApplyView={vi.fn()}
+        onRenameView={vi.fn(() => null)}
+        onDeleteView={vi.fn(() => null)}
       />,
     );
 
@@ -179,5 +216,126 @@ describe("审核队列组合筛选", () => {
     fireEvent.click(screen.getByRole("button", { name: "批量 JSON" }));
     expect(onBatchExport).toHaveBeenNthCalledWith(1, "csv");
     expect(onBatchExport).toHaveBeenNthCalledWith(2, "json");
+  });
+
+  /** 验证个人视图的完整管理路径, 以及当前激活视图的明确标识. */
+  it("保存、应用、重命名并删除个人视图，同时明确显示当前视图", () => {
+    const onSaveView = vi.fn(() => null);
+    const onApplyView = vi.fn();
+    const onRenameView = vi.fn(() => null);
+    const onDeleteView = vi.fn(() => null);
+
+    render(
+      <QueueSidebar
+        filter="needs_review"
+        tasks={[]}
+        selectedId={null}
+        loading={false}
+        error={null}
+        total={0}
+        page={0}
+        pageSize={20}
+        controls={SAVED_VIEW.controls}
+        currentUserId="user-1"
+        selectedForExport={new Set()}
+        exporting={false}
+        exportError={null}
+        savedViews={[SAVED_VIEW]}
+        activeSavedViewId={SAVED_VIEW.id}
+        savedViewsWarning={null}
+        onFilterChange={vi.fn()}
+        onControlsChange={vi.fn()}
+        onPageChange={vi.fn()}
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onNewTask={vi.fn()}
+        onBatchImport={vi.fn()}
+        onToggleExport={vi.fn()}
+        onSelectPageForExport={vi.fn()}
+        onBatchExport={vi.fn()}
+        onSaveView={onSaveView}
+        onApplyView={onApplyView}
+        onRenameView={onRenameView}
+        onDeleteView={onDeleteView}
+      />,
+    );
+
+    expect(screen.getByText(/当前视图：/)).toHaveTextContent(
+      "当前视图：高优先级逾期",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "管理" }));
+
+    fireEvent.change(screen.getByLabelText("视图名称"), {
+      target: { value: "我的催办队列" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(onSaveView).toHaveBeenCalledWith("我的催办队列");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "应用视图 高优先级逾期" }),
+    );
+    expect(onApplyView).toHaveBeenCalledWith(SAVED_VIEW);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "重命名视图 高优先级逾期" }),
+    );
+    const renameInput = screen.getByLabelText("重命名视图 高优先级逾期");
+    expect(renameInput).toHaveValue("高优先级逾期");
+    fireEvent.change(renameInput, { target: { value: "紧急逾期队列" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存名称" }));
+    expect(onRenameView).toHaveBeenCalledWith(SAVED_VIEW.id, "紧急逾期队列");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "删除视图 高优先级逾期" }),
+    );
+    expect(onDeleteView).toHaveBeenCalledWith(SAVED_VIEW.id);
+  });
+
+  /** 验证本地读取警告与写入失败提示同时可见, 且已有视图不会从列表消失. */
+  it("展示本地数据警告和写入失败的中文错误并保留已有视图", () => {
+    render(
+      <QueueSidebar
+        filter="needs_review"
+        tasks={[]}
+        selectedId={null}
+        loading={false}
+        error={null}
+        total={0}
+        page={0}
+        pageSize={20}
+        controls={EMPTY_QUEUE_CONTROLS}
+        currentUserId="user-1"
+        selectedForExport={new Set()}
+        exporting={false}
+        exportError={null}
+        savedViews={[SAVED_VIEW]}
+        activeSavedViewId={null}
+        savedViewsWarning="本地保存视图数据已损坏，已忽略且未覆盖原数据。"
+        onFilterChange={vi.fn()}
+        onControlsChange={vi.fn()}
+        onPageChange={vi.fn()}
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onNewTask={vi.fn()}
+        onBatchImport={vi.fn()}
+        onToggleExport={vi.fn()}
+        onSelectPageForExport={vi.fn()}
+        onBatchExport={vi.fn()}
+        onSaveView={() => "请输入视图名称。"}
+        onApplyView={vi.fn()}
+        onRenameView={vi.fn(() => null)}
+        onDeleteView={vi.fn(() => null)}
+      />,
+    );
+
+    expect(
+      screen.getByText("本地保存视图数据已损坏，已忽略且未覆盖原数据。"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "管理" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(screen.getByText("请输入视图名称。")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "应用视图 高优先级逾期" }),
+    ).toBeInTheDocument();
   });
 });
