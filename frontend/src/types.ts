@@ -283,6 +283,10 @@ export interface ListingTaskListOptions {
   offset?: number;
 }
 
+export interface PersonalWorkTask { task_id: string; sku: string; product_name: string; status: TaskStatus; current_version: number; updated_at: string; }
+export interface PersonalWorkMention { task_id: string; sku: string; product_name: string; comment_id: number; author_name: string; body: string; version: number; created_at: string; }
+export interface PersonalWorkSummary { assigned_tasks: PersonalWorkTask[]; unresolved_mentions: PersonalWorkMention[]; unassigned_pending_tasks: number; }
+
 export interface DraftEditRequest {
   editor_name: string;
   draft: ListingDraft;

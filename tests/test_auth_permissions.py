@@ -436,3 +436,48 @@ async def test_task_comments_parse_active_mentions_and_resolve_once(tmp_path: Pa
     assert repeated.status_code == 409
     await admin.aclose()
     await reviewer.aclose()
+
+
+async def test_personal_work_collects_assigned_tasks_and_unresolved_mentions(
+    tmp_path: Path,
+) -> None:
+    """个人工作台只返回当前用户的分配任务和未解决 @ 线索, 并统计未分配总数."""
+    app = build_secure_app(tmp_path)
+    admin, csrf = await login_client(app, "admin")
+    reviewer, reviewer_csrf = await login_client(app, "reviewer2")
+    other, _ = await login_client(app, "reviewer1")
+    users = (await admin.get("/api/v1/auth/users")).json()
+    ids = {item["username"]: item["id"] for item in users}
+    created = await admin.post(
+        "/api/v1/listing-drafts", json=SOURCE, headers={"X-CSRF-Token": csrf}
+    )
+    task_id = created.json()["id"]
+    assigned = await admin.put(
+        f"/api/v1/listing-drafts/{task_id}/assignment",
+        json={"assignee_user_id": ids["reviewer2"]},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert assigned.status_code == 200
+    commented = await admin.post(
+        f"/api/v1/listing-drafts/{task_id}/comments",
+        json={"body": "@reviewer2 请核对包装清单"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert commented.status_code == 200
+    work = (await reviewer.get("/api/v1/listing-drafts/workbench/my-work")).json()
+    assert [item["task_id"] for item in work["assigned_tasks"]] == [task_id]
+    assert len(work["unresolved_mentions"]) == 1
+    assert work["unresolved_mentions"][0]["author_name"] == "平台管理员"
+    other_work = (await other.get("/api/v1/listing-drafts/workbench/my-work")).json()
+    assert other_work["assigned_tasks"] == []
+    assert other_work["unresolved_mentions"] == []
+    resolved = await reviewer.post(
+        f"/api/v1/listing-drafts/{task_id}/comments/{work['unresolved_mentions'][0]['comment_id']}/resolve",
+        json={"note": "已核对"},
+        headers={"X-CSRF-Token": reviewer_csrf},
+    )
+    assert resolved.status_code == 200
+    work_after = (await reviewer.get("/api/v1/listing-drafts/workbench/my-work")).json()
+    assert work_after["unresolved_mentions"] == []
+    for client in (admin, reviewer, other):
+        await client.aclose()

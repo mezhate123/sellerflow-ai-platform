@@ -16,6 +16,7 @@ const apiMocks = vi.hoisted(() => ({
   getReviewMetrics: vi.fn(),
   listListingVersions: vi.fn(),
   getListingVersion: vi.fn(),
+  getMyWork: vi.fn(),
 }));
 
 vi.mock("../api", async () => {
@@ -141,6 +142,7 @@ beforeEach(() => {
     false_positive_issues: 0, false_positive_rate: null, missed_issue_reports: 0,
     tasks_with_missed_issues: 0,
   });
+  apiMocks.getMyWork.mockResolvedValue({ assigned_tasks: [], unresolved_mentions: [], unassigned_pending_tasks: 0 });
 });
 
 afterEach(() => {

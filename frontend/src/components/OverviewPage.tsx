@@ -1,14 +1,16 @@
 // 运营总览: 用现有审核任务和执行记录计算全流程待办, 作为各业务页面的统一入口.
 import { useEffect, useState } from "react";
 
-import { getErrorMessage, getReviewMetrics, listExecutions, listListingTasks } from "../api";
+import { getErrorMessage, getMyWork, getReviewMetrics, listExecutions, listListingTasks } from "../api";
 import { executionStatusLabel, formatDateTime } from "../format";
-import type { ExecutionDetail, ListingTaskSummary, ReviewMetricsSummary, TaskStatus } from "../types";
+import type { ExecutionDetail, ListingTaskSummary, PersonalWorkSummary, ReviewMetricsSummary, TaskStatus } from "../types";
 import StatusBadge from "./StatusBadge";
 
 interface OverviewPageProps {
   /** 跳转到审核工作台并指定审核状态筛选. */
   onOpenReview: (filter: TaskStatus) => void;
+  /** 直接打开指定审核任务. */
+  onOpenTask: (taskId: string) => void;
   /** 跳转到平台执行中心. */
   onOpenExecutions: () => void;
   /** 跳转到库存中心. */
@@ -20,10 +22,11 @@ interface OverviewPageProps {
 const ATTENTION_STATUSES = new Set(["submitting", "pausing", "resuming", "reconciling", "failed"]);
 
 /** 展示端到端运营流程、关键数量和需要处理的异常. */
-export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInventory, onOpenAudit }: OverviewPageProps) {
+export default function OverviewPage({ onOpenReview, onOpenTask, onOpenExecutions, onOpenInventory, onOpenAudit }: OverviewPageProps) {
   const [tasks, setTasks] = useState<ListingTaskSummary[]>([]);
   const [executions, setExecutions] = useState<ExecutionDetail[]>([]);
   const [metrics, setMetrics] = useState<ReviewMetricsSummary | null>(null);
+  const [myWork, setMyWork] = useState<PersonalWorkSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,14 +35,16 @@ export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInv
     setLoading(true);
     setError(null);
     try {
-      const [taskPage, executionPage, reviewMetrics] = await Promise.all([
+      const [taskPage, executionPage, reviewMetrics, personalWork] = await Promise.all([
         listListingTasks(null, { limit: 100, offset: 0 }),
         listExecutions(100, 0),
         getReviewMetrics(),
+        getMyWork(),
       ]);
       setTasks(taskPage.items);
       setExecutions(executionPage.items);
       setMetrics(reviewMetrics);
+      setMyWork(personalWork);
     } catch (caught) {
       setError(getErrorMessage(caught));
     } finally {
@@ -86,6 +91,19 @@ export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInv
         <Metric label="沙箱可售中" value={active.length} hint="模拟平台状态 active" tone="green" />
         <Metric label="已暂停" value={paused.length} hint={`其中库存规则暂停 ${autoPaused.length}`} tone="red" />
         <Metric label="需要关注" value={attention.length} hint="待对账、处理中或失败" tone="amber" />
+      </section>
+
+      <section className="panel personal-work-panel" aria-label="我的工作台">
+        <div className="panel-head"><div><p className="eyebrow">MY WORK</p><h3>分给我的待办与协作提醒</h3></div><span className="panel-count">{myWork?.assigned_tasks.length ?? 0} 条任务 · {myWork?.unresolved_mentions.length ?? 0} 条 @ 提醒</span></div>
+        <div className="personal-work-grid">
+          <div><h4>分配给我的任务</h4>
+            {myWork && myWork.assigned_tasks.length > 0 ? myWork.assigned_tasks.map((item) => <button key={item.task_id} className="personal-work-item" type="button" onClick={() => onOpenTask(item.task_id)}><strong>{item.sku} · {item.product_name}</strong><span><StatusBadge status={item.status} /> v{item.current_version}</span></button>) : <p className="report-note">当前没有分配给你的活动任务。</p>}
+          </div>
+          <div><h4>@ 我的未解决跟进</h4>
+            {myWork && myWork.unresolved_mentions.length > 0 ? myWork.unresolved_mentions.map((item) => <button key={item.comment_id} className="personal-work-item" type="button" onClick={() => onOpenTask(item.task_id)}><strong>{item.sku} · {item.author_name}</strong><span>{item.body}</span></button>) : <p className="report-note">当前没有被 @ 的未解决事项。</p>}
+            <small>未分配待审核任务：{myWork?.unassigned_pending_tasks ?? 0} 条</small>
+          </div>
+        </div>
       </section>
 
       <section className="panel review-outcomes-panel" aria-label="审核效率与质量指标">

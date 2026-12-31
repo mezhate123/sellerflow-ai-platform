@@ -37,6 +37,9 @@ from sellerflow.listing.task_models import (
     ListingVersionHistoryResponse,
     ListingVersionSummary,
     MissedIssueReportRecord,
+    PersonalWorkMention,
+    PersonalWorkSummary,
+    PersonalWorkTask,
     ReviewAction,
     ReviewAuditEvent,
     ReviewDecisionRequest,
@@ -585,6 +588,58 @@ class ReviewTaskStore:
             facts=_FACT_LIST_ADAPTER.validate_json(str(row["facts_json"])),
             draft=ListingDraft.model_validate_json(str(row["draft_json"])),
             review=ReviewReport.model_validate_json(str(row["review_json"])),
+        )
+
+    def get_personal_work(self, user_id: str) -> PersonalWorkSummary:
+        """汇总分配给当前用户的活动任务、未解决 @ 跟进和未分配待审核数量."""
+        with self._connection() as connection:
+            assigned_rows = connection.execute(
+                "SELECT id, sku, product_name, status, current_version, updated_at "
+                "FROM listing_tasks WHERE assigned_reviewer_id = ? "
+                "AND status IN ('needs_review', 'returned') ORDER BY updated_at DESC LIMIT 20",
+                (user_id,),
+            ).fetchall()
+            mention_rows = connection.execute(
+                "SELECT c.id AS comment_id, c.task_id, c.author_name, c.body, c.version, "
+                "c.created_at, c.mentions_json, t.sku, t.product_name "
+                "FROM listing_task_comments c JOIN listing_tasks t ON t.id = c.task_id "
+                "WHERE c.resolved_at IS NULL ORDER BY c.created_at DESC"
+            ).fetchall()
+            unassigned = connection.execute(
+                "SELECT COUNT(*) AS total FROM listing_tasks "
+                "WHERE status = 'needs_review' AND assigned_reviewer_id IS NULL"
+            ).fetchone()
+        mentions: list[PersonalWorkMention] = []
+        for row in mention_rows:
+            raw_mentions = cast(list[dict[str, object]], json.loads(str(row["mentions_json"])))
+            if not any(str(item.get("user_id")) == user_id for item in raw_mentions):
+                continue
+            mentions.append(
+                PersonalWorkMention(
+                    task_id=str(row["task_id"]),
+                    sku=str(row["sku"]),
+                    product_name=str(row["product_name"]),
+                    comment_id=int(row["comment_id"]),
+                    author_name=str(row["author_name"]),
+                    body=str(row["body"]),
+                    version=int(row["version"]),
+                    created_at=_parse_datetime(str(row["created_at"])),
+                )
+            )
+        return PersonalWorkSummary(
+            assigned_tasks=[
+                PersonalWorkTask(
+                    task_id=str(row["id"]),
+                    sku=str(row["sku"]),
+                    product_name=str(row["product_name"]),
+                    status=ListingTaskStatus(str(row["status"])),
+                    current_version=int(row["current_version"]),
+                    updated_at=_parse_datetime(str(row["updated_at"])),
+                )
+                for row in assigned_rows
+            ],
+            unresolved_mentions=mentions,
+            unassigned_pending_tasks=int(str(unassigned["total"])) if unassigned else 0,
         )
 
     def get_review_metric_rows(

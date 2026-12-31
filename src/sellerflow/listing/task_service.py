@@ -15,6 +15,7 @@ from sellerflow.listing.task_models import (
     ListingVersionDetail,
     ListingVersionHistoryResponse,
     MissedIssueReportRequest,
+    PersonalWorkSummary,
     ReopenRevisionRequest,
     RestoreVersionRequest,
     ReviewDecisionRequest,
@@ -71,6 +72,10 @@ class ListingTaskService:
     def get_task(self, task_id: str) -> ListingTaskDetail:
         """读取一个任务的当前草稿、原始 AI 草稿和全部操作历史."""
         return self._store.get_task(task_id)
+
+    def get_personal_work(self, user_id: str) -> PersonalWorkSummary:
+        """读取当前登录用户的个人待办与未解决 @ 提醒."""
+        return self._store.get_personal_work(user_id)
 
     def list_versions(self, task_id: str) -> ListingVersionHistoryResponse:
         """读取全部不可变版本及关联事件, 供多轮修订时间线和版本对照使用."""
