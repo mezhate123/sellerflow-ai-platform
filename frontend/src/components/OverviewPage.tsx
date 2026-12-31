@@ -89,7 +89,7 @@ export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInv
       </section>
 
       <section className="panel review-outcomes-panel" aria-label="审核效率与质量指标">
-        <div className="panel-head"><div><p className="eyebrow">M1 REVIEW OUTCOMES</p><h3>审核效率与质量</h3></div><span className="panel-count">来自真实任务、版本和操作事件</span></div>
+        <div className="panel-head"><div><p className="eyebrow">M1 REVIEW OUTCOMES</p><h3>审核效率与质量</h3></div><span className="panel-count">来自已保存任务、版本和操作事件；当前未区分任务来源</span></div>
         {metrics && metrics.total_tasks > 0 ? <div className="review-outcome-grid">
           <div><span>平均审核周期</span><strong>{metrics.average_cycle_seconds === null ? "待样本" : `${Math.round(metrics.average_cycle_seconds / 60)} 分钟`}</strong><small>创建到首次通过或退回</small></div>
           <div><span>人工编辑任务率</span><strong>{Math.round(metrics.human_edited_task_rate * 100)}%</strong><small>{metrics.human_edited_tasks} / {metrics.total_tasks} 个任务保存过修改</small></div>

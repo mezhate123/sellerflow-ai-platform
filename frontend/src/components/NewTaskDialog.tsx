@@ -79,7 +79,7 @@ export default function NewTaskDialog({ onClose, onCreate }: NewTaskDialogProps)
         </div>
 
         <p className="modal-description">
-          填写供应商提供的真实商品资料。AI 只负责整理事实和起草，生成后会保存为待审核任务，不会提交到亚马逊。
+          填写商品资料。AI 只负责整理事实和起草，生成后会保存为待审核任务，不会提交到亚马逊；构造样例和真实资料目前未分来源。
         </p>
 
         <form className="new-task-form" onSubmit={(event) => void handleSubmit(event)}>

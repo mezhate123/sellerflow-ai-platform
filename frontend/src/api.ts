@@ -372,7 +372,7 @@ export function updateAuthUser(userId: string, input: UserUpdateInput): Promise<
   });
 }
 
-/** 读取审核周期、人工编辑率和风险任务等真实试用指标. */
+/** 读取已保存审核任务的周期、编辑率和明确反馈指标; 当前未按任务来源过滤. */
 export function getReviewMetrics(): Promise<ReviewMetricsSummary> {
   return request<ReviewMetricsSummary>("/api/v1/review-metrics/summary");
 }

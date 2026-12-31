@@ -97,7 +97,7 @@ class ListingTaskService:
     def report_missed_issue(
         self, task_id: str, request: MissedIssueReportRequest, actor: str
     ) -> ListingTaskDetail:
-        """保存审核人发现的疑似漏报, 作为后续规则评估和回归测试的真实样本."""
+        """保存审核人发现的疑似漏报, 作为规则评估线索; 来源需由任务信息单独判断."""
         return self._store.report_missed_issue(
             task_id,
             request.category,
