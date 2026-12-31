@@ -2,6 +2,11 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  getReviewSavedViewsStorageKey,
+  REVIEW_SAVED_VIEWS_VERSION,
+  type SavedReviewView,
+} from "../reviewSavedViews";
 import type { ListingTaskDetail, ListingTaskSummary } from "../types";
 
 const apiMocks = vi.hoisted(() => ({
@@ -109,7 +114,31 @@ const DETAIL: ListingTaskDetail = {
   ],
 };
 
+const SAVED_VIEW: SavedReviewView = {
+  id: "saved-view-1",
+  name: "高优逾期",
+  controls: {
+    q: "Bottle",
+    dataSource: "test",
+    risk: "yes",
+    missing: "no",
+    sort: "priority_desc",
+    assignment: "mine",
+    priority: "urgent",
+    overdue: "overdue",
+  },
+};
+
+/** 按当前本地数据版本写入测试视图, 模拟同一用户刷新前已有的浏览器数据. */
+function seedSavedViews(userId: string, views: SavedReviewView[]): void {
+  window.localStorage.setItem(
+    getReviewSavedViewsStorageKey(userId),
+    JSON.stringify({ version: REVIEW_SAVED_VIEWS_VERSION, views }),
+  );
+}
+
 beforeEach(() => {
+  window.localStorage.clear();
   apiMocks.getAuthSession.mockResolvedValue({
     user: {
       id: "user-1",
@@ -154,6 +183,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -261,5 +292,190 @@ describe("运营审核工作台根组件", () => {
     ));
     expect(await screen.findByRole("heading", { name: "登录运营工作台" })).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("密码已修改, 请使用新密码重新登录");
+  });
+
+  /** 验证应用视图完整恢复八项条件、保留独立状态页签, 并在手动修改后取消当前标记. */
+  it("应用保存视图后恢复全部条件并显示当前视图", async () => {
+    seedSavedViews("user-1", [SAVED_VIEW]);
+    render(<App />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "审核工作台" }),
+    );
+    await screen.findByRole("heading", { name: "Insulated Bottle" });
+    fireEvent.click(screen.getByRole("button", { name: "管理" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "应用视图 高优逾期" }),
+    );
+
+    await waitFor(() => {
+      expect(apiMocks.listListingTasks).toHaveBeenCalledWith(
+        "needs_review",
+        {
+          limit: 20,
+          offset: 0,
+          sort: "priority_desc",
+          q: "Bottle",
+          data_source: "test",
+          has_risk: true,
+          has_missing_fields: false,
+          assignment: "mine",
+          priority: "urgent",
+          overdue: true,
+        },
+      );
+    });
+    expect(screen.getByText(/当前视图：/)).toHaveTextContent(
+      "当前视图：高优逾期",
+    );
+    expect(screen.getByRole("tab", { name: "待审核" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByLabelText("搜索 SKU 或商品名称")).toHaveValue("Bottle");
+    expect(screen.getByLabelText("资料真实来源")).toHaveValue("test");
+    expect(screen.getByLabelText("风险文案")).toHaveValue("yes");
+    expect(screen.getByLabelText("缺失字段")).toHaveValue("no");
+    expect(screen.getByLabelText("负责人")).toHaveValue("mine");
+    expect(
+      screen.getByRole("combobox", { name: "优先级" }),
+    ).toHaveValue("urgent");
+    expect(screen.getByLabelText("截止状态")).toHaveValue("overdue");
+    expect(screen.getByLabelText("排序方式")).toHaveValue("priority_desc");
+
+    fireEvent.change(screen.getByLabelText("风险文案"), {
+      target: { value: "any" },
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/当前视图：/)).not.toBeInTheDocument();
+    });
+  });
+
+  /** 验证保存后的个人视图在工作台重新挂载时仍能从本地存储恢复. */
+  it("保存视图后刷新工作台仍可恢复", async () => {
+    const firstRender = render(<App />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "审核工作台" }),
+    );
+    await screen.findByRole("heading", { name: "Insulated Bottle" });
+    fireEvent.change(screen.getByLabelText("资料真实来源"), {
+      target: { value: "test" },
+    });
+    fireEvent.change(screen.getByLabelText("风险文案"), {
+      target: { value: "yes" },
+    });
+    await waitFor(() => {
+      expect(apiMocks.listListingTasks).toHaveBeenLastCalledWith(
+        "needs_review",
+        expect.objectContaining({
+          data_source: "test",
+          has_risk: true,
+        }),
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "管理" }));
+    fireEvent.change(screen.getByLabelText("视图名称"), {
+      target: { value: "风险商品" },
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(screen.getByText(/当前视图：/)).toHaveTextContent(
+      "当前视图：风险商品",
+    );
+    const stored = window.localStorage.getItem(
+      getReviewSavedViewsStorageKey("user-1"),
+    );
+    expect(stored).toContain('"name":"风险商品"');
+
+    firstRender.unmount();
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "审核工作台" }),
+    );
+    await screen.findByRole("heading", { name: "Insulated Bottle" });
+    fireEvent.click(screen.getByRole("button", { name: "管理" }));
+    expect(
+      screen.getByRole("button", { name: "应用视图 风险商品" }),
+    ).toBeInTheDocument();
+  });
+
+  /** 验证当前视图重命名后标记同步更新, 删除后清除当前视图且不影响队列. */
+  it("重命名当前视图后保留标记并在删除后清除", async () => {
+    seedSavedViews("user-1", [SAVED_VIEW]);
+    render(<App />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "审核工作台" }),
+    );
+    await screen.findByRole("heading", { name: "Insulated Bottle" });
+    fireEvent.click(screen.getByRole("button", { name: "管理" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "应用视图 高优逾期" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "重命名视图 高优逾期" }),
+      ).toBeEnabled();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "重命名视图 高优逾期" }),
+    );
+    fireEvent.change(screen.getByLabelText("重命名视图 高优逾期"), {
+      target: { value: "紧急待办" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存名称" }));
+    expect(screen.getByText(/当前视图：/)).toHaveTextContent(
+      "当前视图：紧急待办",
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "删除视图 紧急待办" }),
+    );
+    expect(screen.queryByText(/当前视图：/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "应用视图 紧急待办" }),
+    ).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(
+      getReviewSavedViewsStorageKey("user-1"),
+    )).toBe(
+      JSON.stringify({ version: REVIEW_SAVED_VIEWS_VERSION, views: [] }),
+    );
+  });
+
+  /** 验证配额不足时给出中文错误, 且界面与本地数据中的已有视图保持完整. */
+  it("配额不足时显示中文错误并保留已有视图", async () => {
+    seedSavedViews("user-1", [SAVED_VIEW]);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("quota exceeded", "QuotaExceededError");
+    });
+    render(<App />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "审核工作台" }),
+    );
+    await screen.findByRole("heading", { name: "Insulated Bottle" });
+    fireEvent.click(screen.getByRole("button", { name: "管理" }));
+    fireEvent.change(screen.getByLabelText("视图名称"), {
+      target: { value: "新视图" },
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(
+      await screen.findByText(
+        "浏览器本地存储空间不足，无法保存视图，已有视图未受影响。",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "应用视图 高优逾期" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/当前视图：/)).not.toBeInTheDocument();
   });
 });

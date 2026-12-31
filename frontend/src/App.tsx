@@ -41,6 +41,14 @@ import QueueSidebar, {
 } from "./components/QueueSidebar";
 import ReviewWorkspace, { type ReviewBusyAction } from "./components/ReviewWorkspace";
 import { formatSearchTerms, parseSearchTerms } from "./format";
+import {
+  addReviewSavedView,
+  deleteReviewSavedView,
+  loadReviewSavedViews,
+  queueControlsEqual,
+  renameReviewSavedView,
+  type SavedReviewView,
+} from "./reviewSavedViews";
 import type {
   CreateTaskInput,
   BatchImportResponse,
@@ -94,7 +102,14 @@ export default function App() {
     setLoginNotice(message);
     setSession(null);
   }
-  return <Workbench session={session} onLogout={() => void handleLogout()} onCredentialsChanged={handleCredentialsChanged} />;
+  return (
+    <Workbench
+      key={session.user.id}
+      session={session}
+      onLogout={() => void handleLogout()}
+      onCredentialsChanged={handleCredentialsChanged}
+    />
+  );
 }
 
 interface WorkbenchProps {
@@ -111,6 +126,11 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
   const [view, setView] = useState<"overview" | "review" | "executions" | "inventory" | "audit" | "feedback" | "rules" | "accounts">("overview");
   const [filter, setFilter] = useState<TaskFilter>("needs_review");
   const [queueControls, setQueueControls] = useState<TaskQueueControls>(EMPTY_QUEUE_CONTROLS);
+  // 个人视图只在进入工作台时按当前登录用户读取一次, 不触发任何后端请求.
+  const [savedViewsState, setSavedViewsState] = useState(() =>
+    loadReviewSavedViews(session.user.id),
+  );
+  const [activeSavedViewId, setActiveSavedViewId] = useState<string | null>(null);
   const [queuePage, setQueuePage] = useState(0);
   const [queueTotal, setQueueTotal] = useState(0);
   const [selectedForExport, setSelectedForExport] = useState<Set<string>>(new Set());
@@ -278,12 +298,80 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
     if (!confirmDiscardDirty()) {
       return;
     }
+    const controlsChanged = !queueControlsEqual(queueControls, nextControls);
     setNotice(null);
     setActionError(null);
     setSelectedForExport(new Set());
     setQueueExportError(null);
     setQueueControls(nextControls);
     setQueuePage(0);
+    if (controlsChanged) {
+      setActiveSavedViewId(null);
+    }
+  }
+
+  /** 保存当前八项队列条件为个人视图; 写入失败时保留原列表与当前视图标记. */
+  function saveCurrentView(name: string): string | null {
+    const result = addReviewSavedView(
+      session.user.id,
+      savedViewsState.views,
+      name,
+      queueControls,
+    );
+    if (!result.ok) {
+      return result.error;
+    }
+    setSavedViewsState({ views: result.views, warning: null });
+    if (result.affectedView) {
+      setActiveSavedViewId(result.affectedView.id);
+    }
+    return null;
+  }
+
+  /** 重命名个人视图并保留当前激活关系; 失败时不修改界面中的旧名称. */
+  function renameSavedView(viewId: string, name: string): string | null {
+    const result = renameReviewSavedView(
+      session.user.id,
+      savedViewsState.views,
+      viewId,
+      name,
+    );
+    if (!result.ok) {
+      return result.error;
+    }
+    setSavedViewsState({ views: result.views, warning: null });
+    return null;
+  }
+
+  /** 删除个人视图; 删除当前视图后清除激活标记, 写入失败时保持全部状态不变. */
+  function deleteSavedView(viewId: string): string | null {
+    const result = deleteReviewSavedView(
+      session.user.id,
+      savedViewsState.views,
+      viewId,
+    );
+    if (!result.ok) {
+      return result.error;
+    }
+    setSavedViewsState({ views: result.views, warning: null });
+    if (activeSavedViewId === viewId) {
+      setActiveSavedViewId(null);
+    }
+    return null;
+  }
+
+  /** 应用完整的八项保存条件并恢复第一页; 状态页签保持独立不变. */
+  function applySavedView(savedView: SavedReviewView) {
+    if (!confirmDiscardDirty()) {
+      return;
+    }
+    setNotice(null);
+    setActionError(null);
+    setSelectedForExport(new Set());
+    setQueueExportError(null);
+    setQueueControls({ ...savedView.controls });
+    setQueuePage(0);
+    setActiveSavedViewId(savedView.id);
   }
 
   /** 切换审核队列页码; 有未保存草稿时先确认再丢弃. */
@@ -476,6 +564,7 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
       const updated = await reopenListingTask(detail.id, reason);
       setFilter("needs_review");
       setQueueControls(EMPTY_QUEUE_CONTROLS);
+      setActiveSavedViewId(null);
       setSelectedForExport(new Set());
       setQueuePage(0);
       setSelectedId(updated.id);
@@ -549,6 +638,7 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
       const revised = await createListingRevision(detail.id, reason, newSku);
       setFilter("needs_review");
       setQueueControls(EMPTY_QUEUE_CONTROLS);
+      setActiveSavedViewId(null);
       setQueuePage(0);
       setSelectedId(revised.id);
       applyUpdatedDetail(revised);
@@ -704,6 +794,7 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
     const created = await createListingTask(input);
     setFilter("needs_review");
     setQueueControls(EMPTY_QUEUE_CONTROLS);
+    setActiveSavedViewId(null);
     setSelectedForExport(new Set());
     setQueuePage(0);
     setSelectedId(created.id);
@@ -756,7 +847,7 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
         </div>
       ) : null}
 
-      {view === "overview" ? <OverviewPage onOpenReview={(nextFilter) => { setFilter(nextFilter); setQueuePage(0); setView("review"); }} onOpenTask={(taskId) => { setFilter("all"); setQueueControls(EMPTY_QUEUE_CONTROLS); setQueuePage(0); setSelectedId(taskId); setView("review"); }} onOpenExecutions={() => setView("executions")} onOpenInventory={() => setView("inventory")} onOpenAudit={() => setView("audit")} /> : view === "accounts" && session.user.role === "admin" ? <AccountManagement currentUserId={session.user.id} /> : view === "rules" ? <RuleConfiguration operator={operator} /> : view === "audit" ? <AuditCenter onOpenDomain={(domain) => setView(domain === "execution" ? "executions" : domain === "rules" ? "rules" : domain === "auth" ? (session.user.role === "admin" ? "accounts" : "audit") : domain)} /> : view === "feedback" ? <RuleFeedbackCenter canTriage={session.user.role === "admin"} onOpenTask={(taskId) => { setFilter("all"); setQueueControls(EMPTY_QUEUE_CONTROLS); setQueuePage(0); setSelectedId(taskId); setView("review"); }} /> : view === "inventory" ? <InventoryCenter onOpenExecutions={() => setView("executions")} /> : view === "review" ? <div className="app-body">
+      {view === "overview" ? <OverviewPage onOpenReview={(nextFilter) => { setFilter(nextFilter); setQueuePage(0); setView("review"); }} onOpenTask={(taskId) => { setFilter("all"); setQueueControls(EMPTY_QUEUE_CONTROLS); setActiveSavedViewId(null); setQueuePage(0); setSelectedId(taskId); setView("review"); }} onOpenExecutions={() => setView("executions")} onOpenInventory={() => setView("inventory")} onOpenAudit={() => setView("audit")} /> : view === "accounts" && session.user.role === "admin" ? <AccountManagement currentUserId={session.user.id} /> : view === "rules" ? <RuleConfiguration operator={operator} /> : view === "audit" ? <AuditCenter onOpenDomain={(domain) => setView(domain === "execution" ? "executions" : domain === "rules" ? "rules" : domain === "auth" ? (session.user.role === "admin" ? "accounts" : "audit") : domain)} /> : view === "feedback" ? <RuleFeedbackCenter canTriage={session.user.role === "admin"} onOpenTask={(taskId) => { setFilter("all"); setQueueControls(EMPTY_QUEUE_CONTROLS); setActiveSavedViewId(null); setQueuePage(0); setSelectedId(taskId); setView("review"); }} /> : view === "inventory" ? <InventoryCenter onOpenExecutions={() => setView("executions")} /> : view === "review" ? <div className="app-body">
         <QueueSidebar
           filter={filter}
           tasks={tasks}
@@ -771,6 +862,9 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
           selectedForExport={selectedForExport}
           exporting={queueExporting}
           exportError={queueExportError}
+          savedViews={savedViewsState.views}
+          activeSavedViewId={activeSavedViewId}
+          savedViewsWarning={savedViewsState.warning}
           onFilterChange={changeFilter}
           onControlsChange={changeQueueControls}
           onPageChange={changeQueuePage}
@@ -781,6 +875,10 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
           onToggleExport={toggleExportSelection}
           onSelectPageForExport={selectPageForExport}
           onBatchExport={(format) => void handleBatchExport(format)}
+          onSaveView={saveCurrentView}
+          onApplyView={applySavedView}
+          onRenameView={renameSavedView}
+          onDeleteView={deleteSavedView}
         />
 
         <main className="main-content">
