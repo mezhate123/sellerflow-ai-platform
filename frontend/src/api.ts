@@ -17,6 +17,7 @@ import type {
   ListingExportDownload,
   ListingExportFormat,
   ListingTaskDetail,
+  ListingTaskListOptions,
   ListingTaskListResponse,
   ReviewAction,
   ReviewDecisionRequest,
@@ -131,12 +132,30 @@ export function createListingTask(input: CreateTaskInput): Promise<ListingTaskDe
 /** 按状态查询审核队列, status 为空时返回全部任务. */
 export function listListingTasks(
   status: TaskStatus | null,
-  limit = 50,
-  offset = 0,
+  options: ListingTaskListOptions = {},
 ): Promise<ListingTaskListResponse> {
-  const search = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  const search = new URLSearchParams({
+    limit: String(options.limit ?? 50),
+    offset: String(options.offset ?? 0),
+  });
   if (status !== null) {
     search.set("status", status);
+  }
+  const query = options.q?.trim();
+  if (query) {
+    search.set("q", query);
+  }
+  if (options.data_source) {
+    search.set("data_source", options.data_source);
+  }
+  if (options.has_risk !== undefined) {
+    search.set("has_risk", String(options.has_risk));
+  }
+  if (options.has_missing_fields !== undefined) {
+    search.set("has_missing_fields", String(options.has_missing_fields));
+  }
+  if (options.sort) {
+    search.set("sort", options.sort);
   }
   return request<ListingTaskListResponse>(`/api/v1/listing-drafts?${search.toString()}`);
 }

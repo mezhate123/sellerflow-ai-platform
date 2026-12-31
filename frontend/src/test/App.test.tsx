@@ -110,7 +110,7 @@ beforeEach(() => {
     expires_at: "2026-12-31T08:00:00+00:00",
   });
   apiMocks.logoutSession.mockResolvedValue(undefined);
-  apiMocks.listListingTasks.mockResolvedValue({ items: [SUMMARY], total: 1, limit: 50, offset: 0 });
+  apiMocks.listListingTasks.mockResolvedValue({ items: [SUMMARY], total: 1, limit: 20, offset: 0 });
   apiMocks.getListingTask.mockResolvedValue(DETAIL);
   apiMocks.listExecutions.mockResolvedValue({ items: [], total: 0, limit: 100, offset: 0 });
   apiMocks.getReviewMetrics.mockResolvedValue({
@@ -144,7 +144,10 @@ describe("运营审核工作台根组件", () => {
     expect(await screen.findByText("品牌: ExampleBrand")).toBeInTheDocument();
     expect(screen.getByLabelText("商品标题")).toHaveValue("ExampleBrand Insulated Bottle");
     await waitFor(() => {
-      expect(apiMocks.listListingTasks).toHaveBeenCalledWith("needs_review");
+      expect(apiMocks.listListingTasks).toHaveBeenCalledWith(
+        "needs_review",
+        expect.objectContaining({ limit: 20, offset: 0, sort: "updated_desc" }),
+      );
       expect(apiMocks.getListingTask).toHaveBeenCalledWith("task-1");
     });
   });

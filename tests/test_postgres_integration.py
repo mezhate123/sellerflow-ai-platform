@@ -126,6 +126,18 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
         )
         assert created.status_code == 200
         task = created.json()
+        queue = await admin.get(
+            "/api/v1/listing-drafts",
+            params={
+                "q": "pg-btl",
+                "data_source": "constructed_sample",
+                "has_missing_fields": "true",
+                "sort": "missing_desc",
+            },
+        )
+        assert queue.status_code == 200
+        assert queue.json()["total"] == 1
+        assert queue.json()["items"][0]["sku"] == "PG-BTL-001"
         edited_draft = dict(task["draft"])
         edited_draft["title"] = {"text": "PostgreSQL Updated Bottle", "source_fields": ["brand"]}
         edited = await admin.patch(

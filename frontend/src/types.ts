@@ -9,6 +9,7 @@ export type ListingDataSource =
 export type TaskStatus = "needs_review" | "approved" | "returned";
 export type ReviewAction = "approve" | "return";
 export type ListingExportFormat = "json" | "csv";
+export type ListingTaskSort = "updated_desc" | "updated_asc" | "risk_desc" | "missing_desc";
 export type ReviewEventType = "created" | "draft_edited" | "approved" | "returned" | "reopened";
 
 export interface GroundedText {
@@ -220,6 +221,17 @@ export interface ListingTaskListResponse {
   total: number;
   limit: number;
   offset: number;
+}
+
+export interface ListingTaskListOptions {
+  /** SKU 或商品名称搜索词. */
+  q?: string;
+  data_source?: ListingDataSource;
+  has_risk?: boolean;
+  has_missing_fields?: boolean;
+  sort?: ListingTaskSort;
+  limit?: number;
+  offset?: number;
 }
 
 export interface DraftEditRequest {

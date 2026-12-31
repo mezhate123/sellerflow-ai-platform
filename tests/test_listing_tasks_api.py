@@ -537,6 +537,127 @@ async def test_list_supports_status_filter_and_pagination(client: httpx.AsyncCli
     assert len(paged.json()["items"]) == 1
 
 
+async def test_list_supports_combined_queue_search_filters_sort_and_pagination(
+    tmp_path: Path,
+) -> None:
+    """队列可组合搜索、来源、风险、缺失和排序, 分页总数使用过滤后的结果."""
+
+    class QueueGenerator:
+        """按 SKU 返回完整或缺失事实, 并给目标任务添加一个风险文案."""
+
+        @property
+        def model_name(self) -> str:
+            """返回队列测试使用的固定模型名."""
+            return "queue-model"
+
+        async def generate(self, source: ProductSource) -> GeneratedListingContent:
+            """为不同测试任务生成可区分的检查结果."""
+            content = make_content()
+            if not source.sku.startswith("MISSING"):
+                content.facts.extend(
+                    [
+                        ListingFact(field="dimensions", value="10x5cm", evidence="尺寸: 10x5cm"),
+                        ListingFact(field="weight", value="300g", evidence="重量: 300g"),
+                        ListingFact(
+                            field="package_contents",
+                            value="bottle and manual",
+                            evidence="包装清单: bottle and manual",
+                        ),
+                    ]
+                )
+            if source.sku == "ALPHA-RISK":
+                content.draft.title.text = "Best Alpha Bottle"
+            return content
+
+    full_source = {
+        **SOURCE_PAYLOAD,
+        "source_text": (
+            SOURCE_PAYLOAD["source_text"]
+            + "\n尺寸: 10x5cm\n重量: 300g\n包装清单: bottle and manual"
+        ),
+    }
+    app = create_app(
+        generator=QueueGenerator(),
+        task_store=ReviewTaskStore(tmp_path / "queue-search.db"),
+        auth_enabled=False,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as queue_client:
+        for sku, name, source, extra in (
+            ("ALPHA-RISK", "Alpha Travel Bottle", "test", {}),
+            ("ALPHA-SAFE", "alpha safe bottle", "constructed_sample", {}),
+            (
+                "BETA-COLD",
+                "Beta Backpack",
+                "real_trial",
+                {"trial_cohort": "2026-12-队列试点"},
+            ),
+            ("MISSING-GAMMA", "Gamma Partial Bottle", "constructed_sample", {}),
+        ):
+            created = await queue_client.post(
+                "/api/v1/listing-drafts",
+                json={
+                    **full_source,
+                    "sku": sku,
+                    "product_name": name,
+                    "data_source": source,
+                    **extra,
+                },
+            )
+            assert created.status_code == 200
+
+        combined = await queue_client.get(
+            "/api/v1/listing-drafts",
+            params={
+                "q": "ALPHA",
+                "data_source": "test",
+                "has_risk": "true",
+                "has_missing_fields": "false",
+            },
+        )
+        assert combined.status_code == 200
+        assert combined.json()["total"] == 1
+        assert combined.json()["items"][0]["sku"] == "ALPHA-RISK"
+
+        safe_only = await queue_client.get(
+            "/api/v1/listing-drafts", params={"q": "alpha", "has_risk": "false"}
+        )
+        assert [item["sku"] for item in safe_only.json()["items"]] == ["ALPHA-SAFE"]
+
+        missing = await queue_client.get(
+            "/api/v1/listing-drafts", params={"has_missing_fields": "true"}
+        )
+        assert missing.json()["total"] == 1
+        assert missing.json()["items"][0]["sku"] == "MISSING-GAMMA"
+
+        no_missing = await queue_client.get(
+            "/api/v1/listing-drafts", params={"has_missing_fields": "false"}
+        )
+        assert no_missing.json()["total"] == 3
+
+        risk_first = await queue_client.get("/api/v1/listing-drafts", params={"sort": "risk_desc"})
+        assert risk_first.json()["items"][0]["sku"] == "ALPHA-RISK"
+        missing_first = await queue_client.get(
+            "/api/v1/listing-drafts", params={"sort": "missing_desc"}
+        )
+        assert missing_first.json()["items"][0]["sku"] == "MISSING-GAMMA"
+
+        page = await queue_client.get(
+            "/api/v1/listing-drafts",
+            params={"has_missing_fields": "false", "limit": 1, "offset": 1},
+        )
+        assert page.json()["total"] == 3
+        assert len(page.json()["items"]) == 1
+
+        invalid_source = await queue_client.get(
+            "/api/v1/listing-drafts", params={"data_source": "unknown"}
+        )
+        assert invalid_source.status_code == 422
+        query_too_long = await queue_client.get("/api/v1/listing-drafts", params={"q": "x" * 201})
+        assert query_too_long.status_code == 422
+
+
 async def test_saved_task_survives_new_store_instance(
     client: httpx.AsyncClient, task_store: ReviewTaskStore
 ) -> None:

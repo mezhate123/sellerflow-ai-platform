@@ -45,6 +45,33 @@ describe("审核工作台 API 客户端", () => {
     expect(requestedUrl).toContain("status=needs_review");
   });
 
+  it("组合筛选和排序会转换为后端查询参数", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ items: [], total: 0, limit: 20, offset: 40 }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await listListingTasks("needs_review", {
+      q: " Alpha Bottle ",
+      data_source: "test",
+      has_risk: true,
+      has_missing_fields: false,
+      sort: "risk_desc",
+      limit: 20,
+      offset: 40,
+    });
+
+    const requestedUrl = new URL(String(fetchMock.mock.calls[0]?.[0]), "http://localhost");
+    expect(requestedUrl.searchParams.get("status")).toBe("needs_review");
+    expect(requestedUrl.searchParams.get("q")).toBe("Alpha Bottle");
+    expect(requestedUrl.searchParams.get("data_source")).toBe("test");
+    expect(requestedUrl.searchParams.get("has_risk")).toBe("true");
+    expect(requestedUrl.searchParams.get("has_missing_fields")).toBe("false");
+    expect(requestedUrl.searchParams.get("sort")).toBe("risk_desc");
+    expect(requestedUrl.searchParams.get("limit")).toBe("20");
+    expect(requestedUrl.searchParams.get("offset")).toBe("40");
+  });
+
   it("读取详情时对任务编号进行 URL 编码", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
