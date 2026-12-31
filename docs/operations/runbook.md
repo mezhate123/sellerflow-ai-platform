@@ -171,7 +171,7 @@ uv run --no-sync pyright
 uv run --no-sync pytest -q
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `102 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0010`、密码重置与会话/锁定处理、完整业务以及降级/再升级。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `113 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0010`、密码重置与会话/锁定处理、完整业务以及降级/再升级。
 
 ### 5.2 前端
 
@@ -248,7 +248,10 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 
 ## 8. 日志、安全与密钥事件
 
-- 当前开发日志在 Uvicorn 与 Vite 终端窗口输出；尚未接入集中日志和告警。
+- 后端通过 `structlog` 向标准输出打印单行 JSON 访问日志，当前仍在 Uvicorn 与 Vite 终端窗口查看；尚未接入集中日志采集、检索、告警和链路追踪。
+- 每个 HTTP 请求都会校验或生成 `X-Request-ID` 并写入响应头。外部编号仅接受 1 至 64 位 ASCII 字母、数字及 `._:-`；缺失、重复、超长或包含其他字符时由服务端重新生成，避免日志注入或伪造编号。
+- 访问日志只记录固定白名单字段：`timestamp`、`level`、`event`、`request_id`、`method`、`path`、`status_code` 和 `duration_ms`。查询串、请求头和请求体不会进入访问日志；`Authorization`、`Cookie`、CSRF、数据库 URL、DeepSeek 密钥、商品原文、提示词正文和完整请求体必须保持排除。
+- 404/405/500/503 以及未处理异常同样记录访问日志并携带请求编号，原有状态码和响应正文保持不变。排查问题应先用响应头 `X-Request-ID` 关联日志，不要把密钥、商品原文或完整请求体粘贴到问题单。
 - 日志、截图和问题单中不得出现完整 API Key、`.env` 内容、完整个人敏感信息。
 - 如果密钥被误发到聊天、截图或仓库，应立即到模型平台撤销并生成新密钥，更新本地 `.env`/环境变量，再重启后端；旧密钥作废。
 - `.env`、`data/`、`artifacts/`、`frontend/node_modules/` 和 `frontend/dist/` 已被 Git 忽略，提交前仍应使用 `git status` 确认没有误加入数据库或密钥。
@@ -260,7 +263,7 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 - M1-10 的登录、不可伪造的操作人身份、角色和权限；
 - 受管 PostgreSQL、版本化 DDL 迁移、自动备份和恢复演练；
 - 前端生产构建的静态托管、HTTPS、访问控制和与 API 的正式地址配置；
-- 结构化日志、链路追踪、指标、告警和敏感字段脱敏；
+- 集中日志采集、链路追踪、指标与告警；当前已具备单行 JSON 访问日志和固定白名单脱敏，但仍不足以替代生产观测体系；
 - GitHub 私有仓库套餐升级或改为公开仓库后启用服务端分支保护；当前已通过 PR 流程和 CI 约束协作；
 - 发布、回滚、密钥轮换和故障应急流程。
 

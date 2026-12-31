@@ -23,6 +23,10 @@ from sellerflow.execution.service import PlatformExecutionService
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.listing.provider import DeepSeekListingGenerator, ListingGenerator
 from sellerflow.listing.task_store import ReviewTaskStore
+from sellerflow.observability import (
+    RequestObservabilityMiddleware,
+    internal_server_error_response,
+)
 from sellerflow.rules.store import InventoryRuleStore
 
 
@@ -42,6 +46,10 @@ def create_app(
 ) -> FastAPI:
     """创建并配置 HTTP 应用, 测试时可以注入模拟模型、临时数据库和平台适配器."""
     application = FastAPI(title="SellerFlow AI", version=__version__)
+    # 观测中间件位于业务路由外、服务器异常处理内, 所有业务响应保持原状态码和正文.
+    application.add_middleware(RequestObservabilityMiddleware)
+    # 未处理异常仍按默认 500 文本返回, 仅额外携带服务端确认过的请求编号.
+    application.add_exception_handler(Exception, internal_server_error_response)
     # 正式运行时从环境变量或 .env 读取模型配置; 测试时使用外部传入的生成器.
     listing_generator = (
         generator if generator is not None else DeepSeekListingGenerator.from_environment()
