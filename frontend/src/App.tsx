@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import {
   createListingTask,
+  assignListingTask,
   exportApprovedListings,
   exportApprovedListing,
   getAuthSession,
@@ -139,6 +140,9 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
     if (queueControls.missing !== "any") {
       options.has_missing_fields = queueControls.missing === "yes";
+    }
+    if (queueControls.assignment !== "any") {
+      options.assignment = queueControls.assignment;
     }
     void listListingTasks(filter === "all" ? null : filter, options)
       .then((response) => {
@@ -509,6 +513,25 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
   }
 
+  /** 更新任务负责人并刷新详情和“我的待办”队列. */
+  async function handleAssign(assigneeUserId: string | null, reason: string): Promise<boolean> {
+    if (detail === null) return false;
+    setBusy("assign");
+    setActionError(null);
+    try {
+      const updated = await assignListingTask(detail.id, assigneeUserId, reason);
+      applyUpdatedDetail(updated);
+      setNotice(updated.assigned_reviewer_name ? `任务已分配给 ${updated.assigned_reviewer_name}。` : "任务负责人已取消。");
+      setRefreshKey((value) => value + 1);
+      return true;
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
   /** 记录审核人对当前版本问题的明确处理结论, 并刷新审批门禁状态. */
   async function handleResolveIssue(
     issueId: string,
@@ -656,6 +679,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
           page={queuePage}
           pageSize={QUEUE_PAGE_SIZE}
           controls={queueControls}
+          currentUserId={session.user.id}
           selectedForExport={selectedForExport}
           exporting={queueExporting}
           exportError={queueExportError}
@@ -695,6 +719,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
               draft={draft}
               searchTermsText={searchTermsText}
               operator={operator}
+              currentUser={session.user}
               comment={comment}
               busy={busy}
               dirty={dirty}
@@ -709,6 +734,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
               onReopen={() => void handleReopen()}
               onExport={(format) => void handleExport(format)}
               onRestoreVersion={handleRestoreVersion}
+              onAssign={handleAssign}
               onResolveIssue={(issueId, decision, reason) => void handleResolveIssue(issueId, decision, reason)}
               onClassifyIssue={handleClassifyIssue}
               onReportMissedIssue={handleReportMissedIssue}
