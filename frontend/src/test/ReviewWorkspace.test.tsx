@@ -92,6 +92,7 @@ function renderWorkspace(overrides: Partial<React.ComponentProps<typeof ReviewWo
     onSave: vi.fn(),
     onApprove: vi.fn(),
     onReturn: vi.fn(),
+    onReopen: vi.fn(),
     onResolveIssue: vi.fn(),
     onClassifyIssue: vi.fn(async () => true),
     onReportMissedIssue: vi.fn(async () => true),
@@ -131,6 +132,31 @@ describe("运营审核工作区", () => {
     fireEvent.change(screen.getByLabelText("处理理由（至少 2 个字符）"), { target: { value: "已取得合规确认" } });
     fireEvent.click(screen.getByRole("button", { name: "保存处理结论" }));
     expect(onResolveIssue).toHaveBeenCalledWith("risk:health_or_safety_claim:title:1", "accepted_risk", "已取得合规确认");
+  });
+
+  it("退回任务填写原因后可以重新打开修订", () => {
+    const onReopen = vi.fn();
+    const returned: ListingTaskDetail = {
+      ...DETAIL,
+      status: "returned",
+      reviewer_name: "主管李",
+      reviewed_at: "2026-12-30T10:00:00+00:00",
+      review_comment: "缺少包装清单, 请补充后修订",
+    };
+    const { merged, rerender } = renderWorkspace({ detail: returned, onReopen });
+
+    expect(screen.getByText("已退回修改")).toBeInTheDocument();
+    expect(screen.getByText("退回原因：缺少包装清单, 请补充后修订")).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "重新打开修订" });
+    expect(button).toBeDisabled();
+    rerender(
+      <ReviewWorkspace {...merged} comment="供应商已补充包装清单, 重新修订" />,
+    );
+    const readyButton = screen.getByRole("button", { name: "重新打开修订" });
+    expect(readyButton).toBeEnabled();
+    fireEvent.click(readyButton);
+
+    expect(onReopen).toHaveBeenCalledOnce();
   });
 
   it("展示最新规则反馈并把新判断作为不可覆盖记录提交", async () => {

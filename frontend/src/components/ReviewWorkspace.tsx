@@ -21,7 +21,7 @@ import type {
 import ReviewFeedbackPanel from "./ReviewFeedbackPanel";
 import StatusBadge from "./StatusBadge";
 
-export type ReviewBusyAction = "save" | "approve" | "return" | "resolve" | "feedback" | null;
+export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "resolve" | "feedback" | null;
 
 interface ReviewWorkspaceProps {
   /** 当前任务的完整详情, 包含当前稿、AI 原稿和操作历史. */
@@ -54,6 +54,8 @@ interface ReviewWorkspaceProps {
   onApprove: () => void;
   /** 退回修改. */
   onReturn: () => void;
+  /** 填写原因后把已退回任务重新打开修订. */
+  onReopen: () => void;
   /** 记录当前版本某条问题的接受风险或不适用结论. */
   onResolveIssue: (issueId: string, decision: IssueResolution["decision"], reason: string) => void;
   /** 反馈一条检查问题是否有效或属于误报. */
@@ -88,6 +90,7 @@ export default function ReviewWorkspace({
   onSave,
   onApprove,
   onReturn,
+  onReopen,
   onResolveIssue,
   onClassifyIssue,
   onReportMissedIssue,
@@ -179,8 +182,45 @@ export default function ReviewWorkspace({
             审核人 {detail.reviewer_name ?? "-"} · {formatDateTime(detail.reviewed_at)}
           </span>
           <p>退回原因：{detail.review_comment ?? "-"}</p>
-          <small>退回任务已经关闭，后续需要根据意见修正资料或重新生成任务。</small>
+          <small>可填写重开原因继续修订；原退回意见和处理人仍保留在操作历史中。</small>
         </div>
+      ) : null}
+
+      {detail.status === "returned" ? (
+        <section className="decision-panel reopen-panel" aria-labelledby="reopen-heading">
+          <div className="decision-fields">
+            <div>
+              <h3 id="reopen-heading">重新打开修订</h3>
+              <label className="compact-label" htmlFor="reopen-reason">重开原因（至少 2 个字符）</label>
+              <textarea
+                id="reopen-reason"
+                value={comment}
+                onChange={(event) => onCommentChange(event.target.value)}
+                disabled={busy !== null}
+                maxLength={2000}
+                rows={3}
+                placeholder="例如：供应商已补充包装清单，需要修订卖点和描述后重新审核。"
+              />
+            </div>
+            <div className="decision-hint">
+              重开会把任务放回待审核队列，当前草稿仍是 v{detail.current_version}；修改会另存为新版本。
+              当前操作人：{operator || "未识别"}。
+            </div>
+          </div>
+          <div className="decision-actions">
+            <div className="decision-hint">重开原因、操作人、版本和时间都会写入操作历史。</div>
+            <div className="decision-buttons">
+              <button
+                className="primary-button"
+                type="button"
+                onClick={onReopen}
+                disabled={!hasOperator || busy !== null || comment.trim().length < 2}
+              >
+                {busy === "reopen" ? "正在重新打开…" : "重新打开修订"}
+              </button>
+            </div>
+          </div>
+        </section>
       ) : null}
 
       {actionError ? (

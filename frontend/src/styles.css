@@ -1072,6 +1072,11 @@ button:disabled {
   background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
 }
 
+.reopen-panel {
+  border-color: #fcd34d;
+  background: linear-gradient(180deg, #ffffff 0%, #fffbeb 100%);
+}
+
 .decision-panel h3 {
   margin: 0 0 12px;
   font-size: 16px;
@@ -1170,6 +1175,10 @@ button:disabled {
 
 .history-item.event-returned .history-dot {
   background: var(--red);
+}
+
+.history-item.event-reopened .history-dot {
+  background: #d97706;
 }
 
 .history-content {

@@ -76,6 +76,7 @@ export function eventLabel(eventType: ReviewEventType): string {
     draft_edited: "人工保存修改",
     approved: "审核通过",
     returned: "退回修改",
+    reopened: "重新打开修订",
   };
   return labels[eventType];
 }

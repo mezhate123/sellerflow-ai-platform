@@ -45,6 +45,7 @@ const EVENT_OPTIONS: Record<AuditDomain, Array<[string, string]>> = {
     ["draft_edited", "保存人工修改草稿"],
     ["approved", "审核通过"],
     ["returned", "退回修改"],
+    ["reopened", "重新打开修订"],
   ],
   execution: [
     ["submission_requested", "提交已请求"],

@@ -9,6 +9,7 @@ import {
   listListingTasks,
   logoutSession,
   reportMissedListingIssue,
+  reopenListingTask,
   saveListingDraft,
   resolveListingIssue,
   submitIssueAccuracyFeedback,
@@ -305,6 +306,34 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
   }
 
+  /** 重新打开已退回任务并切回待审核队列, 保留原退回历史后继续修订. */
+  async function handleReopen() {
+    if (detail === null) {
+      return;
+    }
+    const reason = comment.trim();
+    if (reason.length < 2) {
+      setActionError("重新打开修订时必须填写至少 2 个字符的原因。");
+      return;
+    }
+    setBusy("reopen");
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await reopenListingTask(detail.id, reason);
+      setFilter("needs_review");
+      setSelectedId(updated.id);
+      applyUpdatedDetail(updated);
+      setComment("");
+      setNotice(`任务 ${updated.sku} 已重新打开，可修改草稿或直接进入下一轮审核。`);
+      setRefreshKey((value) => value + 1);
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   /** 记录审核人对当前版本问题的明确处理结论, 并刷新审批门禁状态. */
   async function handleResolveIssue(
     issueId: string,
@@ -487,6 +516,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
               onSave={() => void handleSave()}
               onApprove={() => void handleReview("approve")}
               onReturn={() => void handleReview("return")}
+              onReopen={() => void handleReopen()}
               onResolveIssue={(issueId, decision, reason) => void handleResolveIssue(issueId, decision, reason)}
               onClassifyIssue={handleClassifyIssue}
               onReportMissedIssue={handleReportMissedIssue}

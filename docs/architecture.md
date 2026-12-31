@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - React + TypeScript 运营审核工作台；
-- 后端 67 个常规测试、前端 40 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 69 个常规测试、前端 41 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -107,7 +107,7 @@ flowchart LR
 
 - `listing_tasks`：任务主表，保存 SKU、商品名称、站点、原始资料、数据来源、真实试用批次、当前状态、生成模型、当前版本、通过版本、审核人、审核时间、审核意见和创建/更新时间。
 - `listing_task_versions`：不可变版本表。版本 1 永远是 AI 原稿；每次人工保存追加新的 `human` 版本；每版保存事实、草稿、检查报告、作者类型、作者和创建时间。
-- `listing_task_events`：操作事件表，记录 `created`、`draft_edited`、`approved` 或 `returned`，以及操作人、版本、时间和附加详情。
+- `listing_task_events`：操作事件表，记录 `created`、`draft_edited`、`approved`、`returned` 或 `reopened`，以及操作人、版本、时间和附加详情。
 - `listing_task_issue_resolutions`：保存审核人接受风险或判为不适用的结论，使未处理的阻断问题不能直接通过。
 - `listing_issue_accuracy_feedback`：按任务、版本和问题编号追加有效问题或误报判断；新判断不会覆盖旧证据，指标只采用最后一条。
 - `listing_missed_issue_reports`：记录现有规则未提示的疑似漏报、类别、位置、原文片段和理由，已关闭任务也可补充。
@@ -120,11 +120,11 @@ stateDiagram-v2
     needs_review --> needs_review: 人工保存修改，追加新版本并重算风险
     needs_review --> approved: 审核通过，记录定稿版本和审核人
     needs_review --> returned: 退回修改，必须填写原因
+    returned --> needs_review: 审核人填写原因重新打开修订
     approved --> [*]
-    returned --> [*]
 ```
 
-`approved` 和 `returned` 是当前任务的关闭状态。已关闭任务不能继续修改或重复提交结论，API 返回 HTTP 409。第一版没有重新打开或基于退回意见自动重试的流程，需要修正资料时创建新任务。
+`approved` 是最终关闭状态，不能再修改或重开。`returned` 是等待决定是否继续修订的暂停状态：任务不能直接编辑或重复提交结论，但审核人可以填写原因触发 `reopened` 事件回到 `needs_review`。重开不改变当前版本，原退回结论仍在历史中；后续修订追加新版本，通过后关闭。
 
 ### 5.3 完整性约束
 
@@ -136,6 +136,7 @@ stateDiagram-v2
 - AI 原稿和人工版本都不会被覆盖，服务重启后可从数据库恢复。
 - 规则准确性反馈和漏报报告只追加、不修改草稿或审核结论；误报标记不会直接解除阻断门禁，漏报在规则复核前不视为已确认违规。
 - 新任务的来源只能是真实试用、构造样例或测试；真实试用必须有非空批次，另外两类不得带批次。迁移前任务统一为历史未分类，不自动计入真实指标。
+- 只有 `returned` 任务可以重开，重开原因至少两个字符；状态更新和 `reopened` 事件在同一事务完成，避免任务已回到队列却没有审计记录。
 
 ## 6. 主要数据流
 
@@ -154,6 +155,8 @@ stateDiagram-v2
 ### 6.3 审核结论
 
 `POST /api/v1/listing-drafts/{task_id}/review` 只接受 `needs_review` 任务。`approve` 记录 `approved_version`；`return` 必须先填写非空原因。接口更新任务状态并追加 `approved` 或 `returned` 事件。该动作不调用任何电商平台。
+
+退回后，具备审核权限的用户调用 `POST /api/v1/listing-drafts/{task_id}/reopen` 并填写原因，任务状态在同一事务内改为 `needs_review`，当前展示的退回元数据清空，`reopened` 事件保存可信操作人、原当前版本、时间和原因。原 `returned` 事件不会被覆盖；重开任务可继续保存新版本，再进入正常审核门禁。
 
 ### 6.4 试用反馈与规则质量
 
@@ -174,6 +177,7 @@ stateDiagram-v2
 | `GET /api/v1/listing-drafts/{task_id}` | 200，任务详情与历史 | 404 任务不存在 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 200，更新后的任务详情 | 404；409 已关闭；422 草稿或事实引用无效 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 200，通过或退回后的任务详情 | 404；409 重复审核；422 退回原因缺失 |
+| `POST /api/v1/listing-drafts/{task_id}/reopen` | 200，重开后的待审核任务详情 | 404；409 任务不是已退回状态；422 原因无效 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/issues` | 200，追加有效问题或误报判断后的任务详情 | 404；409 当前版本无此问题；422 请求无效 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/missed` | 200，记录疑似漏报后的任务详情 | 404；422 请求无效 |
 | `GET /api/v1/review-metrics/summary?scope=real_trial` | 200，默认仅统计真实试用；`internal` 和 `all` 用于内部验证及总量核对 | 422 scope 无效 |

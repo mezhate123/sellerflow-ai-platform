@@ -33,6 +33,7 @@ SELECT
         WHEN 'draft_edited' THEN '保存人工修改草稿'
         WHEN 'approved' THEN '审核通过并形成内部定稿'
         WHEN 'returned' THEN '退回修改'
+        WHEN 'reopened' THEN '重新打开修订'
         ELSE '审核事件'
     END AS summary,
     e.details_json AS raw_detail,

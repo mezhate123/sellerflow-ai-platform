@@ -67,11 +67,12 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 | `GET /api/v1/listing-drafts/{task_id}` | 读取当前草稿、AI 原稿、检查报告和操作历史 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 提交 `editor_name` 和完整 `draft`，保存人工修改并追加版本 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 提交 `approve` 或 `return`、`reviewer_name`、`comment`；退回必须填写原因 |
+| `POST /api/v1/listing-drafts/{task_id}/reopen` | 填写原因，把已退回任务重新放回待审核队列并继续修订 |
 | `PUT /api/v1/listing-drafts/{task_id}/issues/{issue_id}` | 对当前版本问题记录接受风险或不适用及理由；操作人来自认证身份 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/issues` | 将当前版本一条检查问题标记为有效问题或误报并填写依据；不解除审批门禁 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/missed` | 记录规则没有发现、但审核人认为应提示的疑似漏报及位置和原文片段 |
 
-待审核任务可以保存修改、通过或退回；通过和退回后任务关闭，重复审核或继续修改返回 HTTP 409。审核通过只记录内部审核结论和定稿版本，不调用任何电商平台。数据库默认保存在 `data/sellerflow.db`，可通过 `SELLERFLOW_DATABASE_PATH` 修改；`data/` 已被 Git 忽略。
+待审核任务可以保存修改、通过或退回；通过后任务关闭，重复审核或继续修改返回 HTTP 409。退回后任务默认关闭，但具备审核权限的用户可以填写原因将任务重新打开修订：任务回到待审核队列，当前版本保持不变，原退回人、原因和时间继续留在历史中；后续修改追加新版本，再由审核人处理。审核通过只记录内部审核结论和定稿版本，不调用任何电商平台。数据库默认保存在 `data/sellerflow.db`，可通过 `SELLERFLOW_DATABASE_PATH` 修改；`data/` 已被 Git 忽略。
 
 阻断问题未处理时后端拒绝通过；处理结论必须填写理由并记录当前草稿版本、可信操作人和时间。重新保存草稿时，仍然存在且编号不变的问题继承处理结论，被修改掉的问题自然消失。警告问题不会单独阻断通过，但审核人仍可明确记录接受风险或不适用。
 
@@ -186,7 +187,7 @@ uv run pytest tests/test_postgres_integration.py
 - 商品原文、AI 提取事实和每条事实的原文依据；
 - 可编辑的英文标题、卖点、描述、搜索关键词和结构化属性；
 - 缺失核心字段与风险文案检查报告；
-- 保存修改、通过形成内部定稿、退回修改和填写审核意见；
+- 保存修改、通过形成内部定稿、退回修改、填写原因重新打开修订和查看每轮审核记录；
 - 查看 AI 原始草稿、当前版本、操作人和完整操作历史。
 
 本机首次使用先在 `frontend/` 安装依赖，然后打开两个终端：
