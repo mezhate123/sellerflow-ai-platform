@@ -92,7 +92,9 @@ flowchart LR
 | `components/NewTaskDialog.tsx` | 新建审核任务表单，支持填入样例和生成中状态 |
 | `components/ReviewWorkspace.tsx` | 原文与事实依据、可编辑英文草稿、检查报告、人工审核面板和操作历史 |
 | `components/StatusBadge.tsx` | 待审核、已通过、已退回状态徽标 |
-| `components/ExecutionCenter.tsx` | 平台执行中心: 提交已批准草稿、暂停/恢复/对账、状态与失败原因、幂等动作和审计时间线 |
+| `components/ExecutionCenter.tsx` | 平台执行中心: 单份或批量提交已批准草稿、暂停/恢复/对账、状态与失败原因、幂等动作和审计时间线 |
+| `components/BatchSandboxSubmitPanel.tsx` | 批量 sandbox 提交: 多选无有效执行的定稿、五份小批次并发、逐项状态、批次边界停止和仅继续失败/未处理项 |
+| `batchExecution.ts` | 批量提交纯规则: 候选过滤、独立幂等键、结果分类、进度统计和可继续项判定 |
 | `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
 | `components/ReviewPlanPanel.tsx` | 任务计划: 设置优先级、截止时间或取消截止, 已批准定稿锁定只读 |
 | `components/TaskPlanBadges.tsx` | 在队列、详情和个人工作台统一显示优先级与截止/逾期状态 |
@@ -194,6 +196,12 @@ stateDiagram-v2
 `PATCH /api/v1/listing-drafts/{task_id}/plan` 只接受具备 `listing:edit` 权限的管理员或审核员，操作人来自可信会话。请求可只包含 `priority`、只包含 `due_at`，或在同一事务同时调整两者；显式 `due_at: null` 取消截止。新设置的截止时间必须包含时区且严格晚于服务端当前时间，保存前统一转换为 UTC ISO。已批准定稿、空请求和值没有变化的更新分别返回 409/422/409。
 
 存储层在同一事务内锁定读取任务、验证状态、更新主表并追加 `plan_updated` 事件，事件详情含 `old_priority/new_priority/old_due_at/new_due_at` 和中文摘要，不创建草稿版本。任务摘要、详情、个人工作和队列统一用服务端当前 UTC 时间计算 `is_overdue`。个人工作查询先统计全部已分配活动任务的逾期、紧急数量，再将逾期任务放在最前，其余按优先级降序、截止时间升序排列并限制返回 20 条。
+
+### 6.10 已批准定稿批量提交到 sandbox
+
+批量提交完全复用既有单份 `POST /api/v1/executions/listings`，不新增后端接口、表结构或执行状态。执行中心从已批准任务中排除已有 `submitting/active/pausing/paused/resuming/reconciling` 有效执行的草稿，只允许选择尚无有效任务或此前明确 `failed` 的草稿。
+
+前端每五份组成一个并发小批次，每份草稿独立调用一次接口并持有独立幂等键。单份 HTTP 响应分别归并为成功、明确失败或待对账，单个失败不会撤销同批其他成功结果。网络错误或服务端未确认时保留原键供继续重试；后端明确失败已绑定旧键，下一提交尝试生成新键；待对账项不进入自动继续列表。停止只设置批次边界标记，当前五份全部落定后不再启动下一批，继续时仅处理明确失败或尚在等待的草稿，成功项不会再次提交。
 
 ## 7. 当前 API
 

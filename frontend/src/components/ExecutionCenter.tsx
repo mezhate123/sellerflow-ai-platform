@@ -12,6 +12,7 @@ import {
   submitListingToPlatform,
   updateExecutionInventory,
 } from "../api";
+import { availableExecutionTasks } from "../batchExecution";
 import {
   executionActionLabel,
   executionActionStatusLabel,
@@ -22,6 +23,7 @@ import {
   parseInventoryBatch,
 } from "../format";
 import type { ExecutionDetail, ExecutionStatus, InventoryBatchResult, ListingTaskSummary } from "../types";
+import BatchSandboxSubmitPanel from "./BatchSandboxSubmitPanel";
 
 interface ExecutionCenterProps {
   /** 当前操作人, 与审核工作台共享, 用于后端审计. */
@@ -51,6 +53,7 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
   const [batchResults, setBatchResults] = useState<InventoryBatchResult[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
+  const [batchRunning, setBatchRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // 幂等键只在成功收到后端响应后移除; 超时重试继续使用同一键.
@@ -97,9 +100,14 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
   }, [selectedId, executions]);
 
   /** 从待执行草稿中排除已经有有效平台任务的记录, 防止页面误重复提交. */
-  const availableTasks = approvedTasks.filter(
-    (task) => !executions.some((item) => item.listing_task_id === task.id && item.status !== "failed"),
-  );
+  const availableTasks = availableExecutionTasks(approvedTasks, executions);
+
+  // 单份提交或批量成功产生有效执行后, 自动把下拉选项移到下一份仍可提交的草稿.
+  useEffect(() => {
+    setSelectedTaskId((current) =>
+      availableTasks.some((task) => task.id === current) ? current : (availableTasks[0]?.id ?? ""),
+    );
+  }, [approvedTasks, executions]);
 
   /** 获取或创建某个操作的稳定幂等键. */
   function keyFor(operation: string, prefix: string): string {
@@ -114,7 +122,7 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
 
   /** 将选中已批准草稿提交到模拟平台. */
   async function handleSubmit() {
-    if (!selectedTaskId || !operator.trim()) {
+    if (!selectedTaskId || !operator.trim() || batchRunning) {
       setError("请选择已批准草稿并填写当前操作人。");
       return;
     }
@@ -255,7 +263,7 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
           <span className="sandbox-banner">SANDBOX · 模拟平台</span>
           <label className="operator-inline">
             <span>当前操作人</span>
-            <input value={operator} onChange={(event) => onOperatorChange(event.target.value)} maxLength={100} />
+            <input value={operator} onChange={(event) => onOperatorChange(event.target.value)} maxLength={100} disabled={busy !== null || batchRunning} />
           </label>
         </div>
       </header>
@@ -269,20 +277,27 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
           <p>只有审核通过并形成内部定稿的草稿可以提交。同一幂等键重试不会重复创建平台商品。</p>
         </div>
         <div className="execution-submit-controls">
-          <select value={selectedTaskId} onChange={(event) => setSelectedTaskId(event.target.value)} disabled={busy !== null || availableTasks.length === 0} aria-label="选择已批准草稿">
+          <select value={selectedTaskId} onChange={(event) => setSelectedTaskId(event.target.value)} disabled={busy !== null || batchRunning || availableTasks.length === 0} aria-label="选择已批准草稿">
             {availableTasks.length === 0 ? <option value="">暂无可提交的已批准草稿</option> : null}
             {availableTasks.map((task) => <option key={task.id} value={task.id}>{task.sku} · {task.product_name}</option>)}
           </select>
-          <button className="primary-button" type="button" onClick={() => void handleSubmit()} disabled={busy !== null || !selectedTaskId || !operator.trim()}>{busy === "submit" ? "正在提交…" : "提交到模拟平台"}</button>
-          <button className="secondary-button" type="button" onClick={() => void load()} disabled={loading || busy !== null}>{loading ? "刷新中…" : "刷新"}</button>
+          <button className="primary-button" type="button" onClick={() => void handleSubmit()} disabled={busy !== null || batchRunning || !selectedTaskId || !operator.trim()}>{busy === "submit" ? "正在提交…" : "提交到模拟平台"}</button>
+          <button className="secondary-button" type="button" onClick={() => void load()} disabled={loading || busy !== null || batchRunning}>{loading ? "刷新中…" : "刷新"}</button>
         </div>
       </section>
+
+      <BatchSandboxSubmitPanel
+        availableTasks={availableTasks}
+        operator={operator}
+        onExecutionChanged={(result) => setExecutions((items) => [result, ...items.filter((item) => item.id !== result.id)])}
+        onRunningChange={setBatchRunning}
+      />
 
       <details className="batch-inventory-panel">
         <summary>批量导入 ERP / 仓库库存清单</summary>
         <p>每行填写 <code>SKU,库存数量</code>。系统按 SKU 唯一匹配可售或暂停的 sandbox 执行任务；未知或归属不唯一的 SKU 会跳过并说明原因。</p>
-        <textarea value={batchText} onChange={(event) => setBatchText(event.target.value)} rows={4} placeholder={"BTL-EXEC-001,0\nANOTHER-SKU,25"} disabled={busy !== null} />
-        <div className="batch-actions"><button className="primary-button" type="button" onClick={() => void handleBatchInventory()} disabled={busy !== null || !operator.trim() || batchText.trim() === ""}>{busy === "batch" ? "正在批量执行规则…" : "导入库存并批量执行规则"}</button></div>
+        <textarea value={batchText} onChange={(event) => setBatchText(event.target.value)} rows={4} placeholder={"BTL-EXEC-001,0\nANOTHER-SKU,25"} disabled={busy !== null || batchRunning} />
+        <div className="batch-actions"><button className="primary-button" type="button" onClick={() => void handleBatchInventory()} disabled={busy !== null || batchRunning || !operator.trim() || batchText.trim() === ""}>{busy === "batch" ? "正在批量执行规则…" : "导入库存并批量执行规则"}</button></div>
         {batchResults.length > 0 ? <div className="batch-results">{batchResults.map((result) => <div key={`${result.sku}-${result.quantity}`} className={`batch-result decision-${result.decision}`}><strong>{result.sku} · 库存 {result.quantity}</strong><span>{result.decision === "auto_paused" ? "自动暂停" : result.decision === "auto_resumed" ? "自动恢复" : result.decision === "unchanged" ? "无需动作" : "已跳过"}</span><p>{result.message}</p></div>)}</div> : null}
       </details>
 
@@ -309,9 +324,9 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
                   <div className="execution-meta"><span>平台 {selected.platform}</span><span>外部编号 {selected.external_id ?? "待确认"}</span><span>草稿版本 v{selected.listing_version}</span></div>
                 </div>
                 <div className="execution-buttons">
-                  {selected.status === "active" ? <button className="return-button" type="button" onClick={() => void handleAction("pause")} disabled={busy !== null || !operator.trim()}>{busy === "pause" ? "暂停中…" : "暂停商品"}</button> : null}
-                  {selected.status === "paused" ? <button className="approve-button" type="button" onClick={() => void handleAction("resume")} disabled={busy !== null || !operator.trim()}>{busy === "resume" ? "恢复中…" : "恢复商品"}</button> : null}
-                  {UNCERTAIN.includes(selected.status) ? <button className="primary-button" type="button" onClick={() => void handleAction("reconcile")} disabled={busy !== null || !operator.trim()}>{busy === "reconcile" ? "对账中…" : "读回平台结果并核账"}</button> : null}
+                  {selected.status === "active" ? <button className="return-button" type="button" onClick={() => void handleAction("pause")} disabled={busy !== null || batchRunning || !operator.trim()}>{busy === "pause" ? "暂停中…" : "暂停商品"}</button> : null}
+                  {selected.status === "paused" ? <button className="approve-button" type="button" onClick={() => void handleAction("resume")} disabled={busy !== null || batchRunning || !operator.trim()}>{busy === "resume" ? "恢复中…" : "恢复商品"}</button> : null}
+                  {UNCERTAIN.includes(selected.status) ? <button className="primary-button" type="button" onClick={() => void handleAction("reconcile")} disabled={busy !== null || batchRunning || !operator.trim()}>{busy === "reconcile" ? "对账中…" : "读回平台结果并核账"}</button> : null}
                 </div>
               </header>
               {selected.last_error ? <div className="action-error">最近错误：{selected.last_error}</div> : null}
@@ -328,8 +343,8 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
                     </div>
                   </div>
                   <div className="inventory-controls">
-                    <label><span>模拟库存数量</span><input type="number" min="0" step="1" value={inventoryInput} onChange={(event) => setInventoryInput(event.target.value)} disabled={busy !== null} /></label>
-                    <button className="primary-button" type="button" onClick={() => void handleInventory()} disabled={busy !== null || !operator.trim()}>{busy === "inventory" ? "规则执行中…" : "上报库存并执行规则"}</button>
+                    <label><span>模拟库存数量</span><input type="number" min="0" step="1" value={inventoryInput} onChange={(event) => setInventoryInput(event.target.value)} disabled={busy !== null || batchRunning} /></label>
+                    <button className="primary-button" type="button" onClick={() => void handleInventory()} disabled={busy !== null || batchRunning || !operator.trim()}>{busy === "inventory" ? "规则执行中…" : "上报库存并执行规则"}</button>
                   </div>
                 </section>
               ) : null}

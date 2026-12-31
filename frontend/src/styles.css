@@ -2270,3 +2270,238 @@ button:disabled {
 .rule-feedback-decision-form > div { display: flex; flex-wrap: wrap; gap: 8px; }
 .rule-feedback-pagination { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 8px; color: #64748b; font-size: 12px; }
 @media (max-width: 900px) { .rule-feedback-page { padding: 14px; } .rule-feedback-summary { grid-template-columns: repeat(3, 1fr); } .rule-feedback-summary p { grid-column: 1 / -1; } .rule-feedback-hero, .rule-feedback-card > header, .rule-feedback-toolbar { align-items: flex-start; flex-direction: column; } }
+
+/* 批量 sandbox 提交: 候选选择、逐项状态与小批次停止. */
+.batch-submit-panel {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  box-shadow: var(--shadow-sm);
+}
+
+.batch-submit-panel h3 {
+  margin: 2px 0 0;
+  font-size: 15px;
+}
+
+.batch-submit-panel > .report-note {
+  margin: 0;
+}
+
+.batch-submit-toolbar,
+.batch-submit-actions,
+.batch-submit-candidate,
+.batch-submit-toolbar label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.batch-submit-toolbar {
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 9px 11px;
+  color: #475569;
+  font-size: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.batch-submit-toolbar label {
+  gap: 7px;
+  font-weight: 750;
+}
+
+.batch-submit-toolbar small {
+  color: #64748b;
+  font-size: 10px;
+}
+
+.batch-submit-candidates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 7px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.batch-submit-candidate {
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  background: #fbfdff;
+  border: 1px solid #dbe3ee;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.batch-submit-candidate:has(input:checked) {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+
+.batch-submit-candidate input {
+  margin-top: 2px;
+}
+
+.batch-submit-candidate span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.batch-submit-candidate strong {
+  color: #1e293b;
+  font-size: 12px;
+}
+
+.batch-submit-candidate small {
+  overflow: hidden;
+  color: #64748b;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-submit-actions {
+  gap: 8px;
+}
+
+.batch-submit-results {
+  display: grid;
+  gap: 9px;
+  padding-top: 4px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.batch-submit-progress {
+  display: grid;
+  gap: 6px;
+  color: #334155;
+  font-size: 12px;
+}
+
+.batch-submit-progress progress {
+  width: 100%;
+  height: 8px;
+  accent-color: #2563eb;
+}
+
+.batch-submit-result-list {
+  display: grid;
+  gap: 7px;
+}
+
+.batch-submit-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  padding: 10px 11px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #94a3b8;
+  border-radius: 9px;
+}
+
+.batch-submit-result.status-success {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  border-left-color: #16a34a;
+}
+
+.batch-submit-result.status-failed {
+  background: #fff8f7;
+  border-color: #fecaca;
+  border-left-color: #dc2626;
+}
+
+.batch-submit-result.status-submitting {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  border-left-color: #2563eb;
+}
+
+.batch-submit-result > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  min-width: 0;
+}
+
+.batch-submit-result strong {
+  color: #0f172a;
+  font-size: 12px;
+}
+
+.batch-submit-result > div span {
+  color: #64748b;
+  font-size: 11px;
+}
+
+.batch-submit-result p,
+.batch-submit-result small,
+.batch-submit-result code {
+  grid-column: 1 / -1;
+}
+
+.batch-submit-result p {
+  margin: 0;
+  color: #475569;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.batch-submit-result small {
+  color: #64748b;
+  font-size: 10px;
+}
+
+.batch-submit-result code {
+  overflow-wrap: anywhere;
+  color: #64748b;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 10px;
+}
+
+.batch-submit-status {
+  align-self: start;
+  padding: 3px 8px;
+  font-size: 10px;
+  font-weight: 800;
+  border-radius: 999px;
+}
+
+.batch-submit-status.status-waiting {
+  color: #475569;
+  background: #e2e8f0;
+}
+
+.batch-submit-status.status-submitting {
+  color: #1d4ed8;
+  background: #dbeafe;
+}
+
+.batch-submit-status.status-success {
+  color: #047857;
+  background: #d1fae5;
+}
+
+.batch-submit-status.status-failed {
+  color: #b42318;
+  background: #fee2e2;
+}
+
+@media (max-width: 760px) {
+  .batch-submit-candidates {
+    grid-template-columns: 1fr;
+  }
+
+  .batch-submit-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
