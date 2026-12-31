@@ -12,13 +12,14 @@ from uuid import uuid4
 from pydantic import TypeAdapter
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from sellerflow.database import DatabaseTarget, database_connection
+from sellerflow.database import DatabaseTarget, database_connection, is_postgres_target
 from sellerflow.listing.errors import (
     InvalidTaskStateError,
     ListingTaskNotFoundError,
 )
 from sellerflow.listing.models import (
     IssueResolution,
+    ListingDataSource,
     ListingDraft,
     ListingDraftResponse,
     ListingFact,
@@ -60,6 +61,10 @@ CREATE TABLE IF NOT EXISTS listing_tasks (
     sku TEXT NOT NULL,
     product_name TEXT NOT NULL,
     target_marketplace TEXT NOT NULL,
+    data_source TEXT NOT NULL DEFAULT 'constructed_sample' CHECK (
+        data_source IN ('real_trial', 'constructed_sample', 'test', 'legacy_unclassified')
+    ),
+    trial_cohort TEXT,
     source_text TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('needs_review', 'approved', 'returned')),
     generator_model TEXT NOT NULL,
@@ -194,12 +199,30 @@ class ReviewTaskStore:
         with self._connection():
             pass
 
+    @staticmethod
+    def _ensure_sqlite_provenance_columns(connection: sqlite3.Connection) -> None:
+        """为旧 SQLite 兼容库补来源列; 既有任务保持历史未分类, 不追认为真实试用."""
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(listing_tasks)").fetchall()
+        }
+        if "data_source" not in columns:
+            connection.execute(
+                "ALTER TABLE listing_tasks ADD COLUMN data_source TEXT NOT NULL "
+                "DEFAULT 'legacy_unclassified'"
+            )
+        if "trial_cohort" not in columns:
+            connection.execute("ALTER TABLE listing_tasks ADD COLUMN trial_cohort TEXT")
+
     @contextmanager
     def _connection(self) -> Generator[sqlite3.Connection, None, None]:
         """打开一次数据库连接并确保表结构存在, 退出时关闭连接."""
         # 统一连接入口负责 SQLite 文件名或 PostgreSQL URL; 只有真实请求才连接数据库.
         with database_connection(self._database_target) as connection:
             connection.executescript(_SCHEMA)
+            # PostgreSQL 的结构变化只由 Alembic 管理; SQLite 试运行文件则在连接时安全补列.
+            if not is_postgres_target(self._database_target):
+                self._ensure_sqlite_provenance_columns(connection)
             yield connection
 
     @contextmanager
@@ -236,8 +259,9 @@ class ReviewTaskStore:
                 """
                 INSERT INTO listing_tasks (
                     id, sku, product_name, target_marketplace, source_text, status,
-                    generator_model, current_version, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    data_source, trial_cohort, generator_model, current_version,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task_id,
@@ -246,6 +270,8 @@ class ReviewTaskStore:
                     source.target_marketplace,
                     source.source_text,
                     ListingTaskStatus.NEEDS_REVIEW.value,
+                    source.data_source.value,
+                    source.trial_cohort,
                     generated.generator_model,
                     1,
                     now,
@@ -379,13 +405,17 @@ class ReviewTaskStore:
     def get_review_metric_rows(
         self,
     ) -> tuple[
-        list[dict[str, object]], list[str], list[dict[str, object]], list[dict[str, object]]
+        list[dict[str, object]],
+        list[dict[str, object]],
+        list[dict[str, object]],
+        list[dict[str, object]],
     ]:
         """读取试用指标所需的最小字段, 避免为统计接口反序列化每版完整草稿."""
         with self._connection() as connection:
             rows = connection.execute(
                 """
-                SELECT t.id, t.status, t.created_at, t.reviewed_at, v.review_json,
+                SELECT t.id, t.status, t.data_source, t.trial_cohort,
+                       t.created_at, t.reviewed_at, v.review_json,
                        (SELECT COUNT(*) FROM listing_task_versions hv
                         WHERE hv.task_id = t.id AND hv.author_type = 'human') AS human_versions
                 FROM listing_tasks t JOIN listing_task_versions v
@@ -393,7 +423,7 @@ class ReviewTaskStore:
                 """
             ).fetchall()
             edit_rows = connection.execute(
-                "SELECT details_json FROM listing_task_events WHERE event_type = ?",
+                "SELECT task_id, details_json FROM listing_task_events WHERE event_type = ?",
                 (ReviewEventType.DRAFT_EDITED.value,),
             ).fetchall()
             # 同一问题可能被复核多次。指标只采用最后一条判断, 历史记录仍完整保留供追溯。
@@ -413,7 +443,7 @@ class ReviewTaskStore:
             ).fetchall()
         return (
             [dict(row) for row in rows],
-            [str(row["details_json"]) for row in edit_rows],
+            [dict(row) for row in edit_rows],
             [dict(row) for row in feedback_rows],
             [dict(row) for row in missed_rows],
         )
@@ -772,6 +802,8 @@ class ReviewTaskStore:
             sku=str(row["sku"]),
             product_name=str(row["product_name"]),
             target_marketplace=target_marketplace,
+            data_source=ListingDataSource(str(row["data_source"])),
+            trial_cohort=(str(row["trial_cohort"]) if row["trial_cohort"] is not None else None),
             status=ListingTaskStatus(str(row["status"])),
             generator_model=str(row["generator_model"]),
             current_version=int(row["current_version"]),
@@ -801,6 +833,10 @@ class ReviewTaskStore:
             product_name=str(task_row["product_name"]),
             source_text=str(task_row["source_text"]),
             target_marketplace=cast(TargetMarketplace, str(task_row["target_marketplace"])),
+            data_source=ListingDataSource(str(task_row["data_source"])),
+            trial_cohort=(
+                str(task_row["trial_cohort"]) if task_row["trial_cohort"] is not None else None
+            ),
         )
         facts = _FACT_LIST_ADAPTER.validate_json(str(current_row["facts_json"]))
         current_draft = ListingDraft.model_validate_json(str(current_row["draft_json"]))
@@ -816,6 +852,8 @@ class ReviewTaskStore:
             sku=source.sku,
             product_name=source.product_name,
             target_marketplace=source.target_marketplace,
+            data_source=source.data_source,
+            trial_cohort=source.trial_cohort,
             status=ListingTaskStatus(str(task_row["status"])),
             generator_model=str(task_row["generator_model"]),
             current_version=int(task_row["current_version"]),

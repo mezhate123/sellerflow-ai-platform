@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sellerflow.listing.models import (
     IssueResolution,
+    ListingDataSource,
     ListingDraft,
     ListingFact,
     ProductSource,
@@ -161,6 +162,8 @@ class ListingTaskSummary(BaseModel):
     sku: str
     product_name: str
     target_marketplace: TargetMarketplace
+    data_source: ListingDataSource
+    trial_cohort: str | None = None
     status: ListingTaskStatus
     generator_model: str
     current_version: int
@@ -179,6 +182,8 @@ class ListingTaskDetail(BaseModel):
     sku: str
     product_name: str
     target_marketplace: TargetMarketplace
+    data_source: ListingDataSource
+    trial_cohort: str | None = None
     status: ListingTaskStatus
     generator_model: str
     current_version: int

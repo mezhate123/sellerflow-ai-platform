@@ -1,9 +1,11 @@
-// 新建审核任务弹窗: 运营填写真实商品资料, 后端调用 AI 生成并保存草稿.
+// 新建审核任务弹窗: 填写商品资料并明确来源, 后端据此隔离真实试用和内部规则验证.
 import { useState, type FormEvent } from "react";
 
 import { getErrorMessage } from "../api";
 import { THERMOS_SAMPLE } from "../sampleTask";
 import type { CreateTaskInput } from "../types";
+
+type SelectableDataSource = CreateTaskInput["data_source"];
 
 interface NewTaskDialogProps {
   /** 关闭弹窗; 生成过程中按钮会禁用. */
@@ -17,6 +19,9 @@ export default function NewTaskDialog({ onClose, onCreate }: NewTaskDialogProps)
   const [sku, setSku] = useState("");
   const [productName, setProductName] = useState("");
   const [sourceText, setSourceText] = useState("");
+  // 默认选择构造样例, 确保没有真实资料时不会被误计入真实试用指标.
+  const [dataSource, setDataSource] = useState<SelectableDataSource>("constructed_sample");
+  const [trialCohort, setTrialCohort] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -25,6 +30,8 @@ export default function NewTaskDialog({ onClose, onCreate }: NewTaskDialogProps)
     setSku(THERMOS_SAMPLE.sku);
     setProductName(THERMOS_SAMPLE.product_name);
     setSourceText(THERMOS_SAMPLE.source_text);
+    setDataSource("constructed_sample");
+    setTrialCohort("");
     setError(null);
   }
 
@@ -35,6 +42,10 @@ export default function NewTaskDialog({ onClose, onCreate }: NewTaskDialogProps)
       setError("请填写 SKU、商品名称和供应商原始资料。");
       return;
     }
+    if (dataSource === "real_trial" && !trialCohort.trim()) {
+      setError("真实试用必须填写试用批次，例如 2026-12-保温杯试点。");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -43,6 +54,8 @@ export default function NewTaskDialog({ onClose, onCreate }: NewTaskDialogProps)
         product_name: productName.trim(),
         source_text: sourceText.trim(),
         target_marketplace: "amazon_us",
+        data_source: dataSource,
+        trial_cohort: dataSource === "real_trial" ? trialCohort.trim() : null,
       });
     } catch (caught) {
       setError(getErrorMessage(caught));
@@ -79,7 +92,7 @@ export default function NewTaskDialog({ onClose, onCreate }: NewTaskDialogProps)
         </div>
 
         <p className="modal-description">
-          填写商品资料。AI 只负责整理事实和起草，生成后会保存为待审核任务，不会提交到亚马逊；构造样例和真实资料目前未分来源。
+          填写商品资料并选择真实来源。只有明确标记为真实试用的任务进入业务指标；构造样例和测试只用于内部规则验证。
         </p>
 
         <form className="new-task-form" onSubmit={(event) => void handleSubmit(event)}>
@@ -98,6 +111,37 @@ export default function NewTaskDialog({ onClose, onCreate }: NewTaskDialogProps)
               <span>目标站点</span>
               <input value="Amazon 美国站 (English)" readOnly disabled />
             </label>
+          </div>
+
+          <div className="form-row two-columns">
+            <label>
+              <span>资料真实来源</span>
+              <select
+                value={dataSource}
+                onChange={(event) => setDataSource(event.target.value as SelectableDataSource)}
+                disabled={busy}
+              >
+                <option value="constructed_sample">构造样例（不计真实指标）</option>
+                <option value="real_trial">真实试用（仅限获授权真实资料）</option>
+                <option value="test">测试（不计真实指标）</option>
+              </select>
+            </label>
+            {dataSource === "real_trial" ? (
+              <label>
+                <span>真实试用批次</span>
+                <input
+                  value={trialCohort}
+                  onChange={(event) => setTrialCohort(event.target.value)}
+                  placeholder="例如 2026-12-保温杯试点"
+                  disabled={busy}
+                  maxLength={100}
+                />
+              </label>
+            ) : (
+              <div className="source-guidance">
+                当前选择不会进入真实试用业务指标；可继续用于规则回归和界面验证。
+              </div>
+            )}
           </div>
 
           <label>

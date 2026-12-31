@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DATA_SOURCE_LABELS,
   draftFieldLabel,
   eventLabel,
   executionActionLabel,
@@ -29,6 +30,8 @@ describe("审核页面展示辅助函数", () => {
     expect(executionStatusLabel("reconciling")).toBe("待对账");
     expect(executionActionLabel("pause_listing")).toBe("暂停商品");
     expect(executionEventLabel("pause_unknown")).toBe("暂停结果未知, 等待对账");
+    expect(DATA_SOURCE_LABELS.real_trial).toBe("真实试用");
+    expect(DATA_SOURCE_LABELS.legacy_unclassified).toBe("历史未分类");
   });
 
   it("支持英文逗号、中文逗号和换行分隔搜索词并清理空白", () => {

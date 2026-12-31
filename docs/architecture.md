@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - React + TypeScript 运营审核工作台；
-- 后端 65 个常规测试、前端 38 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 67 个常规测试、前端 40 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -105,7 +105,7 @@ flowchart LR
 
 开发测试未配置 PostgreSQL URL 时使用 `data/sellerflow.db`，可通过 `SELLERFLOW_DATABASE_PATH` 修改；当前本机业务库通过 `SELLERFLOW_DATABASE_URL` 使用 PostgreSQL，两种目标共用同一组领域表定义，PostgreSQL 结构由 Alembic 管理。
 
-- `listing_tasks`：任务主表，保存 SKU、商品名称、站点、原始资料、当前状态、生成模型、当前版本、通过版本、审核人、审核时间、审核意见和创建/更新时间。
+- `listing_tasks`：任务主表，保存 SKU、商品名称、站点、原始资料、数据来源、真实试用批次、当前状态、生成模型、当前版本、通过版本、审核人、审核时间、审核意见和创建/更新时间。
 - `listing_task_versions`：不可变版本表。版本 1 永远是 AI 原稿；每次人工保存追加新的 `human` 版本；每版保存事实、草稿、检查报告、作者类型、作者和创建时间。
 - `listing_task_events`：操作事件表，记录 `created`、`draft_edited`、`approved` 或 `returned`，以及操作人、版本、时间和附加详情。
 - `listing_task_issue_resolutions`：保存审核人接受风险或判为不适用的结论，使未处理的阻断问题不能直接通过。
@@ -135,12 +135,13 @@ stateDiagram-v2
 - 通过、退回、版本追加和对应事件在同一个 SQLite 写事务中完成；失败时回滚。
 - AI 原稿和人工版本都不会被覆盖，服务重启后可从数据库恢复。
 - 规则准确性反馈和漏报报告只追加、不修改草稿或审核结论；误报标记不会直接解除阻断门禁，漏报在规则复核前不视为已确认违规。
+- 新任务的来源只能是真实试用、构造样例或测试；真实试用必须有非空批次，另外两类不得带批次。迁移前任务统一为历史未分类，不自动计入真实指标。
 
 ## 6. 主要数据流
 
 ### 6.1 新建任务
 
-1. `POST /api/v1/listing-drafts` 接收并校验 `sku`、`product_name`、`source_text` 和 `target_marketplace`。
+1. `POST /api/v1/listing-drafts` 接收并校验 `sku`、`product_name`、`source_text`、`target_marketplace`、`data_source` 和适用时的 `trial_cohort`；缺省来源按构造样例处理。
 2. 后端调用 DeepSeek，要求返回事实、事实依据和英文草稿 JSON。
 3. 模型返回先经过结构校验，再由 `review.py` 核对原文依据和字段引用。
 4. 确定性规则检查 5 个核心字段和 6 类风险表达，覆盖标题、卖点、描述、搜索词及结构化属性后生成检查报告；规则依据见 `docs/listing-compliance-rules.md`。
@@ -158,6 +159,10 @@ stateDiagram-v2
 
 审核人通过任务详情给当前版本的检查问题追加“有效”或“误报”判断，也可以记录当前规则没有发现的疑似漏报。后端校验问题确实存在于当前版本，以认证身份、任务版本和时间写入独立反馈表；该动作不改变草稿、问题处理结论或审核状态。指标只统计明确提交的判断：误报率的分母为已判断问题数，无样本时为空；有效问题数只计明确确认项，漏报数表示待评估线索。
 
+### 6.5 来源过滤与业务指标
+
+指标存储查询同时返回任务来源，并在计算前过滤任务、编辑事件、问题反馈和漏报记录。默认 `scope=real_trial` 只统计真实试用；`scope=internal` 只统计构造样例和测试；`scope=all` 包含全部，历史未分类只进入该范围和来源计数。响应中的来源计数不随筛选变化，便于发现零真实样本但存在若干内部任务的情况。
+
 ## 7. 当前 API
 
 | 方法与路径 | 成功结果 | 常见错误 |
@@ -171,6 +176,7 @@ stateDiagram-v2
 | `POST /api/v1/listing-drafts/{task_id}/review` | 200，通过或退回后的任务详情 | 404；409 重复审核；422 退回原因缺失 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/issues` | 200，追加有效问题或误报判断后的任务详情 | 404；409 当前版本无此问题；422 请求无效 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/missed` | 200，记录疑似漏报后的任务详情 | 404；422 请求无效 |
+| `GET /api/v1/review-metrics/summary?scope=real_trial` | 200，默认仅统计真实试用；`internal` 和 `all` 用于内部验证及总量核对 | 422 scope 无效 |
 | `POST /api/v1/executions/listings` | 200，提交后的执行任务 | 404 审核任务不存在；409 未批准或幂等键冲突；422 请求无效 |
 | `GET /api/v1/executions`、`GET /api/v1/executions/{id}` | 200，执行列表或详情 | 404 执行任务不存在 |
 | `POST /api/v1/executions/{id}/pause`、`/resume`、`/reconcile` | 200，更新后的执行状态、动作和审计事件 | 404；409 当前状态不允许或幂等键冲突 |
@@ -184,6 +190,7 @@ stateDiagram-v2
 ## 8. 安全与信任边界
 
 - 商品原始资料和模型输出均视为不可信输入。提示词要求模型忽略资料中类似指令的文本，输出还要经过结构和依据校验。
+- 数据来源由提交人声明，系统当前不能独立证明资料真实或已获授权；真实试用批次只提供分组与审计线索，不替代数据授权检查。
 - `DEEPSEEK_API_KEY` 从环境变量或本地 `.env` 读取；`.env` 被 Git 忽略，代码、日志和响应中不写入密钥。
 - 审核写操作使用服务端可撤销会话和角色权限，并由认证身份覆盖请求中的本地操作人字段；当前身份仍限于本地账号和单机部署，外部身份、多租户和生产 HTTPS 部署继续由 M1-10 推进。
 - SQLite 只适用于单机试运行，不提供生产级并发、备份和审计留存保证。

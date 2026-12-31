@@ -2,7 +2,10 @@
 import type { CreateTaskInput } from "./types";
 
 /** 与仓库 examples/thermos_bottle.json 内容一致的测试商品资料. */
-export const THERMOS_SAMPLE: CreateTaskInput = {
+export const THERMOS_SAMPLE: Pick<
+  CreateTaskInput,
+  "sku" | "product_name" | "source_text" | "target_marketplace"
+> = {
   sku: "BTL-500-BLK",
   product_name: "500ml Double Wall Stainless Steel Vacuum Insulated Bottle",
   target_marketplace: "amazon_us",

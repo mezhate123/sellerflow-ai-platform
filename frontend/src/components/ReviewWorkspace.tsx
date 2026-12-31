@@ -1,6 +1,7 @@
 // 审核工作区: 对照商品原文、事实依据、可编辑英文草稿和检查报告, 并提交人工结论.
 import { useState } from "react";
 import {
+  DATA_SOURCE_LABELS,
   draftFieldLabel,
   eventLabel,
   fieldLabel,
@@ -145,6 +146,10 @@ export default function ReviewWorkspace({
           <h2 id="task-title">{detail.product_name}</h2>
           <div className="task-header-meta">
             <span className="sku-chip">{detail.sku}</span>
+            <span className={`source-chip source-${detail.data_source}`}>
+              {DATA_SOURCE_LABELS[detail.data_source]}
+              {detail.trial_cohort ? ` · ${detail.trial_cohort}` : ""}
+            </span>
             <StatusBadge status={detail.status} />
             <span>当前版本 v{detail.current_version}</span>
             <span>生成模型 {detail.generator_model}</span>

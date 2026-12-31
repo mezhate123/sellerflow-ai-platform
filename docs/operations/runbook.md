@@ -107,6 +107,18 @@ $response | Select-Object id, sku, status, current_version
 
 正常返回 `status=needs_review`、`current_version=1`、任务 `id` 和完整 `history`。
 
+新建任务还必须明确资料真实来源。工作台默认选择“构造样例”，只用于内部规则验证；选择“真实试用”时必须填写非空试用批次，例如 `2026-12-保温杯试点`。只有取得合法授权、确为真实商品的资料才能选择真实试用。`examples/thermos_bottle.json` 没有来源字段，兼容规则会按构造样例保存，不能用于真实试用指标。API 提交构造样例或测试时 `trial_cohort` 必须省略或为 `null`；客户端不能提交迁移前专用的 `legacy_unclassified`。
+
+指标范围核对：
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary'
+Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary?scope=internal'
+Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary?scope=all'
+```
+
+默认调用只统计 `real_trial`，没有真实任务时返回零样本；响应中的 `recorded_tasks_by_source` 仍显示数据库全部来源数量。`internal` 只见构造样例和测试，`all` 包含历史未分类。不要把内部范围误报率写成真实运营效果。
+
 ### 4.4 人工审核操作
 
 - 查看任务：`GET /api/v1/listing-drafts/{task_id}`；
@@ -129,7 +141,7 @@ uv run --frozen pyright
 uv run --frozen pytest
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `65 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `67 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
 
 ### 5.2 前端
 
@@ -140,7 +152,7 @@ npm test
 npm run build
 ```
 
-截至本手册更新时，前端应得到 TypeScript 通过、Vitest `38 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `40 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
 
 ## 6. 数据位置、备份与恢复
 

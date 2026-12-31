@@ -211,10 +211,36 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
     reset_database(TEST_DATABASE_URL)
     monkeypatch.setenv("SELLERFLOW_DATABASE_URL", TEST_DATABASE_URL)
     config = Config("alembic.ini")
+    command.upgrade(config, "20261231_0003")
+    with psycopg.connect(TEST_DATABASE_URL) as connection:
+        connection.execute(
+            "INSERT INTO listing_tasks ("
+            "id, sku, product_name, target_marketplace, source_text, status, "
+            "generator_model, current_version, created_at, updated_at"
+            ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                "legacy-before-provenance",
+                "OLD-1",
+                "迁移前任务",
+                "amazon_us",
+                "构造资料",
+                "needs_review",
+                "fake-model",
+                1,
+                "2026-12-30T00:00:00+00:00",
+                "2026-12-30T00:00:00+00:00",
+            ),
+        )
     command.upgrade(config, "head")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("20261231_0003",)
+        assert version == ("20261231_0004",)
+        migrated = connection.execute(
+            "SELECT data_source, trial_cohort FROM listing_tasks "
+            "WHERE id = 'legacy-before-provenance'"
+        ).fetchone()
+        # 无法追认来源的旧任务必须保持历史未分类, 不能被计为真实试用.
+        assert migrated == ("legacy_unclassified", None)
     command.downgrade(config, "base")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         remaining = connection.execute(

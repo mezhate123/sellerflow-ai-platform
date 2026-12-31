@@ -14,7 +14,7 @@ from sellerflow.listing.errors import (
     InvalidTaskStateError,
     ListingTaskNotFoundError,
 )
-from sellerflow.listing.models import ProductSource
+from sellerflow.listing.models import ListingSourceRequest, ProductSource
 from sellerflow.listing.provider import ListingGenerator
 from sellerflow.listing.task_models import (
     DraftEditRequest,
@@ -45,13 +45,14 @@ def create_listing_draft_router(
         summary="生成并保存待审核的 Amazon US 商品上架草稿",
     )
     async def generate_listing_draft(
-        source: ProductSource,
+        source: ListingSourceRequest,
         user: Annotated[User, Depends(access.require(Permission.LISTING_CREATE))],
     ) -> ListingTaskDetail:
         """接收商品原始资料, 生成草稿后保存为审核任务并返回任务详情."""
         del user
         try:
-            return await service.generate_task(source)
+            # 模型层只需要已校验的商品来源; 转回公共数据模型后再传给生成器.
+            return await service.generate_task(ProductSource.model_validate(source.model_dump()))
         except AIProviderNotConfiguredError as exc:
             # 服务自身缺少模型凭据, 用 503 表示当前不可用, 此时不会创建任务.
             raise HTTPException(
