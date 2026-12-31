@@ -113,6 +113,7 @@ SELECT
         WHEN 'reconciliation_started' THEN '开始结果对账'
         WHEN 'reconciliation_deferred' THEN '结果对账暂未完成'
         WHEN 'reconciliation_completed' THEN '结果对账完成'
+        WHEN 'retry_requested' THEN '重试明确失败的平台动作'
         ELSE '平台执行事件'
     END AS summary,
     e.detail AS raw_detail,

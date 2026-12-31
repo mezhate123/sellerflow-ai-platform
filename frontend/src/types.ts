@@ -468,6 +468,8 @@ export interface ExecutionDetail {
   status: ExecutionStatus;
   actor: string;
   last_error: string | null;
+  /** 服务端只对已确认无平台副作用的失败动作返回值, 未知结果必须对账. */
+  retryable_action?: ExecutionActionType | null;
   /** 最近一次库存上报值, 尚未上报时为 null. */
   inventory_quantity: number | null;
   /** 当前暂停是否由库存规则触发, 人工暂停为 false. */
@@ -495,6 +497,11 @@ export interface SubmitListingRequest {
 export interface ExecutionActionRequest {
   idempotency_key: string;
   actor: string;
+}
+
+export interface RetryExecutionRequest extends ExecutionActionRequest {
+  /** 说明为什么确认可以安全重试, 将随新动作进入审计. */
+  reason: string;
 }
 
 export interface InventoryBatchItem {

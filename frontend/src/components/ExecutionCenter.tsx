@@ -9,6 +9,7 @@ import {
   pauseExecution,
   reconcileExecution,
   resumeExecution,
+  retryExecution,
   submitListingToPlatform,
   updateExecutionInventory,
 } from "../api";
@@ -42,6 +43,11 @@ function createIdempotencyKey(prefix: string): string {
 }
 
 const UNCERTAIN: ExecutionStatus[] = ["submitting", "pausing", "resuming", "reconciling"];
+const RETRY_ACTION_LABELS = {
+  submit_listing: "提交",
+  pause_listing: "暂停",
+  resume_listing: "恢复",
+} as const;
 
 export default function ExecutionCenter({ operator, onOperatorChange }: ExecutionCenterProps) {
   const [executions, setExecutions] = useState<ExecutionDetail[]>([]);
@@ -51,6 +57,7 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
   const [inventoryInput, setInventoryInput] = useState("0");
   const [batchText, setBatchText] = useState("");
   const [batchResults, setBatchResults] = useState<InventoryBatchResult[]>([]);
+  const [retryReason, setRetryReason] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
@@ -60,6 +67,10 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
   const pendingKeys = useRef<Record<string, string>>({});
 
   const selected = executions.find((item) => item.id === selectedId) ?? null;
+  const retryableAction = selected?.retryable_action ?? null;
+  const retryableLabel = retryableAction === "pause_listing" || retryableAction === "resume_listing" || retryableAction === "submit_listing"
+    ? RETRY_ACTION_LABELS[retryableAction]
+    : null;
 
   /** 加载执行列表和已经审核通过的草稿. */
   async function load() {
@@ -98,6 +109,11 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
       setInventoryInput(String(current.inventory_quantity ?? 0));
     }
   }, [selectedId, executions]);
+
+  // 切换执行任务时清空上一条失败动作的重试理由, 避免原因误写到另一动作.
+  useEffect(() => {
+    setRetryReason("");
+  }, [selectedId]);
 
   /** 从待执行草稿中排除已经有有效平台任务的记录, 防止页面误重复提交. */
   const availableTasks = availableExecutionTasks(approvedTasks, executions);
@@ -171,9 +187,54 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
             : await reconcileExecution(selected.id, key, operator.trim());
       delete pendingKeys.current[operation];
       setExecutions((items) => items.map((item) => (item.id === result.id ? result : item)));
-      setNotice(`平台状态已更新为：${executionStatusLabel(result.status)}。`);
+      const latestAction = result.actions.at(-1);
+      if (latestAction?.status === "failed") {
+        setError(`平台明确拒绝：${latestAction.error ?? result.last_error ?? "未提供原因"}。请确认条件后用“重试失败动作”再次提交。`);
+      } else {
+        setNotice(`平台状态已更新为：${executionStatusLabel(result.status)}。`);
+      }
     } catch (caught) {
       setError(`${getErrorMessage(caught)} 可重试，本次操作会复用同一个幂等键。`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** 重试服务端认定的明确失败动作; 网络失败时复用幂等键, 平台再次明确拒绝则保留理由. */
+  async function handleRetry() {
+    const reason = retryReason.trim();
+    if (!selected || !retryableAction || retryableLabel === null || !operator.trim()) {
+      setError("当前没有可重试动作，或尚未填写操作人。");
+      return;
+    }
+    if (reason.length < 2) {
+      setError("重试前必须填写至少 2 个字符的原因，说明为什么确认可以安全重试。");
+      return;
+    }
+    setBusy("retry");
+    setError(null);
+    setNotice(null);
+    const operation = `retry:${selected.id}`;
+    try {
+      const result = await retryExecution(
+        selected.id,
+        keyFor(operation, "retry"),
+        operator.trim(),
+        reason,
+      );
+      delete pendingKeys.current[operation];
+      setExecutions((items) => items.map((item) => (item.id === result.id ? result : item)));
+      const latestAction = result.actions.at(-1);
+      if (latestAction?.status === "failed") {
+        setError(`重试仍被平台明确拒绝：${latestAction.error ?? result.last_error ?? "未提供原因"}。理由已保留，可修复后再次重试。`);
+      } else if (UNCERTAIN.includes(result.status)) {
+        setNotice("重试结果未知，已进入待对账；请先读回平台结果，系统不会自动再次发送。");
+      } else {
+        setRetryReason("");
+        setNotice(`重试成功，平台状态为 ${executionStatusLabel(result.status)}，外部编号 ${result.external_id ?? "待确认"}。`);
+      }
+    } catch (caught) {
+      setError(`${getErrorMessage(caught)} 本次网络重试会复用同一个幂等键。`);
     } finally {
       setBusy(null);
     }
@@ -324,13 +385,29 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
                   <div className="execution-meta"><span>平台 {selected.platform}</span><span>外部编号 {selected.external_id ?? "待确认"}</span><span>草稿版本 v{selected.listing_version}</span></div>
                 </div>
                 <div className="execution-buttons">
-                  {selected.status === "active" ? <button className="return-button" type="button" onClick={() => void handleAction("pause")} disabled={busy !== null || batchRunning || !operator.trim()}>{busy === "pause" ? "暂停中…" : "暂停商品"}</button> : null}
-                  {selected.status === "paused" ? <button className="approve-button" type="button" onClick={() => void handleAction("resume")} disabled={busy !== null || batchRunning || !operator.trim()}>{busy === "resume" ? "恢复中…" : "恢复商品"}</button> : null}
+                  {selected.status === "active" && retryableAction !== "pause_listing" ? <button className="return-button" type="button" onClick={() => void handleAction("pause")} disabled={busy !== null || batchRunning || !operator.trim()}>{busy === "pause" ? "暂停中…" : "暂停商品"}</button> : null}
+                  {selected.status === "paused" && retryableAction !== "resume_listing" ? <button className="approve-button" type="button" onClick={() => void handleAction("resume")} disabled={busy !== null || batchRunning || !operator.trim()}>{busy === "resume" ? "恢复中…" : "恢复商品"}</button> : null}
                   {UNCERTAIN.includes(selected.status) ? <button className="primary-button" type="button" onClick={() => void handleAction("reconcile")} disabled={busy !== null || batchRunning || !operator.trim()}>{busy === "reconcile" ? "对账中…" : "读回平台结果并核账"}</button> : null}
                 </div>
               </header>
               {selected.last_error ? <div className="action-error">最近错误：{selected.last_error}</div> : null}
               {UNCERTAIN.includes(selected.status) ? <div className="reconcile-warning">平台结果未知，系统不会自动重发写入命令。请先点击“读回平台结果并核账”。</div> : null}
+              {retryableAction && retryableLabel ? (
+                <section className="execution-retry-panel" aria-label="重试失败动作">
+                  <div>
+                    <p className="eyebrow">CONTROLLED RETRY</p>
+                    <h3>重试失败的{retryableLabel}动作</h3>
+                    <p>平台已明确拒绝上一次{retryableLabel}且确认没有产生副作用。重试会留在当前执行任务中，追加新动作、幂等键和审计记录；结果未知时不会显示此入口。</p>
+                  </div>
+                  <label>
+                    <span>重试原因（至少 2 个字符）</span>
+                    <textarea value={retryReason} onChange={(event) => setRetryReason(event.target.value)} rows={2} maxLength={500} disabled={busy !== null || batchRunning} placeholder="说明已确认哪些失败条件已经修复，以及为什么重试不会重复写入平台。" />
+                  </label>
+                  <button className="primary-button" type="button" onClick={() => void handleRetry()} disabled={busy !== null || batchRunning || !operator.trim() || retryReason.trim().length < 2}>
+                    {busy === "retry" ? `正在重试${retryableLabel}…` : `重试${retryableLabel}动作`}
+                  </button>
+                </section>
+              ) : null}
               {selected.status === "active" || selected.status === "paused" ? (
                 <section className="inventory-rule-panel">
                   <div>

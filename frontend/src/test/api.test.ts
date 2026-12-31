@@ -11,6 +11,7 @@ import {
   loginSession,
   pauseExecution,
   reconcileExecution,
+  retryExecution,
   saveListingDraft,
   submitListingReview,
   updateExecutionInventory,
@@ -194,15 +195,17 @@ describe("审核工作台 API 客户端", () => {
     expect(getErrorMessage("unknown")).toBe("操作失败, 请稍后重试");
   });
 
-  it("暂停与对账动作提交幂等键并访问正确执行任务路径", async () => {
+  it("暂停、对账与失败重试提交幂等键和原因并访问正确执行路径", async () => {
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response("{}", { status: 200 })));
     vi.stubGlobal("fetch", fetchMock);
 
     await pauseExecution("exec-1", "pause-key-1", "运营小王");
     await reconcileExecution("exec-1", "reconcile-key-1", "主管李");
+    await retryExecution("exec-1", "retry-key-1", "主管李", "已确认平台无副作用");
 
     const pauseCall = fetchMock.mock.calls[0] as [string, RequestInit];
     const reconcileCall = fetchMock.mock.calls[1] as [string, RequestInit];
+    const retryCall = fetchMock.mock.calls[2] as [string, RequestInit];
     expect(pauseCall[0]).toBe("/api/v1/executions/exec-1/pause");
     expect(JSON.parse(String(pauseCall[1].body))).toEqual({
       idempotency_key: "pause-key-1",
@@ -212,6 +215,13 @@ describe("审核工作台 API 客户端", () => {
     expect(JSON.parse(String(reconcileCall[1].body))).toEqual({
       idempotency_key: "reconcile-key-1",
       actor: "主管李",
+    });
+    expect(retryCall[0]).toBe("/api/v1/executions/exec-1/retry");
+    expect(retryCall[1].method).toBe("POST");
+    expect(JSON.parse(String(retryCall[1].body))).toEqual({
+      idempotency_key: "retry-key-1",
+      actor: "主管李",
+      reason: "已确认平台无副作用",
     });
   });
 

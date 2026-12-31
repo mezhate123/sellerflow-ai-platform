@@ -57,6 +57,13 @@ class ExecutionActionRequest(BaseModel):
     actor: str = Field(min_length=1, max_length=100)
 
 
+class RetryExecutionRequest(ExecutionActionRequest):
+    """运营确认平台未产生副作用后, 请求重试一条明确失败的动作."""
+
+    # 原因用于解释为什么这次可以安全重试, 和操作人、原动作一起进入不可变审计.
+    reason: str = Field(min_length=2, max_length=500)
+
+
 class InventoryUpdateRequest(ExecutionActionRequest):
     """上报商品库存并触发确定性上下架规则."""
 
@@ -133,6 +140,8 @@ class ExecutionDetail(BaseModel):
     status: ExecutionStatus
     actor: str
     last_error: str | None
+    # 仅由服务端根据状态和动作历史计算; 未知结果和正常动作都不会被标为可重试.
+    retryable_action: ExecutionActionType | None = None
     inventory_quantity: int | None
     paused_by_inventory: bool
     created_at: datetime

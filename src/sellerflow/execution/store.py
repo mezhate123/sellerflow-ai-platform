@@ -92,6 +92,54 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _retryable_action(
+    status: ExecutionStatus, actions: list[ExecutionActionRecord]
+) -> ExecutionActionType | None:
+    """只把已确认没有平台副作用的失败动作标为可重试, 未知结果永不直接重试."""
+    if not actions:
+        return None
+    last = actions[-1]
+    if (
+        status is ExecutionStatus.ACTIVE
+        and last.action_type is ExecutionActionType.PAUSE
+        and last.status is ExecutionActionStatus.FAILED
+    ):
+        return ExecutionActionType.PAUSE
+    if (
+        status is ExecutionStatus.PAUSED
+        and last.action_type is ExecutionActionType.RESUME
+        and last.status is ExecutionActionStatus.FAILED
+    ):
+        return ExecutionActionType.RESUME
+    if status is not ExecutionStatus.FAILED:
+        return None
+    if (
+        last.action_type is ExecutionActionType.SUBMIT
+        and last.status is ExecutionActionStatus.FAILED
+    ):
+        return ExecutionActionType.SUBMIT
+    if (
+        last.action_type is ExecutionActionType.RECONCILE
+        and last.status is ExecutionActionStatus.SUCCEEDED
+    ):
+        # 对账确认平台不存在对应商品时, 只有此前未知的是提交动作才可安全重试提交.
+        previous = next(
+            (
+                action
+                for action in reversed(actions[:-1])
+                if action.action_type is not ExecutionActionType.RECONCILE
+            ),
+            None,
+        )
+        if (
+            previous is not None
+            and previous.action_type is ExecutionActionType.SUBMIT
+            and previous.status is ExecutionActionStatus.UNKNOWN
+        ):
+            return ExecutionActionType.SUBMIT
+    return None
+
+
 class ExecutionStore:
     """保存本地执行意图、每个幂等动作和不可变审计事件."""
 
@@ -172,6 +220,16 @@ class ExecutionStore:
         if row is None:
             return None
         return str(row["execution_id"]), ExecutionActionType(str(row["action_type"]))
+
+    def has_other_effective_execution(self, execution_id: str, listing_task_id: str) -> bool:
+        """判断同一定稿是否已有另一条非失败执行, 防止重试旧任务时重复创建平台商品."""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT 1 AS found FROM platform_executions "
+                "WHERE listing_task_id = ? AND id != ? AND status != ? LIMIT 1",
+                (listing_task_id, execution_id, ExecutionStatus.FAILED.value),
+            ).fetchone()
+        return row is not None
 
     def record_inventory(
         self, execution_id: str, quantity: int, idempotency_key: str, actor: str
@@ -430,6 +488,7 @@ class ExecutionStore:
             )
             for item in event_rows
         ]
+        execution_status = ExecutionStatus(str(row["status"]))
         return ExecutionDetail(
             id=str(row["id"]),
             listing_task_id=str(row["listing_task_id"]),
@@ -437,9 +496,10 @@ class ExecutionStore:
             sku=str(row["sku"]),
             platform=str(row["platform"]),
             external_id=str(row["external_id"]) if row["external_id"] is not None else None,
-            status=ExecutionStatus(str(row["status"])),
+            status=execution_status,
             actor=str(row["actor"]),
             last_error=str(row["last_error"]) if row["last_error"] is not None else None,
+            retryable_action=_retryable_action(execution_status, actions),
             inventory_quantity=(
                 int(row["inventory_quantity"]) if row["inventory_quantity"] is not None else None
             ),

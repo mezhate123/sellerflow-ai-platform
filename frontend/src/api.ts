@@ -26,6 +26,7 @@ import type {
   ListingVersionHistoryResponse,
   ReviewAction,
   ReviewDecisionRequest,
+  RetryExecutionRequest,
   SubmitListingRequest,
   TaskStatus,
   AuthUser,
@@ -436,6 +437,20 @@ export function resumeExecution(executionId: string, key: string, actor: string)
 /** 对未知平台结果执行读回对账. */
 export function reconcileExecution(executionId: string, key: string, actor: string): Promise<ExecutionDetail> {
   return executeAction(executionId, "reconcile", key, actor);
+}
+
+/** 重试平台已明确拒绝且未产生副作用的动作; 原因随新动作和审计一起保存. */
+export function retryExecution(
+  executionId: string,
+  key: string,
+  actor: string,
+  reason: string,
+): Promise<ExecutionDetail> {
+  const body: RetryExecutionRequest = { idempotency_key: key, actor, reason };
+  return request<ExecutionDetail>(
+    `/api/v1/executions/${encodeURIComponent(executionId)}/retry`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
 }
 
 /** 上报库存事实并执行确定性上下架规则. */
