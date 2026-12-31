@@ -796,6 +796,9 @@ button:disabled {
   gap: 8px;
   margin-left: auto;
 }
+.revision-task-form { display: grid; gap: 7px; width: 100%; padding: 11px; text-align: left; color: #1e3a8a; background: #eff6ff; border: 1px solid #93c5fd; border-radius: 10px; }
+.revision-task-form small { color: #475569; font-size: 10px; }
+.revision-task-form input, .revision-task-form textarea { box-sizing: border-box; width: 100%; padding: 7px 9px; font: inherit; font-size: 12px; background: #fff; border: 1px solid #93c5fd; border-radius: 8px; }
 
 .review-grid {
   display: grid;

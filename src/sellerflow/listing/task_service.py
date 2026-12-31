@@ -1,7 +1,12 @@
 """把审核任务生成、人工修改和审核结论编排成可持久化的工作流."""
 
 from sellerflow.listing.errors import InvalidDraftEditError, InvalidTaskStateError
-from sellerflow.listing.models import GeneratedListingContent, ListingDataSource, ProductSource
+from sellerflow.listing.models import (
+    GeneratedListingContent,
+    ListingDataSource,
+    ListingDraftResponse,
+    ProductSource,
+)
 from sellerflow.listing.provider import ListingGenerator
 from sellerflow.listing.review import find_unknown_field_references, review_listing
 from sellerflow.listing.service import ListingDraftService
@@ -25,6 +30,7 @@ from sellerflow.listing.task_models import (
     TaskCommentMention,
     TaskCommentResolveRequest,
     TaskPlanUpdateRequest,
+    TaskRevisionRequest,
     TaskSort,
 )
 from sellerflow.listing.task_store import ReviewTaskStore
@@ -146,6 +152,48 @@ class ListingTaskService:
     ) -> ListingTaskDetail:
         """由接口校验可信身份后, 更新优先级/截止时间并记录前后值."""
         return self._store.update_plan(task_id, request, actor)
+
+    def create_revision_task(
+        self, task_id: str, request: TaskRevisionRequest, actor: str
+    ) -> ListingTaskDetail:
+        """从已批准定稿复制出新待审核任务, 保留来源链接并按当前规则重算."""
+        current = self._store.get_task(task_id)
+        if current.status != ListingTaskStatus.APPROVED or current.approved_version is None:
+            raise InvalidTaskStateError("只有已批准定稿可以发起修订任务")
+        if current.current_version != current.approved_version:
+            raise InvalidTaskStateError("定稿版本与当前版本不一致, 无法发起修订")
+        sku = request.new_sku or current.sku
+        source = ProductSource(
+            sku=sku,
+            product_name=current.product_name,
+            source_text=current.source.source_text,
+            target_marketplace=current.target_marketplace,
+            data_source=current.data_source,
+            trial_cohort=current.trial_cohort,
+        )
+        content = GeneratedListingContent(facts=current.facts, draft=current.draft)
+        unknown = find_unknown_field_references(content)
+        if unknown:
+            raise InvalidDraftEditError("定稿引用了不存在的商品事实: " + "; ".join(unknown))
+        review = review_listing(content)
+        generated = ListingDraftResponse(
+            sku=sku,
+            target_marketplace=current.target_marketplace,
+            generator_model=f"revision-of-{task_id[:8]}-v{current.approved_version}",
+            facts=current.facts,
+            draft=current.draft,
+            review=review,
+        )
+        return self._store.create_task(
+            source,
+            generated,
+            created_by=actor,
+            creation_details={
+                "revision_of_task_id": task_id,
+                "revision_of_version": current.approved_version,
+                "comment": request.reason,
+            },
+        )
 
     def add_comment(
         self,

@@ -112,6 +112,7 @@ function renderWorkspace(overrides: Partial<React.ComponentProps<typeof ReviewWo
     onUpdatePlan: vi.fn(async () => true),
     onAddComment: vi.fn(async () => true),
     onResolveComment: vi.fn(async () => true),
+    onCreateRevision: vi.fn(async () => true),
     onResolveIssue: vi.fn(),
     onClassifyIssue: vi.fn(async () => true),
     onReportMissedIssue: vi.fn(async () => true),

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import {
   createListingTask,
+  createListingRevision,
   assignListingTask,
   addListingComment,
   exportApprovedListings,
@@ -526,6 +527,27 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
   }
 
+  /** 从已批准定稿复制新修订任务, 自动切换到待审核队列并打开新任务. */
+  async function handleCreateRevision(reason: string, newSku: string | null): Promise<boolean> {
+    if (detail === null || detail.status !== "approved") return false;
+    setBusy("revision");
+    setActionError(null);
+    try {
+      const revised = await createListingRevision(detail.id, reason, newSku);
+      setFilter("needs_review");
+      setQueueControls(EMPTY_QUEUE_CONTROLS);
+      setQueuePage(0);
+      setSelectedId(revised.id);
+      applyUpdatedDetail(revised);
+      setNotice(`已从定稿创建新的待审核任务 ${revised.sku}，当前版本 v1。`);
+      setRefreshKey((value) => value + 1);
+      return true;
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+      return false;
+    } finally { setBusy(null); }
+  }
+
   /** 更新任务负责人并刷新详情和“我的待办”队列. */
   async function handleAssign(assigneeUserId: string | null, reason: string): Promise<boolean> {
     if (detail === null) return false;
@@ -790,6 +812,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
               onUpdatePlan={handleUpdatePlan}
               onAddComment={handleAddComment}
               onResolveComment={handleResolveComment}
+              onCreateRevision={handleCreateRevision}
               onResolveIssue={(issueId, decision, reason) => void handleResolveIssue(issueId, decision, reason)}
               onClassifyIssue={handleClassifyIssue}
               onReportMissedIssue={handleReportMissedIssue}

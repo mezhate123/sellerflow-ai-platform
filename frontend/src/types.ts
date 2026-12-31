@@ -206,6 +206,8 @@ export interface ReviewAuditEvent {
   new_priority?: ListingTaskPriority | null;
   old_due_at?: string | null;
   new_due_at?: string | null;
+  revision_of_task_id?: string | null;
+  revision_of_version?: number | null;
 }
 
 export interface ListingTaskSummary {

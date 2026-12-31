@@ -398,6 +398,9 @@ class ReviewTaskStore:
         self,
         source: ProductSource,
         generated: ListingDraftResponse,
+        *,
+        created_by: str | None = None,
+        creation_details: dict[str, object] | None = None,
     ) -> ListingTaskDetail:
         """把模型生成结果保存为待审核任务, 并写入第一版 AI 原稿和创建事件."""
         task_id = str(uuid4())
@@ -462,10 +465,10 @@ class ReviewTaskStore:
                 (
                     task_id,
                     ReviewEventType.CREATED.value,
-                    generated.generator_model,
+                    created_by or generated.generator_model,
                     1,
                     now,
-                    "{}",
+                    json.dumps(creation_details or {}, ensure_ascii=False),
                 ),
             )
 
@@ -1591,6 +1594,8 @@ class ReviewTaskStore:
         new_priority_value = details.get("new_priority")
         old_due_value = details.get("old_due_at")
         new_due_value = details.get("new_due_at")
+        revision_task_value = details.get("revision_of_task_id")
+        revision_version_value = details.get("revision_of_version")
         changed_fields = (
             [str(item) for item in cast(list[object], changed_value)]
             if isinstance(changed_value, list)
@@ -1628,5 +1633,11 @@ class ReviewTaskStore:
             ),
             new_due_at=(
                 _parse_datetime(str(new_due_value)) if isinstance(new_due_value, str) else None
+            ),
+            revision_of_task_id=(
+                str(revision_task_value) if isinstance(revision_task_value, str) else None
+            ),
+            revision_of_version=(
+                int(revision_version_value) if isinstance(revision_version_value, int) else None
             ),
         )
