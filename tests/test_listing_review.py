@@ -109,3 +109,40 @@ def test_review_flags_health_environmental_and_durability_claims() -> None:
     codes = {finding.code for finding in report.risk_findings}
 
     assert {"health_or_safety_claim", "durability_claim", "environmental_claim"} <= codes
+
+
+def test_review_flags_material_safety_claims_in_every_buyer_facing_section() -> None:
+    """真实保温杯漏报回归: 食品级和 BPA-free 等宣称在搜索词与属性中也不能漏检."""
+    content = make_content()
+    content.draft.key_points[0].text = "Food-grade PP lid with a silicone sealing ring."
+    content.draft.description.text = "A food-safe insulated bottle for daily drinks."
+    content.draft.search_terms = ["BPA-free insulated bottle", "stainless steel bottle"]
+    content.draft.attributes[0].value = "LFGB certified stainless steel"
+
+    report = review_listing(content)
+    material_findings = [
+        finding for finding in report.risk_findings if finding.code == "material_safety_claim"
+    ]
+
+    assert {finding.section for finding in material_findings} == {
+        "key_points[0]",
+        "description",
+        "search_terms[0]",
+        "attributes[0]",
+    }
+    material_issues = [
+        issue for issue in report.issues if issue.rule_code == "material_safety_claim"
+    ]
+    assert len(material_issues) == 4
+    assert len({issue.id for issue in material_issues}) == 4
+    assert all(issue.severity == "blocking" for issue in material_issues)
+
+
+def test_review_does_not_treat_plain_food_contact_noun_as_safety_claim() -> None:
+    """仅描述接触食品的容器用途、没有食品级或安全宣称时不应触发本条规则."""
+    content = make_content()
+    content.draft.description.text = "A stainless steel container for food contact use."
+
+    report = review_listing(content)
+
+    assert all(finding.code != "material_safety_claim" for finding in report.risk_findings)

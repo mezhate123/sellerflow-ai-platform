@@ -19,6 +19,10 @@ _RISK_METADATA: dict[str, tuple[str, str]] = {
     "health_or_safety_claim": ("blocking", "补充认证或测试依据; 缺少依据时删除医疗和安全宣称。"),
     "environmental_claim": ("warning", "补充认证依据, 或改为不夸大的材质描述。"),
     "durability_claim": ("warning", "只保留有测试依据的耐用性描述并记录核验结论。"),
+    "material_safety_claim": (
+        "blocking",
+        "补充检测报告或其他可验证的书面依据; 依据不足时删除食品级、食品接触或 BPA-free 等宣称。",
+    ),
 }
 
 _FIELD_SUGGESTIONS: dict[str, str] = {
@@ -76,6 +80,15 @@ _RISK_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
         ),
         "含有防水、防漏或耐用类宣称, 需要人工确认是否有测试依据。",
     ),
+    (
+        "material_safety_claim",
+        re.compile(
+            r"\b(?:food[- ]grade|food[- ]safe|food[- ]contact[- ]safe|bpa[- ]free"
+            r"|lfgb(?:[- ]certified)?)\b",
+            re.IGNORECASE,
+        ),
+        "含有食品接触或材质安全宣称, 需要可验证的检测或合规文件支撑。",
+    ),
 )
 
 
@@ -111,6 +124,26 @@ def _grounded_sections(generated: GeneratedListingContent) -> list[tuple[str, Gr
     ]
 
 
+def _risk_sections(generated: GeneratedListingContent) -> list[tuple[str, str]]:
+    """列出所有可能展示给买家的草稿文本, 避免只检查标题、卖点和描述而漏掉其他字段."""
+    draft = generated.draft
+    sections: list[tuple[str, str]] = [("title", draft.title.text)]
+    sections.extend(
+        (f"key_points[{index}]", point.text) for index, point in enumerate(draft.key_points)
+    )
+    sections.append(("description", draft.description.text))
+    # 搜索词同样会展示并被平台索引, 所以不能只把它们当作无风险的关键词数据.
+    sections.extend(
+        (f"search_terms[{index}]", term) for index, term in enumerate(draft.search_terms)
+    )
+    # 属性名称和值都可能进入详情页; 合并成一个位置文本可保留属性序号并避免重复计数.
+    sections.extend(
+        (f"attributes[{index}]", f"{attribute.name}: {attribute.value}")
+        for index, attribute in enumerate(draft.attributes)
+    )
+    return sections
+
+
 def find_unknown_field_references(generated: GeneratedListingContent) -> list[str]:
     """返回草稿中引用了但未被提取的字段, 供模型校验和人工编辑共用."""
     available_fields = {fact.field for fact in generated.facts}
@@ -143,12 +176,7 @@ def review_listing(generated: GeneratedListingContent) -> ReviewReport:
         for field in missing_fields
     ]
 
-    draft = generated.draft
-    sections: list[tuple[str, str]] = [("title", draft.title.text)]
-    sections.extend(
-        (f"key_points[{index}]", point.text) for index, point in enumerate(draft.key_points)
-    )
-    sections.append(("description", draft.description.text))
+    sections = _risk_sections(generated)
 
     # 逐段扫描英文文案; 同一段出现多个风险表达时分别记录, 方便运营定位修改.
     findings: list[ReviewFinding] = []

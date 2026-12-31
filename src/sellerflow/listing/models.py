@@ -138,7 +138,8 @@ class ReviewReport(BaseModel):
         for finding in self.risk_findings:
             severity: Literal["blocking", "warning"] = (
                 "blocking"
-                if finding.code in {"health_or_safety_claim", "unconditional_guarantee"}
+                if finding.code
+                in {"health_or_safety_claim", "unconditional_guarantee", "material_safety_claim"}
                 else "warning"
             )
             issues.append(

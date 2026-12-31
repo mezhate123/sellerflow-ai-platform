@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - React + TypeScript 运营审核工作台；
-- 后端 63 个常规测试、前端 38 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 65 个常规测试、前端 38 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -45,7 +45,7 @@ flowchart LR
 | 位置 | 职责 |
 | --- | --- |
 | `main.py` | 创建 FastAPI 应用，注入模型生成器和任务存储，注册健康检查与审核路由 |
-| `api/listing_drafts.py` | 提供草稿生成、任务列表、任务详情、人工修改和审核结论 5 类 HTTP 入口，并把业务异常映射为 404/409/422/502/503 |
+| `api/listing_drafts.py` | 提供草稿生成、任务查询、人工修改、审核结论、问题处理和试用反馈等 HTTP 入口，并把业务异常映射为 404/409/422/502/503 |
 | `listing/models.py` | 定义商品输入、事实、依据引用、草稿、检查结果和生成响应模型 |
 | `listing/prompts.py` | 构造发给模型的系统提示与商品数据，要求只提取原文事实、输出固定 JSON 并避免无依据宣传 |
 | `listing/provider.py` | 封装 DeepSeek `/chat/completions` 调用、JSON 模式、响应解析和模型错误转换 |
@@ -143,7 +143,7 @@ stateDiagram-v2
 1. `POST /api/v1/listing-drafts` 接收并校验 `sku`、`product_name`、`source_text` 和 `target_marketplace`。
 2. 后端调用 DeepSeek，要求返回事实、事实依据和英文草稿 JSON。
 3. 模型返回先经过结构校验，再由 `review.py` 核对原文依据和字段引用。
-4. 确定性规则检查 5 个核心字段和 5 类风险表达，生成检查报告。
+4. 确定性规则检查 5 个核心字段和 6 类风险表达，覆盖标题、卖点、描述、搜索词及结构化属性后生成检查报告；规则依据见 `docs/listing-compliance-rules.md`。
 5. 全部通过后，在一个事务中写入任务、AI 版本 1 和创建事件，状态为 `needs_review`。模型失败或依据不通过时不会写入半成品任务。
 
 ### 6.2 人工修改
