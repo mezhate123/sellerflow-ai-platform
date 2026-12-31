@@ -18,6 +18,7 @@ from sellerflow.listing.task_models import (
     ReopenRevisionRequest,
     RestoreVersionRequest,
     ReviewDecisionRequest,
+    TaskAssignmentRequest,
     TaskSort,
 )
 from sellerflow.listing.task_store import ReviewTaskStore
@@ -46,6 +47,8 @@ class ListingTaskService:
         data_source: ListingDataSource | None = None,
         has_risk: bool | None = None,
         has_missing_fields: bool | None = None,
+        assigned_to_user_id: str | None = None,
+        unassigned_only: bool = False,
         sort: TaskSort = "updated_desc",
     ) -> ListingTaskListResponse:
         """把组合筛选和排序委托给存储层, 接口层不直接拼接查询逻辑."""
@@ -57,6 +60,8 @@ class ListingTaskService:
             data_source=data_source,
             has_risk=has_risk,
             has_missing_fields=has_missing_fields,
+            assigned_to_user_id=assigned_to_user_id,
+            unassigned_only=unassigned_only,
             sort=sort,
         )
 
@@ -101,6 +106,22 @@ class ListingTaskService:
             review=review,
             comment=request.reason,
             restored_from_version=source_version,
+        )
+
+    def assign_task(
+        self,
+        task_id: str,
+        request: TaskAssignmentRequest,
+        actor: str,
+        assignee_name: str | None,
+    ) -> ListingTaskDetail:
+        """由接口完成身份与权限校验后, 写入负责人状态和留痕事件."""
+        return self._store.assign_task(
+            task_id,
+            request.assignee_user_id,
+            assignee_name,
+            actor,
+            request.reason,
         )
 
     def edit_draft(self, task_id: str, request: DraftEditRequest) -> ListingTaskDetail:
