@@ -341,3 +341,62 @@ async def test_admin_manages_accounts_protects_last_admin_and_records_audit(tmp_
     assert all(USER_PASSWORD not in str(item) for item in audit.json()["items"])
     await admin.aclose()
     await reviewer.aclose()
+
+
+async def test_reviewer_claim_admin_reassign_and_my_queue_filter(tmp_path: Path) -> None:
+    """审核员只能认领空任务, 管理员可改派/取消, 我的待办按可信身份过滤."""
+    app = build_secure_app(tmp_path)
+    admin, admin_csrf = await login_client(app, "admin")
+    reviewer1, csrf1 = await login_client(app, "reviewer1")
+    reviewer2, csrf2 = await login_client(app, "reviewer2")
+    auditor, auditor_csrf = await login_client(app, "auditor")
+    users = (await admin.get("/api/v1/auth/users")).json()
+    ids = {item["username"]: item["id"] for item in users}
+    created = await admin.post(
+        "/api/v1/listing-drafts", json=SOURCE, headers={"X-CSRF-Token": admin_csrf}
+    )
+    task_id = created.json()["id"]
+
+    claimed = await reviewer1.put(
+        f"/api/v1/listing-drafts/{task_id}/assignment",
+        json={"assignee_user_id": ids["reviewer1"], "reason": "我来处理"},
+        headers={"X-CSRF-Token": csrf1},
+    )
+    assert claimed.status_code == 200
+    assert claimed.json()["assigned_reviewer_name"] == "审核一号"
+    assert claimed.json()["history"][-1]["event_type"] == "assigned"
+
+    steal = await reviewer2.put(
+        f"/api/v1/listing-drafts/{task_id}/assignment",
+        json={"assignee_user_id": ids["reviewer2"]},
+        headers={"X-CSRF-Token": csrf2},
+    )
+    assert steal.status_code == 403
+    forbidden_role = await auditor.put(
+        f"/api/v1/listing-drafts/{task_id}/assignment",
+        json={"assignee_user_id": ids["auditor"]},
+        headers={"X-CSRF-Token": auditor_csrf},
+    )
+    assert forbidden_role.status_code == 403
+
+    reassigned = await admin.put(
+        f"/api/v1/listing-drafts/{task_id}/assignment",
+        json={"assignee_user_id": ids["reviewer2"], "reason": "改派复核"},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert reassigned.status_code == 200
+    assert reassigned.json()["assigned_reviewer_id"] == ids["reviewer2"]
+    my_queue = await reviewer2.get("/api/v1/listing-drafts", params={"assignment": "mine"})
+    assert my_queue.json()["total"] == 1
+    assert my_queue.json()["items"][0]["id"] == task_id
+
+    released = await admin.put(
+        f"/api/v1/listing-drafts/{task_id}/assignment",
+        json={"assignee_user_id": None, "reason": "暂时无人处理"},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert released.status_code == 200
+    assert released.json()["assigned_reviewer_id"] is None
+    assert released.json()["history"][-1]["event_type"] == "unassigned"
+    for client in (admin, reviewer1, reviewer2, auditor):
+        await client.aclose()
