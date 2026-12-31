@@ -14,7 +14,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - 审核任务优先级、可选截止时间、服务端 UTC 逾期 SLA、队列筛选排序与个人工作台风险汇总；
 - React + TypeScript 运营审核工作台；
-- 后端 86 个常规测试、前端 67 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 102 个常规测试、前端 93 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -68,8 +68,8 @@ flowchart LR
 | `api/audit_events.py` | 提供统一审计分页检索与 CSV 导出接口 |
 | `rules/store.py` | 保存 sandbox 库存规则的不可变版本，执行乐观并发和幂等更新检查 |
 | `api/inventory_rules.py` | 提供规则当前配置、版本历史和追加版本接口 |
-| `auth/store.py`、`auth/password.py` | scrypt 密码哈希、本地用户、会话签发/撤销与过期检查 |
-| `auth/access.py`、`api/auth.py` | Cookie 与 CSRF 认证依赖、四角色权限矩阵、登录/会话/注销接口 |
+| `auth/store.py`、`auth/password.py` | scrypt 密码哈希、本地用户、本人改密与管理员重置、按账号清除失败锁定、会话签发/全量撤销与过期检查 |
+| `auth/access.py`、`api/auth.py` | Cookie 与 CSRF 认证依赖、四角色权限矩阵、登录/会话/注销/改密/管理员重置接口 |
 | `database.py` | 统一 SQLite/PostgreSQL 连接入口、psycopg 读写/只读连接池和受控方言转换 |
 | `sqlite_to_postgres.py` | 固定表清单、单事务、序列同步和逐表行数校验的一次性迁移工具 |
 | `alembic.ini`、`migrations/` | PostgreSQL 版本化 DDL、基线升级/降级和后续 schema revision |
@@ -101,7 +101,8 @@ flowchart LR
 | `components/InventoryCenter.tsx` | 库存中心: sandbox 模拟库存汇总、暂停来源、规则说明、筛选清单与执行中心入口 |
 | `components/AuditCenter.tsx` | 独立审计中心: 跨领域筛选、只读事件清单、分页和 CSV 导出 |
 | `components/RuleConfiguration.tsx` | 规则配置: 当前阈值、启停、版本更新与历史 |
-| `components/LoginPage.tsx`、`App.tsx` | 登录门禁、会话恢复、可信用户显示与退出登录 |
+| `components/LoginPage.tsx`、`components/ChangePasswordDialog.tsx`、`App.tsx` | 登录门禁、会话恢复、可信用户显示、退出登录、登录后本人改密和一次性结果回显 |
+| `components/AccountManagement.tsx` | 管理员创建/启停/改角色账号，并为其他本地用户填写新密码和必填原因进行重置 |
 
 结构取舍记录在 `docs/adr/0003-internal-review-workbench.md`。
 
@@ -211,12 +212,22 @@ stateDiagram-v2
 
 提交重试还会核对原审核任务仍为已批准且版本一致，并查询同一定稿是否已有其他非失败执行；存在替代执行时拒绝旧任务重试，避免创建第二个平台商品。暂停和恢复重试仍通过原有状态机和适配器协议，所有请求、失败、未知与确认结果继续进入统一审计。
 
+### 6.12 本地账号密码修改与管理员重置
+
+`POST /api/v1/auth/change-password` 要求已认证会话、CSRF、当前密码和至少 12 位且不同于当前密码的新密码。存储层使用既有 scrypt 随机盐哈希更新密码, 并在同一事务内撤销该用户全部未撤销会话、删除与规范化用户名关联的登录失败记录、追加 `password_changed` 事件; 响应删除当前浏览器 Cookie, 随后任何旧会话或旧密码都不能继续使用。
+
+`POST /api/v1/auth/users/{user_id}/reset-password` 只接受具备 `users:manage` 权限的管理员会话、新密码和至少两个字符的原因。它只允许重置其他账号, 管理员本人必须走包含当前密码校验的自助入口; 目标已停用时重置不会重新启用账号, 角色与管理数量不变。成功后同样原子更新密码、撤销目标全部会话、清除目标登录失败记录并追加 `password_reset` 事件。两类事件都不保存密码、哈希或令牌。
+
+Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `username` 与索引, 使改密时能按目标账号精确清除跨来源锁定。升级前旧记录的摘要无法反推账号, 因此迁移清空这段短暂限流状态, 保留全部账号、角色、会话历史与认证审计。
+
 ## 7. 当前 API
 
 | 方法与路径 | 成功结果 | 常见错误 |
 | --- | --- | --- |
 | `GET /health/live` | 200，进程存活 | - |
 | `GET /health/ready` | 200，当前版本无外部就绪依赖 | - |
+| `POST /api/v1/auth/change-password` | 200，验证当前密码后改密并撤销本人全部会话 | 400 当前密码错误；403 未登录/CSRF/权限不足；422 弱密码或与当前密码相同 |
+| `POST /api/v1/auth/users/{user_id}/reset-password` | 200，管理员重置其他账号并撤销目标全部会话 | 403 非管理员/CSRF；404 目标不存在；409 管理员自重置；422 弱密码、原因缺失或与旧密码相同 |
 | `POST /api/v1/listing-drafts` | 200，保存后的任务详情 | 422 输入无效；502 模型或依据异常；503 缺模型凭据 |
 | `GET /api/v1/listing-drafts` | 200，按文本、状态、来源、风险、缺失、负责人、优先级、逾期及排序组合查询并分页 | 422 查询参数、来源、优先级、排序或状态无效 |
 | `GET /api/v1/listing-drafts/{task_id}` | 200，任务详情与历史 | 404 任务不存在 |
@@ -250,7 +261,7 @@ stateDiagram-v2
 - 商品原始资料和模型输出均视为不可信输入。提示词要求模型忽略资料中类似指令的文本，输出还要经过结构和依据校验。
 - 数据来源由提交人声明，系统当前不能独立证明资料真实或已获授权；真实试用批次只提供分组与审计线索，不替代数据授权检查。
 - `DEEPSEEK_API_KEY` 从环境变量或本地 `.env` 读取；`.env` 被 Git 忽略，代码、日志和响应中不写入密钥。
-- 审核写操作使用服务端可撤销会话和角色权限，并由认证身份覆盖请求中的本地操作人字段；当前身份仍限于本地账号和单机部署，外部身份、多租户和生产 HTTPS 部署继续由 M1-10 推进。
+- 审核写操作使用服务端可撤销会话和角色权限，并由认证身份覆盖请求中的本地操作人字段；本地密码变化会撤销全部目标会话并清除目标锁定，管理员不能无当前密码自重置。当前身份仍限于本地账号和单机部署，外部身份、多租户和生产 HTTPS 部署继续由 M1-10 推进。
 - SQLite 只适用于单机试运行，不提供生产级并发、备份和审计留存保证。
 - 当前审核通过只形成内部定稿，不能触发外部平台写入。M2 必须另行实现平台授权、工具网关、幂等、审计和恢复。
 - 当前执行接口只装配内存模拟平台，没有任何真实店铺凭据；未知结果进入 `reconciling` 后必须显式读回对账，不会自动重试外部写入。

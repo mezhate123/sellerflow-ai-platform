@@ -17,6 +17,7 @@ const apiMocks = vi.hoisted(() => ({
   listListingVersions: vi.fn(),
   getListingVersion: vi.fn(),
   getMyWork: vi.fn(),
+  changeOwnPassword: vi.fn(),
   assignListingTask: vi.fn(),
   updateListingPlan: vi.fn(),
 }));
@@ -148,6 +149,7 @@ beforeEach(() => {
     tasks_with_missed_issues: 0,
   });
   apiMocks.getMyWork.mockResolvedValue({ assigned_tasks: [], unresolved_mentions: [], unassigned_pending_tasks: 0, overdue_tasks: 0, urgent_tasks: 0 });
+  apiMocks.changeOwnPassword.mockResolvedValue({ message: "密码已修改, 请使用新密码重新登录" });
 });
 
 afterEach(() => {
@@ -242,5 +244,22 @@ describe("运营审核工作台根组件", () => {
     expect(screen.getByText("紧急 1")).toBeInTheDocument();
     expect(screen.getByText(/已逾期 ·/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /BTL-500-BLK · Insulated Bottle/ })).toHaveClass("overdue");
+  });
+
+  it("登录后修改密码成功会退出工作台并在登录页展示明确结果", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "运营总览" });
+    fireEvent.click(screen.getByRole("button", { name: "修改密码" }));
+    fireEvent.change(screen.getByLabelText("当前密码"), { target: { value: "current-password-123" } });
+    fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "new-password-123" } });
+    fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "new-password-123" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认修改密码" }));
+
+    await waitFor(() => expect(apiMocks.changeOwnPassword).toHaveBeenCalledWith(
+      "current-password-123",
+      "new-password-123",
+    ));
+    expect(await screen.findByRole("heading", { name: "登录运营工作台" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("密码已修改, 请使用新密码重新登录");
   });
 });

@@ -7,10 +7,12 @@ import type { AuthSession } from "../types";
 interface LoginPageProps {
   /** 登录成功后把可信用户和内存 CSRF 上下文交给工作台. */
   onLogin: (session: AuthSession) => void;
+  /** 改密或管理员重置导致重新登录时显示一次性结果说明. */
+  notice?: string | null;
 }
 
 /** 展示本地账号登录表单; 权限与密码校验全部由后端完成. */
-export default function LoginPage({ onLogin }: LoginPageProps) {
+export default function LoginPage({ onLogin, notice = null }: LoginPageProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -41,6 +43,7 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
       <section className="login-card" aria-labelledby="login-heading">
         <div className="login-brand"><span className="brand-mark" aria-hidden="true">SF</span><div><p className="eyebrow">SELLERFLOW AI</p><h1 id="login-heading">登录运营工作台</h1></div></div>
         <p className="login-intro">使用本地账号进入。审核、执行、库存、审计和规则操作将由服务端校验角色与可信身份。</p>
+        {notice ? <div className="audit-notice login-notice" role="status">{notice}</div> : null}
         <form onSubmit={(event) => void handleSubmit(event)} noValidate>
           <label><span>用户名</span><input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} disabled={submitting} autoFocus /></label>
           <label><span>密码</span><input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={submitting} /></label>

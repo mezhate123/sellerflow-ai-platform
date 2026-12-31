@@ -12,13 +12,16 @@ from uuid import uuid4
 
 from sellerflow.auth.errors import (
     InvalidCredentialsError,
+    InvalidCurrentPasswordError,
     LastAdminProtectionError,
+    PasswordUnchangedError,
+    SelfPasswordResetError,
     UserAlreadyExistsError,
     UserNotFoundError,
 )
 from sellerflow.auth.models import Role, SessionGrant, SessionRecord, User, UserUpdateRequest
 from sellerflow.auth.password import hash_password, validate_password_strength, verify_password
-from sellerflow.database import DatabaseTarget, database_connection
+from sellerflow.database import DatabaseTarget, database_connection, is_postgres_target
 
 _USERNAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{2,49}$")
 
@@ -56,6 +59,7 @@ CREATE TABLE IF NOT EXISTS auth_events (
 CREATE INDEX IF NOT EXISTS idx_auth_events_occurred ON auth_events(occurred_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS auth_login_attempts (
     attempt_key TEXT PRIMARY KEY,
+    username TEXT,
     failure_count INTEGER NOT NULL,
     first_failed_at TEXT NOT NULL,
     locked_until TEXT
@@ -94,7 +98,25 @@ class AuthStore:
         """确保认证表存在并返回启用外键的连接."""
         with database_connection(self._database_target) as connection:
             connection.executescript(_SCHEMA)
+            if not is_postgres_target(self._database_target):
+                self._migrate_sqlite(connection)
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_auth_login_attempts_username "
+                "ON auth_login_attempts(username)"
+            )
             yield connection
+
+    @staticmethod
+    def _migrate_sqlite(connection: sqlite3.Connection) -> None:
+        """旧 SQLite 登录失败表补充可空用户名; 摘要仍是主键且不改写其他认证数据."""
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(auth_login_attempts)").fetchall()
+        }
+        if "username" not in columns:
+            connection.execute("ALTER TABLE auth_login_attempts ADD COLUMN username TEXT")
+            # 旧摘要是用户名与来源的不可逆组合; 清空短期锁定可避免改密后仍被无法归属的旧锁挡住.
+            connection.execute("DELETE FROM auth_login_attempts")
 
     def ensure_schema(self) -> None:
         """启动时显式初始化认证表, 不创建任何默认账号或密码."""
@@ -275,6 +297,112 @@ class AuthStore:
                 raise
         return self._get_user(user_id)
 
+    def change_password(self, user_id: str, current_password: str, new_password: str) -> None:
+        """验证当前密码后更换本人密码, 并在同一事务撤销全部会话、清除旧锁定和写审计."""
+        validate_password_strength(new_password)
+        new_hash = hash_password(new_password)
+        now = _now()
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT * FROM auth_users WHERE id = ?", (user_id,)
+                ).fetchone()
+                if row is None:
+                    raise UserNotFoundError("账号不存在")
+                if not verify_password(current_password, str(row["password_hash"])):
+                    raise InvalidCurrentPasswordError("当前密码不正确")
+                if verify_password(new_password, str(row["password_hash"])):
+                    raise PasswordUnchangedError("新密码不能与当前密码相同")
+
+                username = str(row["username"])
+                connection.execute(
+                    "UPDATE auth_users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                    (new_hash, now.isoformat(), user_id),
+                )
+                connection.execute(
+                    "UPDATE auth_sessions SET revoked_at = ? "
+                    "WHERE user_id = ? AND revoked_at IS NULL",
+                    (now.isoformat(), user_id),
+                )
+                connection.execute(
+                    "DELETE FROM auth_login_attempts WHERE username = ?", (username,)
+                )
+                actor = self._build_user(row).audit_actor
+                self._insert_event(
+                    connection,
+                    "password_changed",
+                    actor,
+                    user_id,
+                    username,
+                    str(row["display_name"]),
+                    "用户自助修改本地密码; 已撤销全部会话并清除登录失败锁定",
+                )
+                connection.execute("COMMIT")
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+
+    def reset_password(
+        self,
+        user_id: str,
+        new_password: str,
+        reason: str,
+        actor_user_id: str,
+        actor: str,
+    ) -> User:
+        """管理员为其他账号重置密码; 不改变角色与启停状态, 不读取或回显旧密码."""
+        validate_password_strength(new_password)
+        normalized_reason = reason.strip()
+        if len(normalized_reason) < 2:
+            raise ValueError("重置原因至少需要 2 个字符")
+        new_hash = hash_password(new_password)
+        now = _now()
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT * FROM auth_users WHERE id = ?", (user_id,)
+                ).fetchone()
+                if row is None:
+                    raise UserNotFoundError("账号不存在")
+                if user_id == actor_user_id:
+                    # 管理员不能借重置入口跳过当前密码校验; 修改本人密码必须走自助改密.
+                    raise SelfPasswordResetError(
+                        "不能通过管理员重置入口修改自己的密码, 请使用修改密码并验证当前密码"
+                    )
+                if verify_password(new_password, str(row["password_hash"])):
+                    raise PasswordUnchangedError("新密码不能与目标账号当前密码相同")
+
+                username = str(row["username"])
+                connection.execute(
+                    "UPDATE auth_users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                    (new_hash, now.isoformat(), user_id),
+                )
+                connection.execute(
+                    "UPDATE auth_sessions SET revoked_at = ? "
+                    "WHERE user_id = ? AND revoked_at IS NULL",
+                    (now.isoformat(), user_id),
+                )
+                connection.execute(
+                    "DELETE FROM auth_login_attempts WHERE username = ?", (username,)
+                )
+                self._insert_event(
+                    connection,
+                    "password_reset",
+                    actor,
+                    user_id,
+                    username,
+                    str(row["display_name"]),
+                    f"管理员重置本地密码; 原因: {normalized_reason}; "
+                    "已撤销目标账号全部会话并清除登录失败锁定",
+                )
+                connection.execute("COMMIT")
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+        return self._get_user(user_id)
+
     def record_event(
         self,
         event_type: str,
@@ -308,8 +436,8 @@ class AuthStore:
         remaining = (datetime.fromisoformat(str(row["locked_until"])) - _now()).total_seconds()
         return max(0, int(remaining))
 
-    def record_login_failure(self, attempt_key: str) -> int:
-        """记录失败次数; 15 分钟窗口内累计 5 次后锁定 15 分钟并返回剩余秒数."""
+    def record_login_failure(self, attempt_key: str, username: str) -> int:
+        """记录失败次数并关联规范化用户名; 累计 5 次锁定 15 分钟, 供改密时精确清除."""
         key = _digest(attempt_key)
         now = _now()
         window_start = now - timedelta(minutes=15)
@@ -328,13 +456,15 @@ class AuthStore:
                 locked_until = now + timedelta(minutes=15) if count >= 5 else None
                 connection.execute(
                     "INSERT INTO auth_login_attempts "
-                    "(attempt_key, failure_count, first_failed_at, locked_until) "
-                    "VALUES (?, ?, ?, ?) ON CONFLICT(attempt_key) DO UPDATE SET "
+                    "(attempt_key, username, failure_count, first_failed_at, locked_until) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT(attempt_key) DO UPDATE SET "
+                    "username = excluded.username, "
                     "failure_count = excluded.failure_count, "
                     "first_failed_at = excluded.first_failed_at, "
                     "locked_until = excluded.locked_until",
                     (
                         key,
+                        username,
                         count,
                         now.isoformat(),
                         locked_until.isoformat() if locked_until else None,
