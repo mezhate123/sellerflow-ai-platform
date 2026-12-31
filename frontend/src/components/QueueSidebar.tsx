@@ -24,6 +24,7 @@ export interface TaskQueueControls {
   missing: BooleanFilter;
   /** 队列排序方式. */
   sort: ListingTaskSort;
+  assignment: "any" | "mine" | "unassigned";
 }
 
 export const EMPTY_QUEUE_CONTROLS: TaskQueueControls = {
@@ -32,6 +33,7 @@ export const EMPTY_QUEUE_CONTROLS: TaskQueueControls = {
   risk: "any",
   missing: "any",
   sort: "updated_desc",
+  assignment: "any",
 };
 
 interface QueueSidebarProps {
@@ -53,6 +55,8 @@ interface QueueSidebarProps {
   pageSize: number;
   /** 当前已经应用的组合条件. */
   controls: TaskQueueControls;
+  /** 当前登录用户编号, 用于把负责人显示为“我的任务”. */
+  currentUserId: string;
   /** 已选择用于批量交接的已批准任务编号. */
   selectedForExport: ReadonlySet<string>;
   /** 正在生成批量定稿文件. */
@@ -97,6 +101,7 @@ export default function QueueSidebar({
   page,
   pageSize,
   controls,
+  currentUserId,
   selectedForExport,
   exporting,
   exportError,
@@ -120,7 +125,7 @@ export default function QueueSidebar({
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const displayedPage = Math.min(page + 1, totalPages);
   const advancedActive = Boolean(
-    controls.q || controls.dataSource || controls.risk !== "any" || controls.missing !== "any" || controls.sort !== "updated_desc",
+    controls.q || controls.dataSource || controls.risk !== "any" || controls.missing !== "any" || controls.sort !== "updated_desc" || controls.assignment !== "any",
   );
   const exportSelectable = filter === "approved";
   const pageIds = tasks.map((task) => task.id);
@@ -203,6 +208,14 @@ export default function QueueSidebar({
             <option value="constructed_sample">{DATA_SOURCE_LABELS.constructed_sample}</option>
             <option value="test">{DATA_SOURCE_LABELS.test}</option>
             <option value="legacy_unclassified">{DATA_SOURCE_LABELS.legacy_unclassified}</option>
+          </select>
+        </label>
+        <label>
+          <span>负责人</span>
+          <select value={controls.assignment} onChange={(event) => changeControl("assignment", event.target.value as TaskQueueControls["assignment"])} disabled={loading}>
+            <option value="any">全部负责人</option>
+            <option value="mine">我的待办</option>
+            <option value="unassigned">未分配</option>
           </select>
         </label>
         <div className="queue-filter-row">
@@ -322,6 +335,9 @@ export default function QueueSidebar({
               <span className={`source-chip source-${task.data_source}`}>
                 {DATA_SOURCE_LABELS[task.data_source]}
                 {task.trial_cohort ? ` · ${task.trial_cohort}` : ""}
+              </span>
+              <span className={task.assigned_reviewer_id === currentUserId ? "assignment-chip mine" : "assignment-chip"}>
+                {task.assigned_reviewer_id === currentUserId ? "我的任务" : task.assigned_reviewer_name ? `负责人：${task.assigned_reviewer_name}` : "未分配负责人"}
               </span>
               <div className="task-card-counts">
                 <span className={task.missing_fields.length > 0 ? "count-chip warn" : "count-chip ok"}>
