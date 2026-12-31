@@ -25,6 +25,9 @@ from sellerflow.listing.export import (
 from sellerflow.listing.models import ListingDataSource, ListingSourceRequest, ProductSource
 from sellerflow.listing.provider import ListingGenerator
 from sellerflow.listing.task_models import (
+    BatchListingCreateRequest,
+    BatchListingCreateResponse,
+    BatchListingCreateResult,
     DraftEditRequest,
     IssueAccuracyFeedbackRequest,
     IssueResolutionRequest,
@@ -134,6 +137,44 @@ def create_listing_draft_router(
             ),
             unassigned_only=assignment == "unassigned",
             sort=sort,
+        )
+
+    @router.post(
+        "/batch",
+        response_model=BatchListingCreateResponse,
+        summary="批量生成并保存商品上架审核任务",
+    )
+    async def batch_create_listing_tasks(
+        request: BatchListingCreateRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_CREATE))],
+    ) -> BatchListingCreateResponse:
+        """顺序处理每个商品, 单条模型失败记入结果, 已创建任务不回滚."""
+        del user
+        results: list[BatchListingCreateResult] = []
+        for index, item in enumerate(request.items, start=1):
+            try:
+                task = await service.generate_task(ProductSource.model_validate(item.model_dump()))
+                results.append(
+                    BatchListingCreateResult(
+                        index=index, sku=item.sku, status="created", task_id=task.id
+                    )
+                )
+            except (
+                AIProviderNotConfiguredError,
+                AIProviderRequestError,
+                InvalidAIResponseError,
+            ) as exc:
+                results.append(
+                    BatchListingCreateResult(
+                        index=index, sku=item.sku, status="failed", error=str(exc)
+                    )
+                )
+        created = sum(1 for item in results if item.status == "created")
+        return BatchListingCreateResponse(
+            total=len(results),
+            created_count=created,
+            failed_count=len(results) - created,
+            results=results,
         )
 
     @router.put(

@@ -151,6 +151,30 @@ export interface CreateTaskInput {
   trial_cohort: string | null;
 }
 
+export interface BatchImportItem {
+  sku: string;
+  product_name: string;
+  source_text: string;
+  target_marketplace: TargetMarketplace;
+  data_source: Exclude<ListingDataSource, "legacy_unclassified">;
+  trial_cohort: string | null;
+}
+
+export interface BatchImportResult {
+  index: number;
+  sku: string;
+  status: "created" | "failed";
+  task_id: string | null;
+  error: string | null;
+}
+
+export interface BatchImportResponse {
+  total: number;
+  created_count: number;
+  failed_count: number;
+  results: BatchImportResult[];
+}
+
 export interface ReviewAuditEvent {
   id: number;
   event_type: ReviewEventType;

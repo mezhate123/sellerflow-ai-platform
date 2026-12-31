@@ -65,6 +65,7 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 | 方法与地址 | 用途 |
 | --- | --- |
 | `POST /api/v1/listing-drafts` | 生成、核验并保存一份待审核任务，响应含任务编号和版本信息 |
+| `POST /api/v1/listing-drafts/batch` | 批量导入 1 至 50 个商品资料，逐条返回生成成功或失败结果 |
 | `GET /api/v1/listing-drafts?status=needs_review` | 分页查询审核队列；支持 `q` 搜索 SKU/商品名，以及来源、风险、缺失、排序组合筛选 |
 | `GET /api/v1/listing-drafts/{task_id}` | 读取当前草稿、AI 原稿、检查报告和操作历史 |
 | `GET /api/v1/listing-drafts/{task_id}/versions` | 查看全部不可变草稿版本及每版关联的修改、审核和重开事件 |
@@ -203,6 +204,7 @@ uv run pytest tests/test_postgres_integration.py
 
 - 待审核、已通过、已退回和全部任务队列，支持 SKU/商品名搜索、组合筛选、排序和分页；
 - 新建商品上架审核任务，可一键填入保温杯样例；
+- 批量粘贴 JSON 数组/JSON Lines 生成多个审核任务，并查看逐条成功失败结果；
 - 商品原文、AI 提取事实和每条事实的原文依据；
 - 可编辑的英文标题、卖点、描述、搜索关键词和结构化属性；
 - 缺失核心字段与风险文案检查报告；

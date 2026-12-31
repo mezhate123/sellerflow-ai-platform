@@ -155,7 +155,7 @@ uv run --frozen pyright
 uv run --frozen pytest
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `78 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `79 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
 
 ### 5.2 前端
 
@@ -166,7 +166,7 @@ npm test
 npm run build
 ```
 
-截至本手册更新时，前端应得到 TypeScript 通过、Vitest `54 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `57 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
 
 ## 6. 数据位置、备份与恢复
 

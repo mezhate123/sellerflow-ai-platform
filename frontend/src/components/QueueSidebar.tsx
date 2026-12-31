@@ -75,6 +75,8 @@ interface QueueSidebarProps {
   onRefresh: () => void;
   /** 打开新建任务窗口. */
   onNewTask: () => void;
+  /** 打开批量导入窗口. */
+  onBatchImport: () => void;
   /** 勾选或取消一个已批准任务. */
   onToggleExport: (taskId: string) => void;
   /** 选择或取消当前页全部可见的已批准任务. */
@@ -111,6 +113,7 @@ export default function QueueSidebar({
   onSelect,
   onRefresh,
   onNewTask,
+  onBatchImport,
   onToggleExport,
   onSelectPageForExport,
   onBatchExport,
@@ -164,6 +167,9 @@ export default function QueueSidebar({
 
       <button className="primary-button new-task-button" type="button" onClick={onNewTask}>
         <span aria-hidden="true">＋</span> 新建审核任务
+      </button>
+      <button className="secondary-button new-task-button" type="button" onClick={onBatchImport}>
+        批量导入商品资料
       </button>
 
       <form className="queue-search" role="search" onSubmit={submitSearch}>

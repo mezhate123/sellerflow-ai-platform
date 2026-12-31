@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
+from sellerflow.listing.errors import AIProviderRequestError
 from sellerflow.listing.models import (
     DraftAttribute,
     GeneratedListingContent,
@@ -105,6 +106,47 @@ async def create_task(client: httpx.AsyncClient) -> dict[str, Any]:
     assert response.status_code == 200
     result: dict[str, Any] = response.json()
     return result
+
+
+async def test_batch_create_keeps_successes_when_one_model_call_fails(tmp_path: Path) -> None:
+    """批量导入逐条返回成功/失败, 部分失败不撤销已经生成并保存的任务."""
+
+    class MixedBatchGenerator:
+        """按 SKU 模拟正常与失败的模型调用."""
+
+        @property
+        def model_name(self) -> str:
+            return "batch-fake-model"
+
+        async def generate(self, source: ProductSource) -> GeneratedListingContent:
+            if source.sku.startswith("FAIL"):
+                raise AIProviderRequestError("模型暂时不可用")
+            return make_content()
+
+    store = ReviewTaskStore(tmp_path / "batch-import.db")
+    app = create_app(generator=MixedBatchGenerator(), task_store=store, auth_enabled=False)
+    items = [
+        {**SOURCE_PAYLOAD, "sku": "BATCH-OK-1", "data_source": "test"},
+        {**SOURCE_PAYLOAD, "sku": "FAIL-2", "data_source": "test"},
+        {**SOURCE_PAYLOAD, "sku": "BATCH-OK-3", "data_source": "test"},
+    ]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.post("/api/v1/listing-drafts/batch", json={"items": items})
+        assert response.status_code == 200
+        body = response.json()
+        assert (body["total"], body["created_count"], body["failed_count"]) == (3, 2, 1)
+        assert [item["status"] for item in body["results"]] == ["created", "failed", "created"]
+        assert body["results"][1]["error"] == "模型暂时不可用"
+        saved = await client.get("/api/v1/listing-drafts", params={"data_source": "test"})
+        assert saved.json()["total"] == 2
+        duplicate = await client.post(
+            "/api/v1/listing-drafts/batch", json={"items": [items[0], items[0]]}
+        )
+        assert duplicate.status_code == 422
+        empty = await client.post("/api/v1/listing-drafts/batch", json={"items": []})
+        assert empty.status_code == 422
 
 
 async def test_approved_task_exports_safe_json_and_csv_handoff_files(
