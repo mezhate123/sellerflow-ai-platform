@@ -22,10 +22,11 @@ import type {
 } from "../types";
 import ReviewFeedbackPanel from "./ReviewFeedbackPanel";
 import ReviewAssignmentPanel from "./ReviewAssignmentPanel";
+import TaskCommentsPanel from "./TaskCommentsPanel";
 import StatusBadge from "./StatusBadge";
 import VersionHistoryPanel from "./VersionHistoryPanel";
 
-export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "restore" | "resolve" | "feedback" | "assign" | null;
+export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "restore" | "resolve" | "feedback" | "assign" | "comment" | null;
 
 interface ReviewWorkspaceProps {
   /** 当前任务的完整详情, 包含当前稿、AI 原稿和操作历史. */
@@ -68,6 +69,8 @@ interface ReviewWorkspaceProps {
   onRestoreVersion: (version: number, reason: string) => Promise<boolean>;
   /** 分配、认领或取消负责人. */
   onAssign: (assigneeUserId: string | null, reason: string) => Promise<boolean>;
+  onAddComment: (body: string) => Promise<boolean>;
+  onResolveComment: (commentId: number, note: string) => Promise<boolean>;
   /** 记录当前版本某条问题的接受风险或不适用结论. */
   onResolveIssue: (issueId: string, decision: IssueResolution["decision"], reason: string) => void;
   /** 反馈一条检查问题是否有效或属于误报. */
@@ -107,6 +110,8 @@ export default function ReviewWorkspace({
   onExport,
   onRestoreVersion,
   onAssign,
+  onAddComment,
+  onResolveComment,
   onResolveIssue,
   onClassifyIssue,
   onReportMissedIssue,
@@ -542,6 +547,8 @@ export default function ReviewWorkspace({
         refreshToken={`${detail.current_version}:${detail.history.length}`}
         onRestoreVersion={onRestoreVersion}
       />
+
+      <TaskCommentsPanel detail={detail} currentUser={currentUser} busy={busy !== null} onAdd={onAddComment} onResolve={onResolveComment} />
 
       <section className="history-panel" aria-labelledby="history-heading">
         <div className="panel-head">

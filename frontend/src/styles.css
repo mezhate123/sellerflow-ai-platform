@@ -610,6 +610,19 @@ button:disabled {
 .assignment-panel small { color: #64748b; font-size: 10px; }
 .assignment-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
 .assignment-controls input, .assignment-controls select { min-height: 34px; padding: 6px 8px; font: inherit; font-size: 11px; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; }
+.comments-panel { display: grid; gap: 12px; }
+.comment-list { display: grid; gap: 8px; }
+.comment-card { padding: 10px; background: #f8fafc; border: 1px solid #dbe3ee; border-radius: 10px; }
+.comment-card.resolved { opacity: .7; }
+.comment-card.mentions-me { background: #f5f3ff; border-color: #a78bfa; }
+.comment-head { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; }
+.comment-head span, .comment-card small { color: #64748b; font-size: 10px; }
+.comment-card p { margin: 7px 0; white-space: pre-wrap; font-size: 12px; }
+.comment-mentions { font-size: 10px; color: #6d28d9; }
+.comment-resolve { display: flex; gap: 6px; margin-top: 7px; }
+.comment-resolve input, .comment-composer textarea { box-sizing: border-box; flex: 1; width: 100%; padding: 7px 9px; font: inherit; font-size: 12px; border: 1px solid #cbd5e1; border-radius: 8px; }
+.comment-composer { display: grid; gap: 6px; justify-items: start; }
+.comment-composer label { font-size: 11px; font-weight: 700; color: #475569; }
 
 .status-badge {
   display: inline-flex;

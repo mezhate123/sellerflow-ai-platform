@@ -400,3 +400,39 @@ async def test_reviewer_claim_admin_reassign_and_my_queue_filter(tmp_path: Path)
     assert released.json()["history"][-1]["event_type"] == "unassigned"
     for client in (admin, reviewer1, reviewer2, auditor):
         await client.aclose()
+
+
+async def test_task_comments_parse_active_mentions_and_resolve_once(tmp_path: Path) -> None:
+    """跟进备注只解析启用 @username, 协作者可解决一次且重复解决冲突."""
+    app = build_secure_app(tmp_path)
+    admin, csrf = await login_client(app, "admin")
+    reviewer, reviewer_csrf = await login_client(app, "reviewer2")
+    created = await admin.post(
+        "/api/v1/listing-drafts", json=SOURCE, headers={"X-CSRF-Token": csrf}
+    )
+    task_id = created.json()["id"]
+    comment = await admin.post(
+        f"/api/v1/listing-drafts/{task_id}/comments",
+        json={"body": "@reviewer2 请确认包装清单, @unknown 不存在"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert comment.status_code == 200
+    record = comment.json()["comments"][0]
+    assert [item["username"] for item in record["mentions"]] == ["reviewer2"]
+    assert record["author_name"] == "平台管理员"
+    resolved = await reviewer.post(
+        f"/api/v1/listing-drafts/{task_id}/comments/{record['id']}/resolve",
+        json={"note": "已核对包装清单"},
+        headers={"X-CSRF-Token": reviewer_csrf},
+    )
+    assert resolved.status_code == 200
+    assert resolved.json()["comments"][0]["resolved_by_name"] == "审核二号"
+    assert resolved.json()["comments"][0]["resolution_note"] == "已核对包装清单"
+    repeated = await reviewer.post(
+        f"/api/v1/listing-drafts/{task_id}/comments/{record['id']}/resolve",
+        json={"note": "重复"},
+        headers={"X-CSRF-Token": reviewer_csrf},
+    )
+    assert repeated.status_code == 409
+    await admin.aclose()
+    await reviewer.aclose()

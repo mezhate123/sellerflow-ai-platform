@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - React + TypeScript 运营审核工作台；
-- 后端 76 个常规测试、前端 54 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 77 个常规测试、前端 54 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -112,6 +112,7 @@ flowchart LR
 - `listing_task_issue_resolutions`：保存审核人接受风险或判为不适用的结论，使未处理的阻断问题不能直接通过。
 - `listing_issue_accuracy_feedback`：按任务、版本和问题编号追加有效问题或误报判断；新判断不会覆盖旧证据，指标只采用最后一条。
 - `listing_missed_issue_reports`：记录现有规则未提示的疑似漏报、类别、位置、原文片段和理由，已关闭任务也可补充。
+- `listing_task_comments`：追加任务版本跟进备注、@ 启用账号快照、解决状态、解决人和结论。
 
 ### 5.2 状态机
 

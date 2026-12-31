@@ -1,5 +1,6 @@
 """上架草稿生成、人工修改和审核结论的 HTTP 接口."""
 
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
@@ -38,6 +39,9 @@ from sellerflow.listing.task_models import (
     ReviewDecisionRequest,
     TaskAssignmentFilter,
     TaskAssignmentRequest,
+    TaskCommentCreateRequest,
+    TaskCommentMention,
+    TaskCommentResolveRequest,
     TaskSort,
 )
 from sellerflow.listing.task_service import ListingTaskService
@@ -181,6 +185,53 @@ def create_listing_draft_router(
                 actor_for(user, "本地审核员"),
                 assignee_name,
             )
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    @router.post(
+        "/{task_id}/comments", response_model=ListingTaskDetail, summary="增加审核跟进备注"
+    )
+    def add_listing_comment(
+        task_id: str,
+        request: TaskCommentCreateRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_EDIT))],
+    ) -> ListingTaskDetail:
+        """解析正文中的 @username, 只通知启用账号, 未知用户名保留为普通文本."""
+        active = {item.username.casefold(): item for item in auth_store.list_users() if item.active}
+        mentions: list[TaskCommentMention] = []
+        seen: set[str] = set()
+        for match in re.finditer(r"(?<![\w.])@([A-Za-z0-9_.-]{3,50})", request.body):
+            target = active.get(match.group(1).casefold())
+            if target is not None and target.id not in seen:
+                seen.add(target.id)
+                mentions.append(
+                    TaskCommentMention(
+                        user_id=target.id,
+                        username=target.username,
+                        display_name=target.display_name,
+                    )
+                )
+        try:
+            return service.add_comment(task_id, request, user.id, user.display_name, mentions)
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @router.post(
+        "/{task_id}/comments/{comment_id}/resolve",
+        response_model=ListingTaskDetail,
+        summary="解决跟进备注",
+    )
+    def resolve_listing_comment(
+        task_id: str,
+        comment_id: Annotated[int, Path(ge=1)],
+        request: TaskCommentResolveRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_EDIT))],
+    ) -> ListingTaskDetail:
+        """记录解决人、时间和可选结论; 重复解决返回冲突."""
+        try:
+            return service.resolve_comment(task_id, comment_id, request, user.id, user.display_name)
         except ListingTaskNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except InvalidTaskStateError as exc:

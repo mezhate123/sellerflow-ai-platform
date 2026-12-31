@@ -217,7 +217,16 @@ export interface ListingTaskDetail {
   issue_accuracy_feedback?: IssueAccuracyFeedbackRecord[];
   /** 该任务积累的疑似漏报记录. */
   missed_issue_reports?: MissedIssueReportRecord[];
+  comments?: TaskCommentRecord[];
   history: ReviewAuditEvent[];
+}
+
+export interface TaskCommentMention { user_id: string; username: string; display_name: string; }
+
+export interface TaskCommentRecord {
+  id: number; task_id: string; version: number; author_id: string; author_name: string; body: string;
+  mentions: TaskCommentMention[]; created_at: string; resolved_at: string | null;
+  resolved_by_id: string | null; resolved_by_name: string | null; resolution_note: string | null;
 }
 
 export interface ListingVersionSummary {
