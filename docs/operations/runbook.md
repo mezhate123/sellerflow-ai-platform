@@ -132,6 +132,7 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary?scope=all
 - 查看任务：`GET /api/v1/listing-drafts/{task_id}`；
 - 查看多轮版本：`GET /api/v1/listing-drafts/{task_id}/versions` 返回全部不可变版本和每版关联事件；`GET /api/v1/listing-drafts/{task_id}/versions/{version}` 读取指定版本用于字段对照。历史 GET 接口只读；需恢复时使用下面的独立动作追加新版本。
 - 恢复历史版本为新稿：`POST /api/v1/listing-drafts/{task_id}/versions/{version}/restore`，提交至少两个字符的 `reason`。仅待审核任务可恢复，来源不能是当前版本；服务追加下一版、重新运行当前规则并记录来源版本/原因/操作人，不覆盖旧稿。已批准或已退回任务需先走各自允许流程，且已批准定稿不能直接恢复。
+- 负责人分配：`PUT /api/v1/listing-drafts/{task_id}/assignment`，提交 `assignee_user_id`（`null` 表示取消）和可选说明。管理员可分配/改派/取消，审核员只能认领自己或释放自己；队列 `assignment=mine|unassigned` 可筛“我的待办/未分配”。操作写入审核事件和统一审计。
 - 保存修改：`PATCH /api/v1/listing-drafts/{task_id}`，提交 `editor_name` 和完整 `draft`；
 - 通过或退回：`POST /api/v1/listing-drafts/{task_id}/review`，提交 `action`（`approve`/`return`）、`reviewer_name`、`comment`。退回时 `comment` 必填。
 - 重新打开退回任务：`POST /api/v1/listing-drafts/{task_id}/reopen`，提交至少两个字符的 `reason`。只有 `returned` 状态可重开；任务回到待审核队列，当前版本不变，原退回意见仍保留，操作人来自认证会话。
@@ -154,7 +155,7 @@ uv run --frozen pyright
 uv run --frozen pytest
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `75 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `76 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
 
 ### 5.2 前端
 
@@ -165,7 +166,7 @@ npm test
 npm run build
 ```
 
-截至本手册更新时，前端应得到 TypeScript 通过、Vitest `52 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `54 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
 
 ## 6. 数据位置、备份与恢复
 
