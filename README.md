@@ -70,6 +70,7 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 | `GET /api/v1/listing-drafts/{task_id}/versions` | 查看全部不可变草稿版本及每版关联的修改、审核和重开事件 |
 | `GET /api/v1/listing-drafts/{task_id}/versions/{version}` | 读取指定历史版本的草稿、事实和检查报告用于对照 |
 | `POST /api/v1/listing-drafts/{task_id}/versions/{version}/restore` | 填写原因，把历史版本恢复成新的待审核草稿版本 |
+| `PUT /api/v1/listing-drafts/{task_id}/assignment` | 管理员分配/改派/取消负责人；审核员只能认领或释放自己 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 提交 `editor_name` 和完整 `draft`，保存人工修改并追加版本 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 提交 `approve` 或 `return`、`reviewer_name`、`comment`；退回必须填写原因 |
 | `POST /api/v1/listing-drafts/{task_id}/reopen` | 填写原因，把已退回任务重新放回待审核队列并继续修订 |
@@ -86,6 +87,8 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 已批准定稿可以在工作台下载 JSON 或 CSV。JSON 使用带 `export_schema_version: 1` 的稳定白名单结构；CSV 使用 UTF-8 BOM 中文表头和公式注入保护。文件只包含定稿标题、卖点、描述、搜索词、属性及必要审核元信息，不包含供应商原文、内部事实引用、版本或操作历史。待审核、已退回和定稿版本不一致的任务返回 409；导出不会修改任务，也不会写入任何外部平台。设计见 [ADR 0010](docs/adr/0010-approved-listing-export.md)。
 
 “已通过”队列支持跨页勾选多个定稿，再生成一份批量 CSV（每个商品一行）或 JSON（`item_count` 加 `items`）。后端按请求顺序校验并导出 1 至 100 个任务；混入未批准、不存在或重复编号时整批拒绝，不会悄悄生成缺行的半份交接文件。批量格式复用单任务的白名单与 CSV 公式保护，不增加外部平台动作。
+
+待审核和已退回任务支持负责人分配：管理员可从启用中的管理员/审核员里分配、改派或取消；审核员只能认领未分配任务给自己，或释放自己负责的任务，不能抢占他人任务。队列可按“我的待办/未分配/全部负责人”筛选，任务卡与详情显示负责人，分配事件进入操作历史和统一审计。已批准定稿不能改派。
 
 阻断问题未处理时后端拒绝通过；处理结论必须填写理由并记录当前草稿版本、可信操作人和时间。重新保存草稿时，仍然存在且编号不变的问题继承处理结论，被修改掉的问题自然消失。警告问题不会单独阻断通过，但审核人仍可明确记录接受风险或不适用。
 
@@ -203,6 +206,7 @@ uv run pytest tests/test_postgres_integration.py
 - 保存修改、通过形成内部定稿、退回修改、填写原因重新打开修订和查看每轮审核记录；
 - 下载已批准定稿的 JSON/CSV 交接文件；
 - 在已通过队列跨页选择多个定稿并批量导出 CSV/JSON；
+- 认领自己的审核任务、管理员分配/改派负责人，并按“我的待办”筛选；
 - 查看 AI 原始草稿、当前版本、操作人和完整操作历史；
 - 查看多轮修订时间线，并选择任意两个版本按字段对照；
 - 待审核阶段可填写原因把历史版本恢复为新草稿版本，旧版本和事件保持不可变；
