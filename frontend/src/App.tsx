@@ -22,6 +22,7 @@ import {
   submitListingReview,
 } from "./api";
 import NewTaskDialog from "./components/NewTaskDialog";
+import BatchTaskDialog from "./components/BatchTaskDialog";
 import AuditCenter from "./components/AuditCenter";
 import ExecutionCenter from "./components/ExecutionCenter";
 import OverviewPage from "./components/OverviewPage";
@@ -38,6 +39,7 @@ import ReviewWorkspace, { type ReviewBusyAction } from "./components/ReviewWorks
 import { formatSearchTerms, parseSearchTerms } from "./format";
 import type {
   CreateTaskInput,
+  BatchImportResponse,
   AuthSession,
   FeedbackSection,
   IssueAccuracyFeedbackRecord,
@@ -120,6 +122,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const [batchTaskOpen, setBatchTaskOpen] = useState(false);
 
   // 队列加载: 筛选条件或刷新标记变化时重新请求, 并在可能时保持当前选中任务.
   useEffect(() => {
@@ -709,6 +712,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
           onSelect={selectTask}
           onRefresh={refreshAll}
           onNewTask={openNewTask}
+          onBatchImport={() => setBatchTaskOpen(true)}
           onToggleExport={toggleExportSelection}
           onSelectPageForExport={selectPageForExport}
           onBatchExport={(format) => void handleBatchExport(format)}
@@ -781,6 +785,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
       </div> : <main className="execution-page"><ExecutionCenter operator={operator} onOperatorChange={() => undefined} /></main>}
 
       {newTaskOpen ? <NewTaskDialog onClose={() => setNewTaskOpen(false)} onCreate={handleCreate} /> : null}
+      {batchTaskOpen ? <BatchTaskDialog onClose={() => setBatchTaskOpen(false)} onComplete={(result: BatchImportResponse) => { setNotice(`批量导入完成：成功 ${result.created_count} 条，失败 ${result.failed_count} 条。`); setFilter("needs_review"); setQueuePage(0); setRefreshKey((value) => value + 1); }} /> : null}
     </div>
   );
 }

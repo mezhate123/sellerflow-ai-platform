@@ -11,10 +11,46 @@ from sellerflow.listing.models import (
     ListingDataSource,
     ListingDraft,
     ListingFact,
+    ListingSourceRequest,
     ProductSource,
     ReviewReport,
     TargetMarketplace,
 )
+
+
+class BatchListingCreateRequest(BaseModel):
+    """一次导入 1 至 50 个商品资料, 同批 SKU 不允许重复."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ListingSourceRequest] = Field(min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def validate_unique_skus(self) -> Self:
+        """同批重复 SKU 会让运营难以区分任务, 在调用模型前整体拒绝."""
+        skus = [item.sku.casefold() for item in self.items]
+        if len(skus) != len(set(skus)):
+            raise ValueError("批量导入中不能包含重复 SKU")
+        return self
+
+
+class BatchListingCreateResult(BaseModel):
+    """批量导入中一个商品的处理结果, 成功与失败可以同时存在."""
+
+    index: int
+    sku: str
+    status: Literal["created", "failed"]
+    task_id: str | None = None
+    error: str | None = None
+
+
+class BatchListingCreateResponse(BaseModel):
+    """按输入顺序返回每条结果和成功/失败数量, 不因单条失败回滚已完成任务."""
+
+    total: int
+    created_count: int
+    failed_count: int
+    results: list[BatchListingCreateResult]
 
 
 class ListingTaskStatus(StrEnum):

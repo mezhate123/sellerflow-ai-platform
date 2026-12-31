@@ -5,6 +5,8 @@ import type {
   AuditEventQuery,
   AuthSession,
   CreateTaskInput,
+  BatchImportItem,
+  BatchImportResponse,
   DraftEditRequest,
   ExecutionActionRequest,
   ExecutionDetail,
@@ -129,6 +131,14 @@ export function createListingTask(input: CreateTaskInput): Promise<ListingTaskDe
   return request<ListingTaskDetail>("/api/v1/listing-drafts", {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+/** 批量生成审核任务; 单条失败由 results 返回, 已成功任务不会回滚. */
+export function batchCreateListingTasks(items: BatchImportItem[]): Promise<BatchImportResponse> {
+  return request<BatchImportResponse>("/api/v1/listing-drafts/batch", {
+    method: "POST",
+    body: JSON.stringify({ items }),
   });
 }
 
