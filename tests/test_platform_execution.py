@@ -5,6 +5,8 @@ from typing import Any
 
 import httpx
 
+from sellerflow.auth.models import Role
+from sellerflow.auth.store import AuthStore
 from sellerflow.execution.errors import PlatformDefinitiveError, PlatformUnknownOutcomeError
 from sellerflow.execution.models import PlatformReceipt
 from sellerflow.execution.sandbox import SandboxPlatformAdapter
@@ -606,3 +608,366 @@ async def test_batch_skips_ambiguous_sku_and_preserves_manual_pause(tmp_path: Pa
     )
     assert manual.json()["results"][0]["decision"] == "unchanged"
     assert manual.json()["results"][0]["execution_status"] == "paused"
+
+
+class FailOnceSubmitAdapter(SandboxPlatformAdapter):
+    """第一次明确拒绝提交且不产生副作用, 第二次才真正创建模拟商品."""
+
+    attempts = 0
+
+    async def submit_listing(self, *, operation_key: str, sku: str, title: str) -> PlatformReceipt:
+        """模拟平台瞬态拒绝, 用于验证同任务重试不会重复创建商品."""
+        self.attempts += 1
+        if self.attempts == 1:
+            raise PlatformDefinitiveError("平台临时校验失败")
+        return await super().submit_listing(operation_key=operation_key, sku=sku, title=title)
+
+
+async def test_failed_submission_retries_in_same_execution_with_audit(tmp_path: Path) -> None:
+    """明确失败的提交可在原任务内重试, 同幂等键重复请求不会再次调用平台."""
+    adapter = FailOnceSubmitAdapter()
+    app = build_app(tmp_path, adapter)
+    task_id = await approved_task(app)
+    failed = await request(
+        app,
+        "POST",
+        "/api/v1/executions/listings",
+        {"listing_task_id": task_id, "idempotency_key": "submit-failed", "actor": "运营"},
+    )
+    execution_id = failed.json()["id"]
+    assert failed.json()["status"] == "failed"
+    assert failed.json()["retryable_action"] == "submit_listing"
+    assert adapter.effect_count == 0
+
+    retry_payload = {
+        "idempotency_key": "submit-retry-1",
+        "actor": "运营",
+        "reason": "已确认平台未创建商品并修复临时校验条件",
+    }
+    retried = await request(app, "POST", f"/api/v1/executions/{execution_id}/retry", retry_payload)
+    assert retried.status_code == 200
+    assert retried.json()["id"] == execution_id
+    assert retried.json()["status"] == "active"
+    assert retried.json()["retryable_action"] is None
+    assert retried.json()["external_id"].startswith("sandbox-BTL-EXEC-001-")
+    assert [action["status"] for action in retried.json()["actions"]] == [
+        "failed",
+        "succeeded",
+    ]
+    assert adapter.effect_count == 1
+    retry_event = next(
+        event for event in retried.json()["events"] if event["event_type"] == "retry_requested"
+    )
+    assert "重试失败的提交动作" in retry_event["detail"]
+    assert "已确认平台未创建商品" in retry_event["detail"]
+
+    replay = await request(app, "POST", f"/api/v1/executions/{execution_id}/retry", retry_payload)
+    assert replay.status_code == 200
+    assert len(replay.json()["actions"]) == 2
+    assert adapter.effect_count == 1
+    invalid_reason = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/retry",
+        {"idempotency_key": "submit-retry-short", "actor": "运营", "reason": "短"},
+    )
+    assert invalid_reason.status_code == 422
+    not_retryable = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/retry",
+        {
+            "idempotency_key": "submit-retry-after-success",
+            "actor": "运营",
+            "reason": "成功任务不应再次重试",
+        },
+    )
+    assert not_retryable.status_code == 409
+
+    audit = await request(
+        app,
+        "GET",
+        "/api/v1/audit-events",
+        params={"event_type": "retry_requested"},
+    )
+    assert audit.json()["total"] == 1
+    assert audit.json()["items"][0]["summary"] == "重试明确失败的平台动作"
+    assert audit.json()["items"][0]["actor"] == "运营"
+
+
+async def test_old_failed_submission_cannot_retry_after_replacement_execution(
+    tmp_path: Path,
+) -> None:
+    """失败任务之后又创建了新的有效执行时, 重试旧任务必须被拒绝以防重复商品."""
+    adapter = FailOnceSubmitAdapter()
+    app = build_app(tmp_path, adapter)
+    task_id = await approved_task(app)
+    old = await request(
+        app,
+        "POST",
+        "/api/v1/executions/listings",
+        {"listing_task_id": task_id, "idempotency_key": "old-failed", "actor": "运营"},
+    )
+    replacement = await request(
+        app,
+        "POST",
+        "/api/v1/executions/listings",
+        {"listing_task_id": task_id, "idempotency_key": "new-attempt", "actor": "运营"},
+    )
+    assert replacement.json()["status"] == "active"
+    rejected = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{old.json()['id']}/retry",
+        {
+            "idempotency_key": "late-retry",
+            "actor": "运营",
+            "reason": "旧任务不能与新的有效执行重复",
+        },
+    )
+    assert rejected.status_code == 409
+    assert "其他有效执行" in rejected.json()["detail"]
+    assert adapter.effect_count == 1
+
+
+class FailOncePauseAdapter(SandboxPlatformAdapter):
+    """第一次明确拒绝暂停, 第二次允许暂停成功."""
+
+    pause_attempts = 0
+
+    async def pause_listing(self, external_id: str) -> PlatformReceipt:
+        """模拟暂停校验条件已恢复后再次执行."""
+        self.pause_attempts += 1
+        if self.pause_attempts == 1:
+            raise PlatformDefinitiveError("暂停条件暂不满足")
+        return await super().pause_listing(external_id)
+
+
+async def test_failed_pause_retries_as_new_action_and_keeps_original(tmp_path: Path) -> None:
+    """暂停明确失败后保留 active 和失败动作, 重试成功追加第二条暂停动作."""
+    adapter = FailOncePauseAdapter()
+    app = build_app(tmp_path, adapter)
+    execution_id = await active_execution(app)
+    failed = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/pause",
+        {"idempotency_key": "pause-failed", "actor": "运营"},
+    )
+    assert failed.json()["status"] == "active"
+    assert failed.json()["retryable_action"] == "pause_listing"
+    assert failed.json()["actions"][-1]["status"] == "failed"
+
+    retried = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/retry",
+        {
+            "idempotency_key": "pause-retry",
+            "actor": "主管",
+            "reason": "平台暂停条件已恢复",
+        },
+    )
+    assert retried.status_code == 200
+    assert retried.json()["status"] == "paused"
+    assert retried.json()["retryable_action"] is None
+    assert [action["status"] for action in retried.json()["actions"][-2:]] == [
+        "failed",
+        "succeeded",
+    ]
+    assert adapter.effect_count == 2
+    retry_event = next(
+        event for event in retried.json()["events"] if event["event_type"] == "retry_requested"
+    )
+    assert "重试失败的暂停动作" in retry_event["detail"]
+
+
+async def test_repeated_definitive_failure_keeps_retry_available(tmp_path: Path) -> None:
+    """重试仍被平台明确拒绝时保持 active, 保留两次失败动作并允许继续修复后重试."""
+    adapter = RejectPauseAdapter()
+    app = build_app(tmp_path, adapter)
+    execution_id = await active_execution(app)
+    await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/pause",
+        {"idempotency_key": "pause-reject-first", "actor": "运营"},
+    )
+    again = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/retry",
+        {
+            "idempotency_key": "pause-reject-retry",
+            "actor": "主管",
+            "reason": "再次核对平台条件后尝试暂停",
+        },
+    )
+    assert again.status_code == 200
+    assert again.json()["status"] == "active"
+    assert again.json()["retryable_action"] == "pause_listing"
+    assert again.json()["last_error"] == "商品状态不允许暂停"
+    assert [action["status"] for action in again.json()["actions"][-2:]] == [
+        "failed",
+        "failed",
+    ]
+    # 第一次提交创建一个商品, 两次被明确拒绝的暂停都没有产生平台效果.
+    assert adapter.effect_count == 1
+
+
+async def test_unknown_pause_cannot_skip_reconciliation(tmp_path: Path) -> None:
+    """暂停结果未知时必须先对账, 重试接口返回 409 且不追加平台效果."""
+    adapter = AmbiguousPauseAdapter()
+    app = build_app(tmp_path, adapter)
+    execution_id = await active_execution(app)
+    uncertain = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/pause",
+        {"idempotency_key": "pause-unknown-guard", "actor": "运营"},
+    )
+    assert uncertain.json()["status"] == "reconciling"
+    assert uncertain.json()["retryable_action"] is None
+    effects_before = adapter.effect_count
+
+    refused = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/retry",
+        {
+            "idempotency_key": "unsafe-retry",
+            "actor": "运营",
+            "reason": "不能绕过未知结果对账",
+        },
+    )
+    assert refused.status_code == 409
+    assert "先对账" in refused.json()["detail"]
+    assert adapter.effect_count == effects_before
+
+
+class FailOnceResumeAdapter(SandboxPlatformAdapter):
+    """第一次明确拒绝恢复, 第二次允许恢复成功."""
+
+    resume_attempts = 0
+
+    async def resume_listing(self, external_id: str) -> PlatformReceipt:
+        """模拟恢复请求的瞬态拒绝."""
+        self.resume_attempts += 1
+        if self.resume_attempts == 1:
+            raise PlatformDefinitiveError("平台暂不允许恢复")
+        return await super().resume_listing(external_id)
+
+
+async def test_failed_resume_retries_without_repeating_pause(tmp_path: Path) -> None:
+    """恢复明确失败后保持 paused, 重试只追加恢复动作并最终读回 active."""
+    adapter = FailOnceResumeAdapter()
+    app = build_app(tmp_path, adapter)
+    execution_id = await active_execution(app)
+    await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/pause",
+        {"idempotency_key": "pause-before-resume", "actor": "运营"},
+    )
+    failed = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/resume",
+        {"idempotency_key": "resume-failed", "actor": "运营"},
+    )
+    assert failed.json()["status"] == "paused"
+    assert failed.json()["retryable_action"] == "resume_listing"
+    effects_before_retry = adapter.effect_count
+
+    retried = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{execution_id}/retry",
+        {
+            "idempotency_key": "resume-retry",
+            "actor": "主管",
+            "reason": "平台恢复限制已解除",
+        },
+    )
+    assert retried.json()["status"] == "active"
+    assert retried.json()["retryable_action"] is None
+    assert retried.json()["actions"][-1]["action_type"] == "resume_listing"
+    assert retried.json()["actions"][-1]["status"] == "succeeded"
+    assert adapter.effect_count == effects_before_retry + 1
+
+
+async def test_retry_requires_execution_permission_and_uses_trusted_actor(tmp_path: Path) -> None:
+    """审计员只能读执行任务, 运营角色可重试且服务端用登录身份覆盖伪造操作人."""
+    database = tmp_path / "execution-retry-auth.db"
+    task_store = ReviewTaskStore(database)
+    execution_store = ExecutionStore(database)
+    adapter = FailOnceSubmitAdapter()
+    setup_app = create_app(
+        generator=FakeGenerator(),
+        task_store=task_store,
+        execution_store=execution_store,
+        platform_adapter=adapter,
+        auth_enabled=False,
+    )
+    task_id = await approved_task(setup_app)
+    failed = await request(
+        setup_app,
+        "POST",
+        "/api/v1/executions/listings",
+        {
+            "listing_task_id": task_id,
+            "idempotency_key": "submit-auth-failed",
+            "actor": "准备任务",
+        },
+    )
+    execution_id = failed.json()["id"]
+
+    auth = AuthStore(database)
+    auth.create_user("retry-operator", "库存运营", "correct-horse-battery", Role.OPERATOR)
+    auth.create_user("retry-auditor", "只读审计", "correct-horse-battery", Role.AUDITOR)
+    app = create_app(
+        generator=FakeGenerator(),
+        task_store=task_store,
+        execution_store=execution_store,
+        platform_adapter=adapter,
+        auth_enabled=True,
+    )
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as auditor,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as operator,
+    ):
+        auditor_login = await auditor.post(
+            "/api/v1/auth/login",
+            json={"username": "retry-auditor", "password": "correct-horse-battery"},
+        )
+        operator_login = await operator.post(
+            "/api/v1/auth/login",
+            json={"username": "retry-operator", "password": "correct-horse-battery"},
+        )
+        payload = {
+            "idempotency_key": "auth-retry-key",
+            "actor": "伪造管理员",
+            "reason": "运营确认提交失败没有平台副作用",
+        }
+        forbidden = await auditor.post(
+            f"/api/v1/executions/{execution_id}/retry",
+            json=payload,
+            headers={"X-CSRF-Token": auditor_login.json()["csrf_token"]},
+        )
+        assert forbidden.status_code == 403
+        retried = await operator.post(
+            f"/api/v1/executions/{execution_id}/retry",
+            json=payload,
+            headers={"X-CSRF-Token": operator_login.json()["csrf_token"]},
+        )
+        assert retried.status_code == 200
+        assert retried.json()["status"] == "active"
+        assert retried.json()["actions"][-1]["actor"] == "库存运营 (retry-operator)"
+        retry_event = next(
+            event for event in retried.json()["events"] if event["event_type"] == "retry_requested"
+        )
+        assert retry_event["actor"] == "库存运营 (retry-operator)"

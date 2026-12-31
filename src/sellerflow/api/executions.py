@@ -19,6 +19,7 @@ from sellerflow.execution.models import (
     InventoryBatchRequest,
     InventoryBatchResponse,
     InventoryUpdateRequest,
+    RetryExecutionRequest,
     SubmitListingRequest,
 )
 from sellerflow.execution.service import PlatformExecutionService
@@ -108,6 +109,20 @@ def create_execution_router(service: PlatformExecutionService, access: AccessCon
         """读回平台真实状态, 不盲目重试结果未知的外部写入."""
         trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
         return await _run_action(service.reconcile(execution_id, trusted_request))
+
+    @router.post(
+        "/{execution_id}/retry",
+        response_model=ExecutionDetail,
+        summary="重试已确认没有平台副作用的失败动作",
+    )
+    async def retry_failed_execution(
+        execution_id: str,
+        request: RetryExecutionRequest,
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_WRITE))],
+    ) -> ExecutionDetail:
+        """追加新的幂等动作和原因; 未知结果、正常动作及已有替代执行会被拒绝."""
+        trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
+        return await _run_action(service.retry_failed_action(execution_id, trusted_request))
 
     @router.post(
         "/{execution_id}/inventory",

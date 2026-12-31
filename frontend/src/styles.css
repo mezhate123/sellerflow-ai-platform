@@ -2271,6 +2271,16 @@ button:disabled {
 .rule-feedback-pagination { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 8px; color: #64748b; font-size: 12px; }
 @media (max-width: 900px) { .rule-feedback-page { padding: 14px; } .rule-feedback-summary { grid-template-columns: repeat(3, 1fr); } .rule-feedback-summary p { grid-column: 1 / -1; } .rule-feedback-hero, .rule-feedback-card > header, .rule-feedback-toolbar { align-items: flex-start; flex-direction: column; } }
 
+/* 明确失败的平台动作: 只有服务端确认无副作用时才显示原因表单, 未知结果继续走对账. */
+.execution-retry-panel { display: grid; gap: 12px; padding: 16px; margin-top: 14px; background: #fffbeb; border: 1px solid #fcd34d; border-left: 4px solid #d97706; border-radius: 12px; }
+.execution-retry-panel h3 { margin: 3px 0 6px; color: #78350f; font-size: 16px; }
+.execution-retry-panel p { margin: 0; color: #92400e; font-size: 12px; line-height: 1.65; }
+.execution-retry-panel label { display: flex; flex-direction: column; gap: 6px; color: #78350f; font-size: 11px; font-weight: 800; }
+.execution-retry-panel textarea { box-sizing: border-box; width: 100%; padding: 9px 10px; color: #0f172a; font: inherit; line-height: 1.5; background: #fff; border: 1px solid #fbbf24; border-radius: 9px; resize: vertical; }
+.execution-retry-panel textarea:focus { border-color: #d97706; outline: none; box-shadow: 0 0 0 3px rgb(217 119 6 / 15%); }
+.execution-retry-panel > button { width: fit-content; min-width: 160px; }
+@media (max-width: 760px) { .execution-retry-panel > button { width: 100%; } }
+
 /* 批量 sandbox 提交: 候选选择、逐项状态与小批次停止. */
 .batch-submit-panel {
   display: grid;

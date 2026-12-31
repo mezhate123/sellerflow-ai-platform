@@ -215,6 +215,7 @@ export function executionEventLabel(eventType: string): string {
     reconciliation_started: "开始读回平台状态",
     reconciliation_completed: "对账完成",
     reconciliation_deferred: "暂时无法读回, 继续待对账",
+    retry_requested: "确认无副作用后发起重试",
     inventory_reported: "库存已上报并按规则评估",
   };
   return labels[eventType] ?? eventType;

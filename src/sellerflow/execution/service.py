@@ -10,6 +10,7 @@ from sellerflow.execution.errors import (
     PlatformDefinitiveError,
 )
 from sellerflow.execution.models import (
+    ExecutionActionRecord,
     ExecutionActionRequest,
     ExecutionActionStatus,
     ExecutionActionType,
@@ -20,6 +21,7 @@ from sellerflow.execution.models import (
     InventoryBatchResponse,
     InventoryBatchResult,
     InventoryUpdateRequest,
+    RetryExecutionRequest,
     SubmitListingRequest,
 )
 from sellerflow.execution.sandbox import PlatformAdapter
@@ -289,6 +291,17 @@ class PlatformExecutionService:
         self, execution_id: str, request: ExecutionActionRequest
     ) -> ExecutionDetail:
         """暂停已上架商品; 已暂停时直接返回幂等结果."""
+        return await self._pause_listing(execution_id, request)
+
+    async def _pause_listing(
+        self,
+        execution_id: str,
+        request: ExecutionActionRequest,
+        *,
+        retry_of: str | None = None,
+        retry_reason: str | None = None,
+    ) -> ExecutionDetail:
+        """执行暂停; 显式重试时把原动作和原因写入请求事件."""
         existing = self._idempotent_result(execution_id, ExecutionActionType.PAUSE, request)
         if existing is not None:
             return existing
@@ -296,6 +309,12 @@ class PlatformExecutionService:
         if detail.status == ExecutionStatus.PAUSED:
             return detail
         external_id = self._require_external_id(detail)
+        event_type = "retry_requested" if retry_of is not None else "pause_requested"
+        request_detail = (
+            f"重试失败的暂停动作 {retry_of[:8]}: {retry_reason}"
+            if retry_of is not None
+            else "运营请求暂停平台商品"
+        )
         action_id = self._store.begin_action(
             execution_id=execution_id,
             action_type=ExecutionActionType.PAUSE,
@@ -303,8 +322,8 @@ class PlatformExecutionService:
             actor=request.actor,
             allowed_status=ExecutionStatus.ACTIVE,
             next_status=ExecutionStatus.PAUSING,
-            event_type="pause_requested",
-            detail="运营请求暂停平台商品",
+            event_type=event_type,
+            detail=request_detail,
         )
         try:
             receipt = await self._adapter.pause_listing(external_id)
@@ -344,6 +363,17 @@ class PlatformExecutionService:
         self, execution_id: str, request: ExecutionActionRequest
     ) -> ExecutionDetail:
         """恢复已暂停商品; 已 active 时直接返回幂等结果."""
+        return await self._resume_listing(execution_id, request)
+
+    async def _resume_listing(
+        self,
+        execution_id: str,
+        request: ExecutionActionRequest,
+        *,
+        retry_of: str | None = None,
+        retry_reason: str | None = None,
+    ) -> ExecutionDetail:
+        """执行恢复; 显式重试时保留新动作且不覆盖原失败记录."""
         existing = self._idempotent_result(execution_id, ExecutionActionType.RESUME, request)
         if existing is not None:
             return existing
@@ -351,6 +381,12 @@ class PlatformExecutionService:
         if detail.status == ExecutionStatus.ACTIVE:
             return detail
         external_id = self._require_external_id(detail)
+        event_type = "retry_requested" if retry_of is not None else "resume_requested"
+        request_detail = (
+            f"重试失败的恢复动作 {retry_of[:8]}: {retry_reason}"
+            if retry_of is not None
+            else "运营请求恢复平台商品"
+        )
         action_id = self._store.begin_action(
             execution_id=execution_id,
             action_type=ExecutionActionType.RESUME,
@@ -358,8 +394,8 @@ class PlatformExecutionService:
             actor=request.actor,
             allowed_status=ExecutionStatus.PAUSED,
             next_status=ExecutionStatus.RESUMING,
-            event_type="resume_requested",
-            detail="运营请求恢复平台商品",
+            event_type=event_type,
+            detail=request_detail,
         )
         try:
             receipt = await self._adapter.resume_listing(external_id)
@@ -398,6 +434,132 @@ class PlatformExecutionService:
         # 在统一出口清除标记, 避免人工恢复后页面仍把已可售商品统计为自动暂停.
         self._store.mark_paused_by_inventory(execution_id, False)
         return self._store.get_execution(resumed.id)
+
+    async def retry_failed_action(
+        self, execution_id: str, request: RetryExecutionRequest
+    ) -> ExecutionDetail:
+        """只重试平台已明确拒绝且无副作用的动作; 未知结果必须先对账.
+
+        新的尝试追加动作和 retry_requested 审计, 原失败动作保持不变. 同一幂等键
+        重复请求直接返回当前执行结果, 不会再次调用平台.
+        """
+        identity = self._store.get_action_identity(request.idempotency_key)
+        if identity is not None:
+            existing_execution_id, _ = identity
+            if existing_execution_id != execution_id:
+                raise IdempotencyConflictError("幂等键已用于其他执行任务或动作")
+            return self._store.get_execution(execution_id)
+
+        detail = self._store.get_execution(execution_id)
+        retryable_action = detail.retryable_action
+        if retryable_action is None:
+            raise InvalidExecutionStateError("当前没有可重试的明确失败动作; 结果未知时必须先对账")
+        retried = self._retried_action_record(detail, retryable_action)
+        if retryable_action is ExecutionActionType.SUBMIT:
+            return await self._retry_submission(detail, retried, request)
+        action_request = ExecutionActionRequest(
+            idempotency_key=request.idempotency_key,
+            actor=request.actor,
+        )
+        if retryable_action is ExecutionActionType.PAUSE:
+            return await self._pause_listing(
+                execution_id,
+                action_request,
+                retry_of=retried.id,
+                retry_reason=request.reason,
+            )
+        if retryable_action is ExecutionActionType.RESUME:
+            return await self._resume_listing(
+                execution_id,
+                action_request,
+                retry_of=retried.id,
+                retry_reason=request.reason,
+            )
+        # 可重试类型只可能来自上面的白名单; 防御未来新增类型时绕过边界.
+        raise InvalidExecutionStateError("该动作类型不允许直接重试")
+
+    @staticmethod
+    def _retried_action_record(
+        detail: ExecutionDetail, retryable_action: ExecutionActionType
+    ) -> ExecutionActionRecord:
+        """找回本次要重试的原动作; 正常动作或未知结果不会进入这里."""
+        for action in reversed(detail.actions):
+            if action.action_type is not retryable_action:
+                continue
+            if retryable_action is ExecutionActionType.SUBMIT:
+                if action.status in {
+                    ExecutionActionStatus.FAILED,
+                    ExecutionActionStatus.UNKNOWN,
+                }:
+                    return action
+            elif action.status is ExecutionActionStatus.FAILED:
+                return action
+        raise InvalidExecutionStateError("找不到对应的已确认失败动作, 请刷新后重试")
+
+    async def _retry_submission(
+        self,
+        detail: ExecutionDetail,
+        retried: ExecutionActionRecord,
+        request: RetryExecutionRequest,
+    ) -> ExecutionDetail:
+        """在同一个执行任务中重新提交; 仅允许原定稿仍有效且没有其他有效执行时重试."""
+        if self._store.has_other_effective_execution(detail.id, detail.listing_task_id):
+            raise InvalidExecutionStateError("该定稿已有其他有效执行任务, 不能重试旧失败任务")
+        task = self._tasks.get_task(detail.listing_task_id)
+        if (
+            task.status != ListingTaskStatus.APPROVED
+            or task.approved_version != detail.listing_version
+        ):
+            raise InvalidExecutionStateError("原定稿已不再处于可提交的批准版本")
+
+        action_id = self._store.begin_action(
+            execution_id=detail.id,
+            action_type=ExecutionActionType.SUBMIT,
+            idempotency_key=request.idempotency_key,
+            actor=request.actor,
+            allowed_status=ExecutionStatus.FAILED,
+            next_status=ExecutionStatus.SUBMITTING,
+            event_type="retry_requested",
+            detail=f"重试失败的提交动作 {retried.id[:8]}: {request.reason}",
+        )
+        try:
+            receipt = await self._adapter.submit_listing(
+                operation_key=detail.id,
+                sku=detail.sku,
+                title=task.draft.title.text,
+            )
+        except PlatformDefinitiveError as exc:
+            return self._store.finish_action(
+                execution_id=detail.id,
+                action_id=action_id,
+                status=ExecutionStatus.FAILED,
+                action_status=ExecutionActionStatus.FAILED,
+                event_type="submission_failed",
+                actor=request.actor,
+                detail=f"重试提交仍被平台明确拒绝: {exc}",
+                last_error=str(exc),
+            )
+        except Exception:
+            return self._store.finish_action(
+                execution_id=detail.id,
+                action_id=action_id,
+                status=ExecutionStatus.RECONCILING,
+                action_status=ExecutionActionStatus.UNKNOWN,
+                event_type="submission_unknown",
+                actor=request.actor,
+                detail="重试提交结果未知, 等待对账后再决定是否继续",
+                last_error="平台响应超时或连接中断, 结果待对账",
+            )
+        return self._store.finish_action(
+            execution_id=detail.id,
+            action_id=action_id,
+            status=ExecutionStatus.ACTIVE,
+            action_status=ExecutionActionStatus.SUCCEEDED,
+            event_type="submission_confirmed",
+            actor=request.actor,
+            detail=f"重试提交成功, 平台已确认 active, 外部编号 {receipt.external_id}",
+            external_id=receipt.external_id,
+        )
 
     async def reconcile(
         self, execution_id: str, request: ExecutionActionRequest
