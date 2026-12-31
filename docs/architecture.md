@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - React + TypeScript 运营审核工作台；
-- 后端 75 个常规测试、前端 52 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 76 个常规测试、前端 54 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -106,7 +106,7 @@ flowchart LR
 
 开发测试未配置 PostgreSQL URL 时使用 `data/sellerflow.db`，可通过 `SELLERFLOW_DATABASE_PATH` 修改；当前本机业务库通过 `SELLERFLOW_DATABASE_URL` 使用 PostgreSQL，两种目标共用同一组领域表定义，PostgreSQL 结构由 Alembic 管理。
 
-- `listing_tasks`：任务主表，保存 SKU、商品名称、站点、原始资料、数据来源、真实试用批次、当前状态、生成模型、当前版本、通过版本、审核人、审核时间、审核意见和创建/更新时间。
+- `listing_tasks`：任务主表，保存 SKU、商品名称、站点、原始资料、数据来源、真实试用批次、当前负责人及分配时间/操作人、当前状态、生成模型、当前版本、通过版本、审核人、审核时间、审核意见和创建/更新时间。
 - `listing_task_versions`：不可变版本表。版本 1 永远是 AI 原稿；每次人工保存追加新的 `human` 版本；每版保存事实、草稿、检查报告、作者类型、作者和创建时间。
 - `listing_task_events`：操作事件表，记录 `created`、`draft_edited`、`approved`、`returned` 或 `reopened`，以及操作人、版本、时间和附加详情。
 - `listing_task_issue_resolutions`：保存审核人接受风险或判为不适用的结论，使未处理的阻断问题不能直接通过。
@@ -193,6 +193,7 @@ stateDiagram-v2
 | `GET /api/v1/listing-drafts/{task_id}/versions` | 200，全部不可变版本及按版本归类的操作事件 | 404 任务不存在 |
 | `GET /api/v1/listing-drafts/{task_id}/versions/{version}` | 200，指定版本的草稿、事实和检查报告 | 404 任务或版本不存在；422 版本号无效 |
 | `POST /api/v1/listing-drafts/{task_id}/versions/{version}/restore` | 200，追加新版本并返回更新后的任务详情 | 404 任务或版本不存在；409 非待审核或来源为当前版本；422 原因/引用无效 |
+| `PUT /api/v1/listing-drafts/{task_id}/assignment` | 200，更新负责人并追加 assigned/unassigned 事件 | 404 任务/账号不存在；403 越权认领；409 已批准或负责人未变化 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 200，更新后的任务详情 | 404；409 已关闭；422 草稿或事实引用无效 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 200，通过或退回后的任务详情 | 404；409 重复审核；422 退回原因缺失 |
 | `POST /api/v1/listing-drafts/{task_id}/reopen` | 200，重开后的待审核任务详情 | 404；409 任务不是已退回状态；422 原因无效 |
