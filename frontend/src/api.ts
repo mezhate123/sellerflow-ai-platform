@@ -266,6 +266,46 @@ export async function exportApprovedListing(
   return { blob: await response.blob(), filename };
 }
 
+/** 批量下载多个已批准定稿; POST 只携带选择列表, 后端不修改任务. */
+export async function exportApprovedListings(
+  taskIds: string[],
+  format: ListingExportFormat,
+): Promise<ListingExportDownload> {
+  const headers = new Headers({ "Content-Type": "application/json; charset=utf-8" });
+  if (csrfToken !== null) {
+    headers.set("X-CSRF-Token", csrfToken);
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/v1/listing-drafts/batch-export`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ task_ids: taskIds, export_format: format }),
+    });
+  } catch {
+    throw new ApiError(0, "无法连接后端服务, 请确认 FastAPI 已启动");
+  }
+  if (!response.ok) {
+    const rawBody = await response.text();
+    let payload: unknown = null;
+    try {
+      payload = JSON.parse(rawBody) as unknown;
+    } catch {
+      // 非 JSON 错误正文只回退到含状态码的统一提示.
+      payload = null;
+    }
+    throw new ApiError(
+      response.status,
+      extractErrorDetail(payload, `批量定稿导出失败 (HTTP ${response.status})`),
+    );
+  }
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const fallbackExtension = format === "json" ? "json" : "csv";
+  const filename =
+    /filename="([^"]+)"/.exec(disposition)?.[1] ?? `sellerflow-listings.${fallbackExtension}`;
+  return { blob: await response.blob(), filename };
+}
+
 /** 把 unknown 异常转换为页面可以显示的中文消息. */
 export function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "操作失败, 请稍后重试";

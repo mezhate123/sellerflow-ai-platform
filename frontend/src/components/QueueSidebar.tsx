@@ -53,6 +53,12 @@ interface QueueSidebarProps {
   pageSize: number;
   /** 当前已经应用的组合条件. */
   controls: TaskQueueControls;
+  /** 已选择用于批量交接的已批准任务编号. */
+  selectedForExport: ReadonlySet<string>;
+  /** 正在生成批量定稿文件. */
+  exporting: boolean;
+  /** 批量导出失败时的中文错误. */
+  exportError: string | null;
   /** 切换状态筛选. */
   onFilterChange: (filter: TaskFilter) => void;
   /** 应用新的组合筛选或排序条件. */
@@ -65,6 +71,12 @@ interface QueueSidebarProps {
   onRefresh: () => void;
   /** 打开新建任务窗口. */
   onNewTask: () => void;
+  /** 勾选或取消一个已批准任务. */
+  onToggleExport: (taskId: string) => void;
+  /** 选择或取消当前页全部可见的已批准任务. */
+  onSelectPageForExport: (taskIds: string[], selected: boolean) => void;
+  /** 下载所选定稿的 CSV 或 JSON 批量文件. */
+  onBatchExport: (format: "csv" | "json") => void;
 }
 
 const FILTERS: Array<{ value: TaskFilter; label: string }> = [
@@ -85,12 +97,18 @@ export default function QueueSidebar({
   page,
   pageSize,
   controls,
+  selectedForExport,
+  exporting,
+  exportError,
   onFilterChange,
   onControlsChange,
   onPageChange,
   onSelect,
   onRefresh,
   onNewTask,
+  onToggleExport,
+  onSelectPageForExport,
+  onBatchExport,
 }: QueueSidebarProps) {
   const [searchDraft, setSearchDraft] = useState(controls.q);
 
@@ -104,6 +122,10 @@ export default function QueueSidebar({
   const advancedActive = Boolean(
     controls.q || controls.dataSource || controls.risk !== "any" || controls.missing !== "any" || controls.sort !== "updated_desc",
   );
+  const exportSelectable = filter === "approved";
+  const pageIds = tasks.map((task) => task.id);
+  const visibleSelected = pageIds.filter((taskId) => selectedForExport.has(taskId)).length;
+  const allVisibleSelected = tasks.length > 0 && visibleSelected === tasks.length;
 
   /** 应用搜索表单, 空字符串表示清除文本条件. */
   function submitSearch(event: FormEvent<HTMLFormElement>) {
@@ -224,6 +246,31 @@ export default function QueueSidebar({
         </button>
       </div>
 
+      {exportSelectable ? (
+        <div className="batch-export-bar" aria-label="已批准定稿批量交接">
+          <div>
+            <strong>已选 {selectedForExport.size} 个定稿</strong>
+            <button
+              className="text-button"
+              type="button"
+              onClick={() => onSelectPageForExport(pageIds, !allVisibleSelected)}
+              disabled={loading || exporting || tasks.length === 0}
+            >
+              {allVisibleSelected ? "取消本页" : "选择本页"}
+            </button>
+          </div>
+          <div className="batch-export-actions">
+            <button className="secondary-button" type="button" onClick={() => onBatchExport("csv")} disabled={selectedForExport.size === 0 || exporting}>
+              {exporting ? "生成中…" : "批量 CSV"}
+            </button>
+            <button className="secondary-button" type="button" onClick={() => onBatchExport("json")} disabled={selectedForExport.size === 0 || exporting}>
+              批量 JSON
+            </button>
+          </div>
+          {exportError ? <div className="action-error" role="alert">{exportError}</div> : null}
+        </div>
+      ) : null}
+
       <div className="queue-list" aria-live="polite">
         {error ? (
           <div className="inline-error">
@@ -245,13 +292,24 @@ export default function QueueSidebar({
         {tasks.map((task) => {
           const isSelected = task.id === selectedId;
           return (
-            <button
-              key={task.id}
-              type="button"
-              className={isSelected ? "task-card selected" : "task-card"}
-              aria-current={isSelected ? "true" : undefined}
-              onClick={() => onSelect(task.id)}
-            >
+            <div className={`task-card-shell${exportSelectable ? " selectable" : ""}`} key={task.id}>
+              {exportSelectable ? (
+                <label className="task-export-check" title="选择用于批量交接">
+                  <input
+                    type="checkbox"
+                    aria-label={`选择批量导出 ${task.id.slice(0, 8)}`}
+                    checked={selectedForExport.has(task.id)}
+                    onChange={() => onToggleExport(task.id)}
+                    disabled={exporting}
+                  />
+                </label>
+              ) : null}
+              <button
+                type="button"
+                className={isSelected ? "task-card selected" : "task-card"}
+                aria-current={isSelected ? "true" : undefined}
+                onClick={() => onSelect(task.id)}
+              >
               <div className="task-card-top">
                 <span className="sku-chip">{task.sku}</span>
                 <StatusBadge status={task.status} />
@@ -273,7 +331,8 @@ export default function QueueSidebar({
                   风险 {task.risk_finding_count}
                 </span>
               </div>
-            </button>
+              </button>
+            </div>
           );
         })}
       </div>

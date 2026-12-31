@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import {
   createListingTask,
+  exportApprovedListings,
   exportApprovedListing,
   getAuthSession,
   getErrorMessage,
@@ -92,6 +93,9 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
   const [queueControls, setQueueControls] = useState<TaskQueueControls>(EMPTY_QUEUE_CONTROLS);
   const [queuePage, setQueuePage] = useState(0);
   const [queueTotal, setQueueTotal] = useState(0);
+  const [selectedForExport, setSelectedForExport] = useState<Set<string>>(new Set());
+  const [queueExporting, setQueueExporting] = useState(false);
+  const [queueExportError, setQueueExportError] = useState<string | null>(null);
   const [tasks, setTasks] = useState<ListingTaskSummary[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -232,6 +236,8 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
     setNotice(null);
     setActionError(null);
+    setSelectedForExport(new Set());
+    setQueueExportError(null);
     setFilter(nextFilter);
     setQueuePage(0);
   }
@@ -243,6 +249,8 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
     setNotice(null);
     setActionError(null);
+    setSelectedForExport(new Set());
+    setQueueExportError(null);
     setQueueControls(nextControls);
     setQueuePage(0);
   }
@@ -255,6 +263,60 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     setNotice(null);
     setActionError(null);
     setQueuePage(nextPage);
+  }
+
+  /** 勾选或取消一个已批准任务, 用于批量交接导出. */
+  function toggleExportSelection(taskId: string) {
+    setQueueExportError(null);
+    setSelectedForExport((current) => {
+      const next = new Set(current);
+      if (next.has(taskId)) {
+        next.delete(taskId);
+      } else {
+        next.add(taskId);
+      }
+      return next;
+    });
+  }
+
+  /** 批量选择或取消当前页任务, 其他页已选任务保持不变. */
+  function selectPageForExport(taskIds: string[], selected: boolean) {
+    setQueueExportError(null);
+    setSelectedForExport((current) => {
+      const next = new Set(current);
+      for (const taskId of taskIds) {
+        if (selected) {
+          next.add(taskId);
+        } else {
+          next.delete(taskId);
+        }
+      }
+      return next;
+    });
+  }
+
+  /** 将所选定稿一次下载为 CSV/JSON; 后端校验全部任务后才生成文件. */
+  async function handleBatchExport(format: ListingExportFormat) {
+    if (selectedForExport.size === 0 || queueExporting) {
+      return;
+    }
+    setQueueExporting(true);
+    setQueueExportError(null);
+    setNotice(null);
+    try {
+      const download = await exportApprovedListings([...selectedForExport], format);
+      const url = URL.createObjectURL(download.blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = download.filename;
+      link.click();
+      URL.revokeObjectURL(url);
+      setNotice(`已批量导出 ${selectedForExport.size} 个定稿：${download.filename}`);
+    } catch (caught) {
+      setQueueExportError(getErrorMessage(caught));
+    } finally {
+      setQueueExporting(false);
+    }
   }
 
   /** 同时刷新队列和当前任务详情. */
@@ -383,6 +445,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
       const updated = await reopenListingTask(detail.id, reason);
       setFilter("needs_review");
       setQueueControls(EMPTY_QUEUE_CONTROLS);
+      setSelectedForExport(new Set());
       setQueuePage(0);
       setSelectedId(updated.id);
       applyUpdatedDetail(updated);
@@ -532,6 +595,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     const created = await createListingTask(input);
     setFilter("needs_review");
     setQueueControls(EMPTY_QUEUE_CONTROLS);
+    setSelectedForExport(new Set());
     setQueuePage(0);
     setSelectedId(created.id);
     applyUpdatedDetail(created);
@@ -592,12 +656,18 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
           page={queuePage}
           pageSize={QUEUE_PAGE_SIZE}
           controls={queueControls}
+          selectedForExport={selectedForExport}
+          exporting={queueExporting}
+          exportError={queueExportError}
           onFilterChange={changeFilter}
           onControlsChange={changeQueueControls}
           onPageChange={changeQueuePage}
           onSelect={selectTask}
           onRefresh={refreshAll}
           onNewTask={openNewTask}
+          onToggleExport={toggleExportSelection}
+          onSelectPageForExport={selectPageForExport}
+          onBatchExport={(format) => void handleBatchExport(format)}
         />
 
         <main className="main-content">

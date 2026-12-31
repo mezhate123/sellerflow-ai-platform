@@ -3,11 +3,12 @@
 import csv
 import io
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from sellerflow.listing.errors import InvalidTaskStateError
 from sellerflow.listing.models import ListingDataSource, TargetMarketplace
@@ -57,6 +58,36 @@ class ListingExportPayload(BaseModel):
     listing: ExportedListing
 
 
+class BatchListingExportPayload(BaseModel):
+    """JSON 批量交接格式, 保留每项完整的单任务白名单结构."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    export_schema_version: Literal[1] = 1
+    exported_at: datetime
+    item_count: int
+    items: list[ListingExportPayload]
+
+
+class ListingBatchExportRequest(BaseModel):
+    """一次导出最多 100 个定稿件; 重复任务编号在进入业务前拒绝."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_ids: list[str] = Field(min_length=1, max_length=100)
+    export_format: ListingExportFormat = "csv"
+
+    @field_validator("task_ids")
+    @classmethod
+    def validate_unique_ids(cls, value: list[str]) -> list[str]:
+        """拒绝空编号和重复选择, 避免同一商品在批量文件中出现多行."""
+        if any(not item.strip() for item in value):
+            raise ValueError("任务编号不能为空")
+        if len(set(value)) != len(value):
+            raise ValueError("批量导出不能包含重复任务")
+        return value
+
+
 @dataclass(frozen=True)
 class ListingExportFile:
     """可直接作为 HTTP 附件返回的导出结果."""
@@ -95,16 +126,63 @@ def build_listing_export(
     exported_at: datetime | None = None,
 ) -> ListingExportFile:
     """校验任务已定稿并生成文件; 未批准或定稿元数据不完整时拒绝导出."""
+    timestamp = exported_at or datetime.now(UTC)
+    payload = _to_payload(task, timestamp)
+    filename = _filename(task.sku, payload.approved_version, export_format)
+    if export_format == "json":
+        return ListingExportFile(
+            content=(payload.model_dump_json(indent=2) + "\n").encode("utf-8"),
+            media_type="application/json; charset=utf-8",
+            filename=filename,
+        )
+    return ListingExportFile(
+        content=_build_csv([payload]),
+        media_type="text/csv; charset=utf-8",
+        filename=filename,
+    )
+
+
+def build_listing_batch_export(
+    tasks: Sequence[ListingTaskDetail],
+    export_format: ListingExportFormat,
+    *,
+    exported_at: datetime | None = None,
+) -> ListingExportFile:
+    """把一组已批准定稿生成一个批量附件; 任一任务不合格时整体拒绝."""
+    if not tasks:
+        raise InvalidTaskStateError("至少选择一个已批准定稿才能批量导出")
+    timestamp = exported_at or datetime.now(UTC)
+    payloads = [_to_payload(task, timestamp) for task in tasks]
+    stamp = timestamp.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    filename = f"sellerflow-listings-{stamp}.{export_format}"
+    if export_format == "json":
+        bundle = BatchListingExportPayload(
+            exported_at=timestamp,
+            item_count=len(payloads),
+            items=payloads,
+        )
+        return ListingExportFile(
+            content=(bundle.model_dump_json(indent=2) + "\n").encode("utf-8"),
+            media_type="application/json; charset=utf-8",
+            filename=filename,
+        )
+    return ListingExportFile(
+        content=_build_csv(payloads),
+        media_type="text/csv; charset=utf-8",
+        filename=filename,
+    )
+
+
+def _to_payload(task: ListingTaskDetail, exported_at: datetime) -> ListingExportPayload:
+    """校验单个任务并构造白名单载荷, 单任务和批量导出共享同一内容边界."""
     _validate_exportable(task)
-    # 这些字段已在校验中确认非空, 这里再次收窄类型供 Pydantic 结构使用.
     approved_version = task.approved_version
     approved_by = task.reviewer_name
     approved_at = task.reviewed_at
     if approved_version is None or approved_by is None or approved_at is None:
         raise InvalidTaskStateError("审核定稿元数据不完整, 无法导出")
-
-    payload = ListingExportPayload(
-        exported_at=exported_at or datetime.now(UTC),
+    return ListingExportPayload(
+        exported_at=exported_at,
         task_id=task.id,
         sku=task.sku,
         product_name=task.product_name,
@@ -126,18 +204,6 @@ def build_listing_export(
             ],
         ),
     )
-    filename = _filename(task.sku, approved_version, export_format)
-    if export_format == "json":
-        return ListingExportFile(
-            content=(payload.model_dump_json(indent=2) + "\n").encode("utf-8"),
-            media_type="application/json; charset=utf-8",
-            filename=filename,
-        )
-    return ListingExportFile(
-        content=_build_csv(payload),
-        media_type="text/csv; charset=utf-8",
-        filename=filename,
-    )
 
 
 def _validate_exportable(task: ListingTaskDetail) -> None:
@@ -148,33 +214,37 @@ def _validate_exportable(task: ListingTaskDetail) -> None:
         raise InvalidTaskStateError("定稿版本与当前版本不一致, 无法安全导出")
 
 
-def _build_csv(payload: ListingExportPayload) -> bytes:
-    """生成 Excel 兼容的 UTF-8 BOM 单行 CSV, 并转义可能执行的公式单元格."""
+def _build_csv(payloads: Sequence[ListingExportPayload]) -> bytes:
+    """生成 Excel 兼容的 UTF-8 BOM CSV, 每项一行并转义公式单元格."""
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow(_CSV_HEADERS)
-    listing = payload.listing
-    writer.writerow(
-        [
-            _safe_cell(payload.export_schema_version),
-            _safe_cell(payload.task_id),
-            _safe_cell(payload.sku),
-            _safe_cell(payload.product_name),
-            _safe_cell(payload.target_marketplace),
-            _safe_cell(payload.data_source.value),
-            _safe_cell(payload.trial_cohort),
-            _safe_cell(payload.approved_version),
-            _safe_cell(payload.approved_by),
-            _safe_cell(payload.approved_at.astimezone(UTC).isoformat()),
-            _safe_cell(payload.review_comment),
-            _safe_cell(listing.title),
-            _safe_cell("\n".join(listing.key_points)),
-            _safe_cell(listing.description),
-            _safe_cell("\n".join(listing.search_terms)),
-            _safe_cell("\n".join(f"{item.name}: {item.value}" for item in listing.attributes)),
-        ]
-    )
+    for payload in payloads:
+        writer.writerow(_csv_row(payload))
     return ("\ufeff" + output.getvalue()).encode("utf-8")
+
+
+def _csv_row(payload: ListingExportPayload) -> list[str]:
+    """把单个定稿载荷转换为与固定表头一一对应的安全文本单元格."""
+    listing = payload.listing
+    return [
+        _safe_cell(payload.export_schema_version),
+        _safe_cell(payload.task_id),
+        _safe_cell(payload.sku),
+        _safe_cell(payload.product_name),
+        _safe_cell(payload.target_marketplace),
+        _safe_cell(payload.data_source.value),
+        _safe_cell(payload.trial_cohort),
+        _safe_cell(payload.approved_version),
+        _safe_cell(payload.approved_by),
+        _safe_cell(payload.approved_at.astimezone(UTC).isoformat()),
+        _safe_cell(payload.review_comment),
+        _safe_cell(listing.title),
+        _safe_cell("\n".join(listing.key_points)),
+        _safe_cell(listing.description),
+        _safe_cell("\n".join(listing.search_terms)),
+        _safe_cell("\n".join(f"{item.name}: {item.value}" for item in listing.attributes)),
+    ]
 
 
 def _safe_cell(value: object | None) -> str:

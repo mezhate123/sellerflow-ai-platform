@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - React + TypeScript 运营审核工作台；
-- 后端 74 个常规测试、前端 50 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 75 个常规测试、前端 52 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -171,6 +171,8 @@ stateDiagram-v2
 
 `GET /api/v1/listing-drafts/{task_id}/export?format=json|csv` 只读取已批准任务。导出器先确认当前版本等于 `approved_version`，再用显式白名单生成页面内容和必要审核元数据；供应商原文、内部事实引用、反馈记录和事件历史不会被序列化。JSON 带格式版本，CSV 带 UTF-8 BOM 并对公式起始字符加单引号。导出不改变任务，也不产生外部平台副作用。
 
+`POST /api/v1/listing-drafts/batch-export` 接收去重后的 1 至 100 个任务编号，按请求顺序复用同一单任务白名单。只要有不存在的任务或未批准任务，整批返回 404/409，不生成部分文件；CSV 是一个表头加每商品一行，JSON 是 `item_count + items` 的单项载荷集合。
+
 ### 6.7 审核队列组合查询
 
 列表接口在状态过滤之外支持 `q` 搜索 SKU/商品名、`data_source`、`has_risk`、`has_missing_fields` 和 `sort`。状态在数据库先用参数绑定缩小范围；由于风险与缺失摘要位于跨数据库的 `review_json`，其余条件在应用层按统一 casefold 和摘要语义过滤，先得到真实总数，再执行稳定排序与 `limit/offset` 分页。工作台只读取每页 20 条，显示过滤后总数、当前页和上一页/下一页，并在条件或状态变化时回到第一页。
@@ -195,6 +197,7 @@ stateDiagram-v2
 | `POST /api/v1/listing-drafts/{task_id}/review` | 200，通过或退回后的任务详情 | 404；409 重复审核；422 退回原因缺失 |
 | `POST /api/v1/listing-drafts/{task_id}/reopen` | 200，重开后的待审核任务详情 | 404；409 任务不是已退回状态；422 原因无效 |
 | `GET /api/v1/listing-drafts/{task_id}/export?format=json` | 200，已批准定稿的 JSON 或 CSV 附件 | 404；409 未批准或定稿版本不一致；422 格式无效 |
+| `POST /api/v1/listing-drafts/batch-export` | 200，1 至 100 个已批准定稿的批量 CSV/JSON 附件 | 404 有任务不存在；409 有任务未批准；422 空/重复/超量/格式无效 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/issues` | 200，追加有效问题或误报判断后的任务详情 | 404；409 当前版本无此问题；422 请求无效 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/missed` | 200，记录疑似漏报后的任务详情 | 404；422 请求无效 |
 | `GET /api/v1/review-metrics/summary?scope=real_trial` | 200，默认仅统计真实试用；`internal` 和 `all` 用于内部验证及总量核对 | 422 scope 无效 |
