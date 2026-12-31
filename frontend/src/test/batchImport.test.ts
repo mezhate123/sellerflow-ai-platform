@@ -21,4 +21,18 @@ describe("批量商品资料解析", () => {
     const items = Array.from({ length: 51 }, (_, index) => ({ sku: `SKU-${index}`, product_name: "商品", source_text: "资料" }));
     expect(() => parseBatchImport(JSON.stringify(items))).toThrow("1 至 50");
   });
+
+  it("支持带 BOM 的 CSV、引号内逗号/换行和双引号转义", () => {
+    const csv = '\uFEFFsku,product_name,source_text\r\nBTL-1,保温杯,"材质: steel, lid ""PP""\n容量: 500ml"\r\nBTL-2,水杯,塑料\r\n';
+    expect(parseBatchImport(csv)).toEqual([
+      { sku: "BTL-1", product_name: "保温杯", source_text: '材质: steel, lid "PP"\n容量: 500ml' },
+      { sku: "BTL-2", product_name: "水杯", source_text: "塑料" },
+    ]);
+  });
+
+  it("CSV 表头缺失、列数不一致或引号未闭合时给出定位错误", () => {
+    expect(() => parseBatchImport("sku,product_name\nA,B")).toThrow("缺少表头");
+    expect(() => parseBatchImport("sku,product_name,source_text\nA,B")).toThrow("列数与表头不一致");
+    expect(() => parseBatchImport('sku,product_name,source_text\nA,B,"未闭合')).toThrow("未闭合的双引号");
+  });
 });
