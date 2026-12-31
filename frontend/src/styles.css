@@ -2179,7 +2179,8 @@ button:disabled {
 .execution-timeline p { margin: 3px 0; font-size: 10px; color: var(--muted); }
 .execution-timeline small { font-size: 11px; line-height: 1.5; color: #475467; }
 @media (max-width: 1050px) { .execution-layout, .execution-history-grid { grid-template-columns: 1fr; } .execution-submit-panel { align-items: flex-start; flex-direction: column; } .execution-submit-controls { justify-content: flex-start; } }
-@media (max-width: 760px) { .topbar { flex-wrap: wrap; } .primary-nav { order: 3; width: 100%; } .execution-hero, .execution-detail-head { flex-direction: column; } .execution-hero-right { align-items: flex-start; } }
+/* 窄屏下允许主导航换行, 避免固定宽度内产生页面级横向滚动. */
+@media (max-width: 760px) { .topbar { flex-wrap: wrap; } .primary-nav { order: 3; width: 100%; flex-wrap: wrap; } .execution-hero, .execution-detail-head { flex-direction: column; } .execution-hero-right { align-items: flex-start; } }
 /* 批量库存导入面板. */
 .batch-inventory-panel { padding: 14px 18px; background: #fff; border: 1px solid var(--line); border-radius: 15px; }
 .batch-inventory-panel summary { font-size: 13px; font-weight: 750; color: #334155; cursor: pointer; }
