@@ -14,6 +14,8 @@ import type {
   InventoryRuleHistory,
   InventoryRuleUpdateRequest,
   ListingDraft,
+  ListingExportDownload,
+  ListingExportFormat,
   ListingTaskDetail,
   ListingTaskListResponse,
   ReviewAction,
@@ -181,6 +183,40 @@ export function reopenListingTask(taskId: string, reason: string): Promise<Listi
     `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/reopen`,
     { method: "POST", body: JSON.stringify({ reason }) },
   );
+}
+
+/** 下载已批准定稿的交接文件, 保留后端文件名和中文失败原因. */
+export async function exportApprovedListing(
+  taskId: string,
+  format: ListingExportFormat,
+): Promise<ListingExportDownload> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/api/v1/listing-drafts/${encodeURIComponent(taskId)}/export?format=${format}`,
+    );
+  } catch {
+    throw new ApiError(0, "无法连接后端服务, 请确认 FastAPI 已启动");
+  }
+  if (!response.ok) {
+    const rawBody = await response.text();
+    let payload: unknown = null;
+    try {
+      payload = JSON.parse(rawBody) as unknown;
+    } catch {
+      // 非 JSON 错误正文不直接展示, 统一回退到含状态码的中文提示.
+      payload = null;
+    }
+    throw new ApiError(
+      response.status,
+      extractErrorDetail(payload, `定稿导出失败 (HTTP ${response.status})`),
+    );
+  }
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const fallbackExtension = format === "json" ? "json" : "csv";
+  const filename =
+    /filename="([^"]+)"/.exec(disposition)?.[1] ?? `sellerflow-listing.${fallbackExtension}`;
+  return { blob: await response.blob(), filename };
 }
 
 /** 把 unknown 异常转换为页面可以显示的中文消息. */

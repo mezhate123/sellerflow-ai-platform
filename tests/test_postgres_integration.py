@@ -155,6 +155,12 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
             headers={"X-CSRF-Token": reviewer_csrf},
         )
         assert approved.status_code == 200
+        exported = await reviewer.get(
+            f"/api/v1/listing-drafts/{task['id']}/export", params={"format": "json"}
+        )
+        assert exported.status_code == 200
+        assert exported.json()["listing"]["title"] == "PostgreSQL Updated Bottle"
+        assert exported.json()["approved_by"] == "数据库审核员 (pgreviewer)"
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"

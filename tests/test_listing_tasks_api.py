@@ -1,5 +1,8 @@
 """人工审核任务保存、修改、通过、退回和留痕接口的自动化测试."""
 
+import csv
+import io
+import json
 from collections.abc import AsyncIterator
 from copy import deepcopy
 from pathlib import Path
@@ -102,6 +105,105 @@ async def create_task(client: httpx.AsyncClient) -> dict[str, Any]:
     assert response.status_code == 200
     result: dict[str, Any] = response.json()
     return result
+
+
+async def test_approved_task_exports_safe_json_and_csv_handoff_files(
+    client: httpx.AsyncClient,
+) -> None:
+    """已批准定稿可导出两种格式, 只含交接所需内容且不带原始资料或内部历史."""
+    created = await create_task(client)
+    task_id = created["id"]
+    approved = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/review",
+        json={"action": "approve", "reviewer_name": "主管李", "comment": "核对完成"},
+    )
+    assert approved.status_code == 200
+
+    json_response = await client.get(
+        f"/api/v1/listing-drafts/{task_id}/export", params={"format": "json"}
+    )
+    assert json_response.status_code == 200
+    assert json_response.headers["content-type"].startswith("application/json")
+    assert "sellerflow-listing-BTL-500-BLK-v1.json" in json_response.headers["content-disposition"]
+    payload = json.loads(json_response.content)
+    assert payload["export_schema_version"] == 1
+    assert payload["task_id"] == task_id
+    assert payload["approved_version"] == 1
+    assert payload["approved_by"] == "主管李"
+    assert payload["data_source"] == "constructed_sample"
+    assert payload["listing"]["title"] == "ExampleBrand 500ml Insulated Bottle, Matte Black"
+    assert payload["listing"]["key_points"] == ["Made with 304 stainless steel."]
+    assert payload["listing"]["attributes"] == [
+        {"name": "material", "value": "304 stainless steel"}
+    ]
+    # 原始供应商资料、事实核对和审核历史不进入运营交接文件.
+    assert {"source", "facts", "history", "issue_accuracy_feedback"}.isdisjoint(payload)
+    assert "source_fields" not in payload["listing"]["title"]
+
+    csv_response = await client.get(
+        f"/api/v1/listing-drafts/{task_id}/export", params={"format": "csv"}
+    )
+    assert csv_response.status_code == 200
+    assert csv_response.headers["content-type"].startswith("text/csv")
+    assert "sellerflow-listing-BTL-500-BLK-v1.csv" in csv_response.headers["content-disposition"]
+    assert csv_response.content.startswith(b"\xef\xbb\xbf")
+    rows = list(csv.reader(io.StringIO(csv_response.content.decode("utf-8-sig"))))
+    assert len(rows) == 2
+    assert rows[0][-5:] == ["标题", "卖点", "商品描述", "搜索关键词", "结构化属性"]
+    exported = dict(zip(rows[0], rows[1], strict=True))
+    assert exported["审核人"] == "主管李"
+    assert exported["标题"] == "ExampleBrand 500ml Insulated Bottle, Matte Black"
+    assert exported["卖点"] == "Made with 304 stainless steel."
+    assert exported["结构化属性"] == "material: 304 stainless steel"
+
+
+async def test_export_rejects_unapproved_tasks_and_escapes_spreadsheet_formulas(
+    client: httpx.AsyncClient,
+) -> None:
+    """未定稿任务不能导出; CSV 对以公式字符开头的商品文案加单引号."""
+    pending = await create_task(client)
+    blocked_pending = await client.get(
+        f"/api/v1/listing-drafts/{pending['id']}/export", params={"format": "json"}
+    )
+    assert blocked_pending.status_code == 409
+    assert "只有已批准" in blocked_pending.json()["detail"]
+
+    returned = await create_task(client)
+    await client.post(
+        f"/api/v1/listing-drafts/{returned['id']}/review",
+        json={"action": "return", "reviewer_name": "主管李", "comment": "需要修订"},
+    )
+    blocked_returned = await client.get(
+        f"/api/v1/listing-drafts/{returned['id']}/export", params={"format": "csv"}
+    )
+    assert blocked_returned.status_code == 409
+
+    formula_task = await create_task(client)
+    edited = deepcopy(formula_task["draft"])
+    edited["title"]["text"] = "=SUM(1,1) ExampleBrand Bottle"
+    saved = await client.patch(
+        f"/api/v1/listing-drafts/{formula_task['id']}",
+        json={"editor_name": "运营小王", "draft": edited},
+    )
+    assert saved.status_code == 200
+    approved = await client.post(
+        f"/api/v1/listing-drafts/{formula_task['id']}/review",
+        json={"action": "approve", "reviewer_name": "主管李"},
+    )
+    assert approved.status_code == 200
+    exported = await client.get(
+        f"/api/v1/listing-drafts/{formula_task['id']}/export", params={"format": "csv"}
+    )
+    rows = list(csv.reader(io.StringIO(exported.content.decode("utf-8-sig"))))
+    row = dict(zip(rows[0], rows[1], strict=True))
+    assert row["标题"] == "'=SUM(1,1) ExampleBrand Bottle"
+
+    missing = await client.get("/api/v1/listing-drafts/not-found/export")
+    assert missing.status_code == 404
+    invalid = await client.get(
+        f"/api/v1/listing-drafts/{pending['id']}/export", params={"format": "xlsx"}
+    )
+    assert invalid.status_code == 422
 
 
 async def test_task_provenance_is_saved_and_real_trial_requires_explicit_cohort(

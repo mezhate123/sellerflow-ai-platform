@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - React + TypeScript 运营审核工作台；
-- 后端 69 个常规测试、前端 41 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 71 个常规测试、前端 42 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -55,6 +55,7 @@ flowchart LR
 | `listing/task_service.py` | 编排任务生成、人工修改、风险重算和审核结论提交 |
 | `listing/task_store.py` | 通过统一数据库连接保存任务、不可变版本、操作事件、问题处理和试用反馈，并实现事务、列表筛选和读取 |
 | `listing/errors.py` | 定义模型生成和审核任务的业务异常，供接口层统一转换 HTTP 错误 |
+| `listing/export.py` | 只读白名单导出已批准定稿的 JSON/CSV，负责版本校验、BOM、公式转义和安全文件名 |
 | `execution/models.py` | 定义执行状态、动作、审计事件、适配器回执和接口请求响应 |
 | `execution/sandbox.py` | 定义平台适配器协议和内存模拟平台，不连接真实店铺 |
 | `execution/store.py` | SQLite 保存执行任务、唯一幂等动作和不可变审计事件 |
@@ -166,6 +167,10 @@ stateDiagram-v2
 
 指标存储查询同时返回任务来源，并在计算前过滤任务、编辑事件、问题反馈和漏报记录。默认 `scope=real_trial` 只统计真实试用；`scope=internal` 只统计构造样例和测试；`scope=all` 包含全部，历史未分类只进入该范围和来源计数。响应中的来源计数不随筛选变化，便于发现零真实样本但存在若干内部任务的情况。
 
+### 6.6 已批准定稿交接导出
+
+`GET /api/v1/listing-drafts/{task_id}/export?format=json|csv` 只读取已批准任务。导出器先确认当前版本等于 `approved_version`，再用显式白名单生成页面内容和必要审核元数据；供应商原文、内部事实引用、反馈记录和事件历史不会被序列化。JSON 带格式版本，CSV 带 UTF-8 BOM 并对公式起始字符加单引号。导出不改变任务，也不产生外部平台副作用。
+
 ## 7. 当前 API
 
 | 方法与路径 | 成功结果 | 常见错误 |
@@ -178,6 +183,7 @@ stateDiagram-v2
 | `PATCH /api/v1/listing-drafts/{task_id}` | 200，更新后的任务详情 | 404；409 已关闭；422 草稿或事实引用无效 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 200，通过或退回后的任务详情 | 404；409 重复审核；422 退回原因缺失 |
 | `POST /api/v1/listing-drafts/{task_id}/reopen` | 200，重开后的待审核任务详情 | 404；409 任务不是已退回状态；422 原因无效 |
+| `GET /api/v1/listing-drafts/{task_id}/export?format=json` | 200，已批准定稿的 JSON 或 CSV 附件 | 404；409 未批准或定稿版本不一致；422 格式无效 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/issues` | 200，追加有效问题或误报判断后的任务详情 | 404；409 当前版本无此问题；422 请求无效 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/missed` | 200，记录疑似漏报后的任务详情 | 404；422 请求无效 |
 | `GET /api/v1/review-metrics/summary?scope=real_trial` | 200，默认仅统计真实试用；`internal` 和 `all` 用于内部验证及总量核对 | 422 scope 无效 |
