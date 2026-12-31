@@ -7,12 +7,18 @@ from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from sellerflow.auth.access import SESSION_COOKIE, AccessControl, authenticate_request
 from sellerflow.auth.errors import (
     InvalidCredentialsError,
+    InvalidCurrentPasswordError,
     LastAdminProtectionError,
+    PasswordUnchangedError,
+    SelfPasswordResetError,
     UserAlreadyExistsError,
     UserNotFoundError,
 )
 from sellerflow.auth.models import (
     LoginRequest,
+    PasswordChangeRequest,
+    PasswordMutationResponse,
+    PasswordResetRequest,
     Permission,
     SessionResponse,
     User,
@@ -37,7 +43,8 @@ def create_auth_router(
         """验证密码并签发随机会话; 失败统一返回 401, 不泄露账号是否存在."""
         # 仅使用直连客户端地址, 不信任任意 X-Forwarded-For, 避免攻击者伪造来源绕过限流.
         client = http_request.client.host if http_request.client is not None else "unknown"
-        attempt_key = f"{request.username.strip().lower()}:{client}"
+        normalized_username = request.username.strip().lower()
+        attempt_key = f"{normalized_username}:{client}"
         retry_after = store.login_retry_after(attempt_key)
         if retry_after > 0:
             raise HTTPException(
@@ -48,7 +55,7 @@ def create_auth_router(
         try:
             user = store.authenticate(request.username, request.password)
         except InvalidCredentialsError as exc:
-            locked_seconds = store.record_login_failure(attempt_key)
+            locked_seconds = store.record_login_failure(attempt_key, normalized_username)
             store.record_event(
                 "login_failed",
                 request.username.strip().lower(),
@@ -127,6 +134,30 @@ def create_auth_router(
         response.status_code = status.HTTP_204_NO_CONTENT
         return response
 
+    @router.post(
+        "/change-password",
+        response_model=PasswordMutationResponse,
+        summary="验证当前密码后修改本人密码",
+    )
+    def change_password(
+        request: PasswordChangeRequest,
+        response: Response,
+        user: Annotated[User, Depends(access.require(Permission.AUTH_SELF))],
+    ) -> PasswordMutationResponse:
+        """成功后撤销本人全部会话并清除当前浏览器 Cookie, 用户必须重新登录."""
+        try:
+            store.change_password(user.id, request.current_password, request.new_password)
+        except InvalidCurrentPasswordError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except PasswordUnchangedError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+        except (UserNotFoundError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        response.delete_cookie(SESSION_COOKIE, path="/", samesite="lax", secure=cookie_secure)
+        return PasswordMutationResponse(message="密码已修改, 请使用新密码重新登录")
+
     return router
 
 
@@ -181,5 +212,42 @@ def create_user_admin_router(store: AuthStore, access: AccessControl) -> APIRout
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except UserAlreadyExistsError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    @router.post(
+        "/{user_id}/reset-password",
+        response_model=PasswordMutationResponse,
+        summary="管理员重置其他本地账号密码",
+    )
+    def reset_password(
+        user_id: str,
+        request: PasswordResetRequest,
+        actor: Annotated[User, Depends(access.require(Permission.USERS_MANAGE))],
+    ) -> PasswordMutationResponse:
+        """保留目标角色与启停状态, 撤销目标全部会话并清除旧锁定; 不返回任何密码材料."""
+        try:
+            target = store.reset_password(
+                user_id,
+                request.new_password,
+                request.reason,
+                actor.id,
+                actor.audit_actor,
+            )
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except SelfPasswordResetError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except PasswordUnchangedError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+        status_note = "; 账号仍为停用状态" if not target.active else ""
+        return PasswordMutationResponse(
+            message=f"账号 {target.username} 的密码已重置, 全部会话已撤销并清除失败锁定"
+            f"{status_note}"
+        )
 
     return router

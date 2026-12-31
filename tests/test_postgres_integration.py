@@ -26,6 +26,7 @@ from sellerflow.main import create_app
 
 TEST_DATABASE_URL = os.getenv("SELLERFLOW_TEST_DATABASE_URL")
 PASSWORD = "postgres-integration-password"
+RESET_PASSWORD = "postgres-reset-password"
 SOURCE = {
     "sku": "PG-BTL-001",
     "product_name": "PostgreSQL 测试保温杯",
@@ -113,7 +114,7 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
     )
     auth = AuthStore(TEST_DATABASE_URL)
     auth.create_user("pgadmin", "数据库管理员", PASSWORD, Role.ADMIN)
-    auth.create_user("pgreviewer", "数据库审核员", PASSWORD, Role.REVIEWER)
+    reviewer_user = auth.create_user("pgreviewer", "数据库审核员", PASSWORD, Role.REVIEWER)
     feedback_id: int | None = None
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -279,6 +280,48 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
         assert any(item["event_type"] == "rule_feedback_triaged" for item in audit.json()["items"])
         domains = {item["domain"] for item in audit.json()["items"]}
         assert {"review", "execution", "inventory", "rules", "auth"}.issubset(domains)
+
+        reviewer_before_reset = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        )
+        old_reviewer_login = await reviewer_before_reset.post(
+            "/api/v1/auth/login", json={"username": "pgreviewer", "password": PASSWORD}
+        )
+        assert old_reviewer_login.status_code == 200
+        anonymous = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        )
+        for attempt in range(1, 6):
+            failure = await anonymous.post(
+                "/api/v1/auth/login",
+                json={"username": "pgreviewer", "password": "wrong-password"},
+            )
+            assert failure.status_code == (429 if attempt == 5 else 401)
+        reset_password = await admin.post(
+            f"/api/v1/auth/users/{reviewer_user.id}/reset-password",
+            json={"new_password": RESET_PASSWORD, "reason": "PostgreSQL 集成验证重置"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert reset_password.status_code == 200
+        assert (await reviewer_before_reset.get("/api/v1/auth/session")).status_code == 401
+        old_password_login = await anonymous.post(
+            "/api/v1/auth/login", json={"username": "pgreviewer", "password": PASSWORD}
+        )
+        new_password_login = await anonymous.post(
+            "/api/v1/auth/login",
+            json={"username": "pgreviewer", "password": RESET_PASSWORD},
+        )
+        assert old_password_login.status_code == 401
+        assert new_password_login.status_code == 200
+        password_audit = await admin.get(
+            "/api/v1/audit-events",
+            params={"domain": "auth", "event_type": "password_reset"},
+        )
+        assert password_audit.json()["total"] == 1
+        assert "PostgreSQL 集成验证重置" in password_audit.json()["items"][0]["detail"]
+        assert RESET_PASSWORD not in str(password_audit.json())
+        await reviewer_before_reset.aclose()
+        await anonymous.aclose()
     reset_database(TEST_DATABASE_URL)
 
 
@@ -313,7 +356,15 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
     command.upgrade(config, "head")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("20261231_0009",)
+        assert version == ("20261231_0010",)
+        login_attempt_columns = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'auth_login_attempts'"
+            ).fetchall()
+        }
+        assert "username" in login_attempt_columns
         migrated = connection.execute(
             "SELECT data_source, trial_cohort, priority, due_at FROM listing_tasks "
             "WHERE id = 'legacy-before-provenance'"

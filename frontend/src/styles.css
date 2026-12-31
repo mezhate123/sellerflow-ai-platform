@@ -2281,6 +2281,51 @@ button:disabled {
 .execution-retry-panel > button { width: fit-content; min-width: 160px; }
 @media (max-width: 760px) { .execution-retry-panel > button { width: 100%; } }
 
+/* 本地账号密码生命周期: 登录后入口、管理员重置表单和一次性结果提示. */
+.account-password-button {
+  padding: 6px 9px;
+  color: #dbeafe;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgb(30 64 175 / 35%);
+  border: 1px solid rgb(191 219 254 / 28%);
+  border-radius: 8px;
+}
+
+.account-password-button:hover {
+  background: rgb(30 64 175 / 60%);
+}
+
+.reset-password-panel .rule-form-grid {
+  grid-template-columns: minmax(200px, 1fr) minmax(180px, 0.8fr) minmax(260px, 1.35fr);
+}
+
+.account-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.account-row-actions button {
+  white-space: nowrap;
+}
+
+.change-password-dialog {
+  width: min(520px, 100%);
+}
+
+.login-notice {
+  margin: -6px 0 18px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+@media (max-width: 950px) {
+  .reset-password-panel .rule-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* 批量 sandbox 提交: 候选选择、逐项状态与小批次停止. */
 .batch-submit-panel {
   display: grid;

@@ -30,7 +30,9 @@ import type {
   SubmitListingRequest,
   TaskStatus,
   AuthUser,
+  PasswordMutationResponse,
   UserCreateInput,
+  UserPasswordResetInput,
   UserUpdateInput,
   ReviewMetricsSummary,
   RuleFeedbackDecision,
@@ -571,6 +573,19 @@ export async function logoutSession(): Promise<void> {
   rememberCsrfToken(null);
 }
 
+/** 验证当前密码后修改本人密码; 成功后撤销全部会话并清除页面内存中的 CSRF 令牌. */
+export async function changeOwnPassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<PasswordMutationResponse> {
+  const result = await request<PasswordMutationResponse>("/api/v1/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+  });
+  rememberCsrfToken(null);
+  return result;
+}
+
 /** 管理员查询本地账号; 后端仍会拒绝非管理员调用. */
 export function listAuthUsers(): Promise<AuthUser[]> {
   return request<AuthUser[]>("/api/v1/auth/users");
@@ -590,6 +605,17 @@ export function updateAuthUser(userId: string, input: UserUpdateInput): Promise<
     method: "PATCH",
     body: JSON.stringify(input),
   });
+}
+
+/** 管理员为其他账号重置密码; 响应只返回结果说明, 不回显新密码或历史凭据. */
+export function resetAuthUserPassword(
+  userId: string,
+  input: UserPasswordResetInput,
+): Promise<PasswordMutationResponse> {
+  return request<PasswordMutationResponse>(
+    `/api/v1/auth/users/${encodeURIComponent(userId)}/reset-password`,
+    { method: "POST", body: JSON.stringify(input) },
+  );
 }
 
 /** 读取已保存审核任务的周期、编辑率和明确反馈指标; 当前未按任务来源过滤. */

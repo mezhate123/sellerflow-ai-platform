@@ -628,6 +628,16 @@ export interface UserUpdateInput {
   active?: boolean;
 }
 
+export interface PasswordMutationResponse {
+  /** 后端成功结果说明; 不包含密码、哈希、令牌或会话材料. */
+  message: string;
+}
+
+export interface UserPasswordResetInput {
+  new_password: string;
+  reason: string;
+}
+
 export type ReviewMetricsScope = "real_trial" | "internal" | "all";
 
 export interface TaskSourceCounts {

@@ -33,6 +33,7 @@ import RuleConfiguration from "./components/RuleConfiguration";
 import RuleFeedbackCenter from "./components/RuleFeedbackCenter";
 import LoginPage from "./components/LoginPage";
 import AccountManagement from "./components/AccountManagement";
+import ChangePasswordDialog from "./components/ChangePasswordDialog";
 import QueueSidebar, {
   EMPTY_QUEUE_CONTROLS,
   type TaskFilter,
@@ -63,6 +64,7 @@ const QUEUE_PAGE_SIZE = 20;
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -77,15 +79,22 @@ export default function App() {
     return <main className="login-page"><div className="center-state" role="status"><span className="spinner large" aria-hidden="true" /><strong>正在检查登录会话…</strong></div></main>;
   }
   if (session === null) {
-    return <LoginPage onLogin={setSession} />;
+    return <LoginPage notice={loginNotice} onLogin={(next) => { setLoginNotice(null); setSession(next); }} />;
   }
 
   /** 注销成功后卸载整个业务工作台, 清空内存中的任务草稿和可信操作人状态. */
   async function handleLogout() {
     await logoutSession();
+    setLoginNotice(null);
     setSession(null);
   }
-  return <Workbench session={session} onLogout={() => void handleLogout()} />;
+
+  /** 改密或管理员重置后服务端已撤销目标会话, 清空工作台并回到登录页展示明确结果. */
+  function handleCredentialsChanged(message: string) {
+    setLoginNotice(message);
+    setSession(null);
+  }
+  return <Workbench session={session} onLogout={() => void handleLogout()} onCredentialsChanged={handleCredentialsChanged} />;
 }
 
 interface WorkbenchProps {
@@ -93,10 +102,12 @@ interface WorkbenchProps {
   session: AuthSession;
   /** 撤销服务端会话并返回登录页. */
   onLogout: () => void;
+  /** 密码变化导致当前会话失效时返回登录页并显示结果说明. */
+  onCredentialsChanged: (message: string) => void;
 }
 
 /** 已认证的 SellerFlow AI 工作台, 负责业务页面状态与 API 交互. */
-function Workbench({ session, onLogout }: WorkbenchProps) {
+function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) {
   const [view, setView] = useState<"overview" | "review" | "executions" | "inventory" | "audit" | "feedback" | "rules" | "accounts">("overview");
   const [filter, setFilter] = useState<TaskFilter>("needs_review");
   const [queueControls, setQueueControls] = useState<TaskQueueControls>(EMPTY_QUEUE_CONTROLS);
@@ -127,6 +138,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [batchTaskOpen, setBatchTaskOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
 
   // 队列加载: 筛选条件或刷新标记变化时重新请求, 并在可能时保持当前选中任务.
   useEffect(() => {
@@ -730,6 +742,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
           <span className="environment-chip">
             <i aria-hidden="true" /> {session.user.display_name} · {session.user.role}
           </span>
+          <button className="account-password-button" type="button" onClick={() => setChangePasswordOpen(true)}>修改密码</button>
           <button className="logout-button" type="button" onClick={onLogout}>退出登录</button>
         </div>
       </header>
@@ -743,7 +756,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
         </div>
       ) : null}
 
-      {view === "overview" ? <OverviewPage onOpenReview={(nextFilter) => { setFilter(nextFilter); setQueuePage(0); setView("review"); }} onOpenTask={(taskId) => { setFilter("all"); setQueueControls(EMPTY_QUEUE_CONTROLS); setQueuePage(0); setSelectedId(taskId); setView("review"); }} onOpenExecutions={() => setView("executions")} onOpenInventory={() => setView("inventory")} onOpenAudit={() => setView("audit")} /> : view === "accounts" && session.user.role === "admin" ? <AccountManagement /> : view === "rules" ? <RuleConfiguration operator={operator} /> : view === "audit" ? <AuditCenter onOpenDomain={(domain) => setView(domain === "execution" ? "executions" : domain === "rules" ? "rules" : domain === "auth" ? (session.user.role === "admin" ? "accounts" : "audit") : domain)} /> : view === "feedback" ? <RuleFeedbackCenter canTriage={session.user.role === "admin"} onOpenTask={(taskId) => { setFilter("all"); setQueueControls(EMPTY_QUEUE_CONTROLS); setQueuePage(0); setSelectedId(taskId); setView("review"); }} /> : view === "inventory" ? <InventoryCenter onOpenExecutions={() => setView("executions")} /> : view === "review" ? <div className="app-body">
+      {view === "overview" ? <OverviewPage onOpenReview={(nextFilter) => { setFilter(nextFilter); setQueuePage(0); setView("review"); }} onOpenTask={(taskId) => { setFilter("all"); setQueueControls(EMPTY_QUEUE_CONTROLS); setQueuePage(0); setSelectedId(taskId); setView("review"); }} onOpenExecutions={() => setView("executions")} onOpenInventory={() => setView("inventory")} onOpenAudit={() => setView("audit")} /> : view === "accounts" && session.user.role === "admin" ? <AccountManagement currentUserId={session.user.id} /> : view === "rules" ? <RuleConfiguration operator={operator} /> : view === "audit" ? <AuditCenter onOpenDomain={(domain) => setView(domain === "execution" ? "executions" : domain === "rules" ? "rules" : domain === "auth" ? (session.user.role === "admin" ? "accounts" : "audit") : domain)} /> : view === "feedback" ? <RuleFeedbackCenter canTriage={session.user.role === "admin"} onOpenTask={(taskId) => { setFilter("all"); setQueueControls(EMPTY_QUEUE_CONTROLS); setQueuePage(0); setSelectedId(taskId); setView("review"); }} /> : view === "inventory" ? <InventoryCenter onOpenExecutions={() => setView("executions")} /> : view === "review" ? <div className="app-body">
         <QueueSidebar
           filter={filter}
           tasks={tasks}
@@ -840,6 +853,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
 
       {newTaskOpen ? <NewTaskDialog onClose={() => setNewTaskOpen(false)} onCreate={handleCreate} /> : null}
       {batchTaskOpen ? <BatchTaskDialog onClose={() => setBatchTaskOpen(false)} onComplete={(result: BatchImportResponse) => { setNotice(`批量导入完成：成功 ${result.created_count} 条，失败 ${result.failed_count} 条。`); setFilter("needs_review"); setQueuePage(0); setRefreshKey((value) => value + 1); }} /> : null}
+      {changePasswordOpen ? <ChangePasswordDialog onClose={() => setChangePasswordOpen(false)} onChanged={onCredentialsChanged} /> : null}
     </div>
   );
 }

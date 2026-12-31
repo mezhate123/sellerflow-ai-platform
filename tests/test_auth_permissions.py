@@ -26,6 +26,8 @@ from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.main import create_app
 
 USER_PASSWORD = "correct-horse-battery-staple"
+NEW_PASSWORD = "new-horse-battery-staple"
+RESET_PASSWORD = "reset-horse-battery-staple"
 SOURCE = {
     "sku": "AUTH-BTL-001",
     "product_name": "权限测试保温杯",
@@ -344,6 +346,375 @@ async def test_admin_manages_accounts_protects_last_admin_and_records_audit(tmp_
     assert all(USER_PASSWORD not in str(item) for item in audit.json()["items"])
     await admin.aclose()
     await reviewer.aclose()
+
+
+async def test_user_changes_own_password_revokes_all_sessions_and_audits_without_secrets(
+    tmp_path: Path,
+) -> None:
+    """本人改密后旧密码失效、全部会话撤销, 审计只留操作人、目标和固定原因."""
+    app = build_secure_app(tmp_path)
+    admin, _ = await login_client(app, "admin")
+    reviewer_one, csrf_one = await login_client(app, "reviewer1")
+    reviewer_two, _ = await login_client(app, "reviewer1")
+    users = (await admin.get("/api/v1/auth/users")).json()
+    reviewer_id = next(item["id"] for item in users if item["username"] == "reviewer1")
+
+    changed = await reviewer_one.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": USER_PASSWORD, "new_password": NEW_PASSWORD},
+        headers={"X-CSRF-Token": csrf_one},
+    )
+
+    assert changed.status_code == 200
+    assert changed.json() == {"message": "密码已修改, 请使用新密码重新登录"}
+    assert USER_PASSWORD not in changed.text
+    assert NEW_PASSWORD not in changed.text
+    assert (await reviewer_one.get("/api/v1/auth/session")).status_code == 401
+    assert (await reviewer_two.get("/api/v1/auth/session")).status_code == 401
+
+    connection = sqlite3.connect(tmp_path / "auth-test.db")
+    active_sessions = connection.execute(
+        "SELECT COUNT(*) FROM auth_sessions WHERE user_id = ? AND revoked_at IS NULL",
+        (reviewer_id,),
+    ).fetchone()[0]
+    password_hash = connection.execute(
+        "SELECT password_hash FROM auth_users WHERE id = ?", (reviewer_id,)
+    ).fetchone()[0]
+    audit_row = connection.execute(
+        "SELECT event_type, actor, target_username, detail FROM auth_events "
+        "WHERE event_type = 'password_changed'"
+    ).fetchone()
+    connection.close()
+    assert active_sessions == 0
+    assert password_hash.startswith("scrypt$")
+    assert NEW_PASSWORD not in password_hash
+    assert USER_PASSWORD not in password_hash
+    assert audit_row == (
+        "password_changed",
+        "审核一号 (reviewer1)",
+        "reviewer1",
+        "用户自助修改本地密码; 已撤销全部会话并清除登录失败锁定",
+    )
+
+    anonymous = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    )
+    old_login = await anonymous.post(
+        "/api/v1/auth/login", json={"username": "reviewer1", "password": USER_PASSWORD}
+    )
+    new_login = await anonymous.post(
+        "/api/v1/auth/login", json={"username": "reviewer1", "password": NEW_PASSWORD}
+    )
+    await anonymous.aclose()
+    assert old_login.status_code == 401
+    assert new_login.status_code == 200
+
+    audit = await admin.get(
+        "/api/v1/audit-events",
+        params={"domain": "auth", "event_type": "password_changed"},
+    )
+    item = audit.json()["items"][0]
+    assert item["summary"] == "用户修改密码"
+    assert item["actor"] == "审核一号 (reviewer1)"
+    assert item["resource_name"] == "审核一号"
+    assert "自助修改本地密码" in item["detail"]
+    assert all(
+        secret not in str(item) for secret in (USER_PASSWORD, NEW_PASSWORD, password_hash, csrf_one)
+    )
+    await admin.aclose()
+    await reviewer_one.aclose()
+    await reviewer_two.aclose()
+
+
+async def test_self_password_change_rejects_wrong_weak_same_and_missing_csrf(
+    tmp_path: Path,
+) -> None:
+    """自助改密必须校验当前密码、强度和不同值; 失败不撤销会话或产生成功审计."""
+    app = build_secure_app(tmp_path)
+    reviewer, csrf = await login_client(app, "reviewer1")
+
+    wrong_current = await reviewer.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": "wrong-current-password", "new_password": NEW_PASSWORD},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert wrong_current.status_code == 400
+    assert wrong_current.json()["detail"] == "当前密码不正确"
+    assert (await reviewer.get("/api/v1/auth/session")).status_code == 200
+
+    same = await reviewer.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": USER_PASSWORD, "new_password": USER_PASSWORD},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert same.status_code == 422
+    assert "不能与当前密码相同" in str(same.json())
+    short = await reviewer.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": USER_PASSWORD, "new_password": "too-short"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert short.status_code == 422
+    assert "12 到 128" in str(short.json())
+    blank = await reviewer.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": USER_PASSWORD, "new_password": "            "},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert blank.status_code == 422
+    assert "不能全部为空白" in str(blank.json())
+    missing_csrf = await reviewer.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": USER_PASSWORD, "new_password": NEW_PASSWORD},
+    )
+    assert missing_csrf.status_code == 403
+    assert (await reviewer.get("/api/v1/auth/session")).status_code == 200
+
+    old_login = await reviewer.post(
+        "/api/v1/auth/login", json={"username": "reviewer1", "password": USER_PASSWORD}
+    )
+    assert old_login.status_code == 200
+    await reviewer.aclose()
+
+
+async def test_self_password_change_clears_only_target_account_login_lock(
+    tmp_path: Path,
+) -> None:
+    """本人改密清除自己跨来源失败锁定, 不把其他账号的锁定当作代价."""
+    app = build_secure_app(tmp_path)
+    reviewer, csrf = await login_client(app, "reviewer1")
+    anonymous = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    )
+    for attempt in range(1, 6):
+        failure = await anonymous.post(
+            "/api/v1/auth/login", json={"username": "reviewer1", "password": "wrong-password"}
+        )
+        assert failure.status_code == (429 if attempt == 5 else 401)
+    for attempt in range(1, 6):
+        other_failure = await anonymous.post(
+            "/api/v1/auth/login", json={"username": "reviewer2", "password": "wrong-password"}
+        )
+        assert other_failure.status_code == (429 if attempt == 5 else 401)
+
+    changed = await reviewer.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": USER_PASSWORD, "new_password": NEW_PASSWORD},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert changed.status_code == 200
+    still_locked_other = await anonymous.post(
+        "/api/v1/auth/login", json={"username": "reviewer2", "password": USER_PASSWORD}
+    )
+    old_after_change = await anonymous.post(
+        "/api/v1/auth/login", json={"username": "reviewer1", "password": USER_PASSWORD}
+    )
+    new_login = await anonymous.post(
+        "/api/v1/auth/login", json={"username": "reviewer1", "password": NEW_PASSWORD}
+    )
+    assert still_locked_other.status_code == 429
+    assert old_after_change.status_code == 401
+    assert new_login.status_code == 200
+    await anonymous.aclose()
+    await reviewer.aclose()
+
+
+async def test_admin_reset_revokes_target_sessions_clears_lock_and_audits_reason(
+    tmp_path: Path,
+) -> None:
+    """管理员可重置他人密码, 目标旧会话失效且旧锁定清除, 新密码可登录."""
+    app = build_secure_app(tmp_path)
+    admin, admin_csrf = await login_client(app, "admin")
+    target_one, _ = await login_client(app, "reviewer1")
+    target_two, _ = await login_client(app, "reviewer1")
+    reviewer, reviewer_csrf = await login_client(app, "reviewer2")
+    users = (await admin.get("/api/v1/auth/users")).json()
+    target_id = next(item["id"] for item in users if item["username"] == "reviewer1")
+    reason = "用户忘记密码, 已完成线下身份核验"
+    reset_payload = {"new_password": RESET_PASSWORD, "reason": reason}
+
+    forbidden = await reviewer.post(
+        f"/api/v1/auth/users/{target_id}/reset-password",
+        json=reset_payload,
+        headers={"X-CSRF-Token": reviewer_csrf},
+    )
+    missing_csrf = await admin.post(
+        f"/api/v1/auth/users/{target_id}/reset-password", json=reset_payload
+    )
+    assert forbidden.status_code == 403
+    assert missing_csrf.status_code == 403
+
+    anonymous = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    )
+    for attempt in range(1, 6):
+        failure = await anonymous.post(
+            "/api/v1/auth/login", json={"username": "reviewer1", "password": "wrong-password"}
+        )
+        assert failure.status_code == (429 if attempt == 5 else 401)
+
+    reset = await admin.post(
+        f"/api/v1/auth/users/{target_id}/reset-password",
+        json=reset_payload,
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert reset.status_code == 200
+    assert RESET_PASSWORD not in reset.text
+    assert USER_PASSWORD not in reset.text
+    assert "全部会话已撤销并清除失败锁定" in reset.json()["message"]
+    assert (await target_one.get("/api/v1/auth/session")).status_code == 401
+    assert (await target_two.get("/api/v1/auth/session")).status_code == 401
+
+    old_login = await anonymous.post(
+        "/api/v1/auth/login", json={"username": "reviewer1", "password": USER_PASSWORD}
+    )
+    new_login = await anonymous.post(
+        "/api/v1/auth/login", json={"username": "reviewer1", "password": RESET_PASSWORD}
+    )
+    assert old_login.status_code == 401
+    assert new_login.status_code == 200
+
+    updated_users = await admin.get("/api/v1/auth/users")
+    target = next(item for item in updated_users.json() if item["id"] == target_id)
+    assert target["active"] is True
+    assert target["role"] == "reviewer"
+    audit = await admin.get(
+        "/api/v1/audit-events",
+        params={"domain": "auth", "event_type": "password_reset"},
+    )
+    item = audit.json()["items"][0]
+    assert item["summary"] == "管理员重置密码"
+    assert item["actor"] == "平台管理员 (admin)"
+    assert item["resource_name"] == "审核一号"
+    assert reason in item["detail"]
+    assert all(
+        secret not in str(item)
+        for secret in (USER_PASSWORD, RESET_PASSWORD, admin_csrf, reviewer_csrf)
+    )
+    await anonymous.aclose()
+    for client in (admin, target_one, target_two, reviewer):
+        await client.aclose()
+
+
+async def test_admin_reset_boundaries_protect_self_reason_disabled_and_admin_count(
+    tmp_path: Path,
+) -> None:
+    """管理员不能绕过当前密码自重置; 停用目标仍停用且最后管理员保护不被削弱."""
+    app = build_secure_app(tmp_path)
+    admin, csrf = await login_client(app, "admin")
+    target, _ = await login_client(app, "reviewer1")
+    users = (await admin.get("/api/v1/auth/users")).json()
+    ids = {item["username"]: item["id"] for item in users}
+    reset_url = f"/api/v1/auth/users/{ids['reviewer1']}/reset-password"
+
+    self_reset = await admin.post(
+        f"/api/v1/auth/users/{ids['admin']}/reset-password",
+        json={"new_password": RESET_PASSWORD, "reason": "试图绕过当前密码"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert self_reset.status_code == 409
+    assert "并验证当前密码" in self_reset.json()["detail"]
+    assert (await admin.get("/api/v1/auth/session")).status_code == 200
+
+    missing = await admin.post(
+        "/api/v1/auth/users/not-exists/reset-password",
+        json={"new_password": RESET_PASSWORD, "reason": "不存在账号"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert missing.status_code == 404
+    blank_reason = await admin.post(
+        reset_url,
+        json={"new_password": RESET_PASSWORD, "reason": "   "},
+        headers={"X-CSRF-Token": csrf},
+    )
+    short_password = await admin.post(
+        reset_url,
+        json={"new_password": "short", "reason": "用户忘记密码"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    same_password = await admin.post(
+        reset_url,
+        json={"new_password": USER_PASSWORD, "reason": "误填当前密码"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert blank_reason.status_code == 422
+    assert "至少需要 2 个字符" in str(blank_reason.json())
+    assert short_password.status_code == 422
+    assert "12 到 128" in str(short_password.json())
+    assert same_password.status_code == 422
+    assert "不能与目标账号当前密码相同" in str(same_password.json())
+    assert (await target.get("/api/v1/auth/session")).status_code == 200
+
+    last_admin = await admin.patch(
+        f"/api/v1/auth/users/{ids['admin']}",
+        json={"active": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert last_admin.status_code == 409
+
+    disabled = await admin.patch(
+        f"/api/v1/auth/users/{ids['reviewer2']}",
+        json={"active": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert disabled.status_code == 200
+    reset_disabled = await admin.post(
+        f"/api/v1/auth/users/{ids['reviewer2']}/reset-password",
+        json={"new_password": RESET_PASSWORD, "reason": "停用账号预先重置"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert reset_disabled.status_code == 200
+    assert "账号仍为停用状态" in reset_disabled.json()["message"]
+    disabled_login = await target.post(
+        "/api/v1/auth/login",
+        json={"username": "reviewer2", "password": RESET_PASSWORD},
+    )
+    assert disabled_login.status_code == 401
+    refreshed = await admin.get("/api/v1/auth/users")
+    reviewer_two = next(item for item in refreshed.json() if item["username"] == "reviewer2")
+    assert reviewer_two["active"] is False
+    reenabled = await admin.patch(
+        f"/api/v1/auth/users/{ids['reviewer2']}",
+        json={"active": True},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert reenabled.status_code == 200
+    enabled_login = await target.post(
+        "/api/v1/auth/login",
+        json={"username": "reviewer2", "password": RESET_PASSWORD},
+    )
+    assert enabled_login.status_code == 200
+    await admin.aclose()
+    await target.aclose()
+
+
+def test_old_sqlite_login_attempt_table_gains_username_and_clears_unowned_locks(
+    tmp_path: Path,
+) -> None:
+    """旧限流摘要无法归属账号, 升级补列时清空短期锁定而不触碰认证审计."""
+    database = tmp_path / "legacy-auth.db"
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "CREATE TABLE auth_login_attempts (attempt_key TEXT PRIMARY KEY, "
+        "failure_count INTEGER NOT NULL, first_failed_at TEXT NOT NULL, locked_until TEXT)"
+    )
+    connection.execute(
+        "INSERT INTO auth_login_attempts VALUES ('legacy-key', 2, "
+        "'2026-12-30T00:00:00+00:00', NULL)"
+    )
+    connection.commit()
+    connection.close()
+
+    AuthStore(database).ensure_schema()
+
+    connection = sqlite3.connect(database)
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(auth_login_attempts)")}
+    remaining = connection.execute("SELECT COUNT(*) FROM auth_login_attempts").fetchone()[0]
+    indexes = {row[1] for row in connection.execute("PRAGMA index_list(auth_login_attempts)")}
+    connection.close()
+    assert "username" in columns
+    assert remaining == 0
+    assert "idx_auth_login_attempts_username" in indexes
 
 
 async def test_reviewer_claim_admin_reassign_and_my_queue_filter(tmp_path: Path) -> None:

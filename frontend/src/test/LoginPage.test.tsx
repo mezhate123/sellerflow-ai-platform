@@ -32,6 +32,12 @@ afterEach(() => {
 });
 
 describe("登录页", () => {
+  it("改密后重新登录时显示服务端一次性结果说明", () => {
+    render(<LoginPage onLogin={vi.fn()} notice="密码已修改, 请使用新密码重新登录" />);
+
+    expect(screen.getByRole("status")).toHaveTextContent("密码已修改, 请使用新密码重新登录");
+  });
+
   it("提交用户名密码并把可信会话交给工作台", async () => {
     const onLogin = vi.fn();
     render(<LoginPage onLogin={onLogin} />);

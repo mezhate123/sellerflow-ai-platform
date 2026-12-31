@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   batchUpdateInventory,
+  changeOwnPassword,
   exportApprovedListings,
   getErrorMessage,
   getListingTask,
@@ -11,6 +12,7 @@ import {
   loginSession,
   pauseExecution,
   reconcileExecution,
+  resetAuthUserPassword,
   retryExecution,
   saveListingDraft,
   submitListingReview,
@@ -117,6 +119,57 @@ describe("审核工作台 API 客户端", () => {
     expect(JSON.parse(String(exportCall?.[1].body))).toEqual({
       task_ids: ["task-a", "task-b"],
       export_format: "csv",
+    });
+  });
+
+  it("本人改密提交当前密码、新密码和 CSRF, 成功后清除内存令牌", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        user: { id: "u1", username: "reviewer", display_name: "审核员", role: "reviewer", active: true, created_at: "2026-12-31T00:00:00+00:00" },
+        csrf_token: "csrf-change-token",
+        expires_at: "2026-12-31T12:00:00+00:00",
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: "密码已修改, 请使用新密码重新登录" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await loginSession("reviewer", "current-password-123");
+    const result = await changeOwnPassword("current-password-123", "new-password-123");
+
+    expect(result.message).toContain("重新登录");
+    const call = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(call[0]).toBe("/api/v1/auth/change-password");
+    expect(call[1].method).toBe("POST");
+    expect((call[1].headers as Headers).get("X-CSRF-Token")).toBe("csrf-change-token");
+    expect(JSON.parse(String(call[1].body))).toEqual({
+      current_password: "current-password-123",
+      new_password: "new-password-123",
+    });
+  });
+
+  it("管理员重置密码使用目标路径并提交新密码、原因和 CSRF", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        user: { id: "admin", username: "admin", display_name: "管理员", role: "admin", active: true, created_at: "2026-12-31T00:00:00+00:00" },
+        csrf_token: "csrf-reset-token",
+        expires_at: "2026-12-31T12:00:00+00:00",
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: "账号 operator 的密码已重置" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await loginSession("admin", "current-password-123");
+    const result = await resetAuthUserPassword("user/one", {
+      new_password: "reset-password-123",
+      reason: "用户忘记密码",
+    });
+
+    expect(result.message).toContain("密码已重置");
+    const call = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(call[0]).toBe("/api/v1/auth/users/user%2Fone/reset-password");
+    expect(call[1].method).toBe("POST");
+    expect((call[1].headers as Headers).get("X-CSRF-Token")).toBe("csrf-reset-token");
+    expect(JSON.parse(String(call[1].body))).toEqual({
+      new_password: "reset-password-123",
+      reason: "用户忘记密码",
     });
   });
 
