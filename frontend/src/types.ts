@@ -108,6 +108,8 @@ export interface IssueAccuracyFeedbackRecord {
   note: string;
   actor: string;
   recorded_at: string;
+  /** 管理员对这条反馈的最新处置; 未处置时为空. */
+  latest_disposition?: RuleFeedbackDispositionRecord | null;
 }
 
 export type MissedIssueCategory = "missing_field" | "risk_claim" | "other";
@@ -131,6 +133,53 @@ export interface MissedIssueReportRecord {
   note: string;
   actor: string;
   reported_at: string;
+  /** 管理员对这条漏报线索的最新处置; 历史记录仍保留在审计中. */
+  latest_disposition?: RuleFeedbackDispositionRecord | null;
+}
+
+export type RuleFeedbackKind = "issue_accuracy" | "missed_issue";
+export type RuleFeedbackDecision = "accepted" | "rejected";
+
+export interface RuleFeedbackDispositionRecord {
+  /** 处置记录编号; 同一线索改判会追加新编号而不是覆盖旧记录. */
+  id: number;
+  feedback_kind: RuleFeedbackKind;
+  feedback_id: number;
+  task_version: number;
+  decision: RuleFeedbackDecision;
+  note: string;
+  actor: string;
+  recorded_at: string;
+}
+
+export interface RuleFeedbackItem {
+  /** 跨任务队列中的有效/误报判断或疑似漏报. */
+  feedback_kind: RuleFeedbackKind;
+  feedback_id: number;
+  task_id: string;
+  sku: string;
+  product_name: string;
+  data_source: ListingDataSource;
+  trial_cohort: string | null;
+  version: number;
+  submitted_by: string;
+  submitted_at: string;
+  issue_id: string | null;
+  classification: "confirmed" | "false_positive" | null;
+  category: MissedIssueCategory | null;
+  section: string | null;
+  excerpt: string | null;
+  note: string;
+  latest_disposition: RuleFeedbackDispositionRecord | null;
+}
+
+export interface RuleFeedbackListResponse {
+  items: RuleFeedbackItem[];
+  total: number;
+  open_count: number;
+  triaged_count: number;
+  limit: number;
+  offset: number;
 }
 
 export interface ReviewReport {

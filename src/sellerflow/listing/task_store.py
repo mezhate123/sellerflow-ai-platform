@@ -28,6 +28,13 @@ from sellerflow.listing.models import (
     ReviewReport,
     TargetMarketplace,
 )
+from sellerflow.listing.rule_feedback_models import (
+    RuleFeedbackDecision,
+    RuleFeedbackDispositionRecord,
+    RuleFeedbackItem,
+    RuleFeedbackKind,
+    RuleFeedbackListResponse,
+)
 from sellerflow.listing.task_models import (
     IssueAccuracyFeedbackRecord,
     ListingTaskDetail,
@@ -180,6 +187,24 @@ CREATE TABLE IF NOT EXISTS listing_missed_issue_reports (
 CREATE INDEX IF NOT EXISTS idx_listing_missed_reports_task
     ON listing_missed_issue_reports(task_id, id DESC);
 
+CREATE TABLE IF NOT EXISTS listing_rule_feedback_dispositions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    feedback_kind TEXT NOT NULL CHECK (
+        feedback_kind IN ('issue_accuracy', 'missed_issue')
+    ),
+    feedback_id INTEGER NOT NULL,
+    task_version INTEGER NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('accepted', 'rejected')),
+    note TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES listing_tasks(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_listing_rule_feedback_disposition_item
+    ON listing_rule_feedback_dispositions(task_id, feedback_kind, feedback_id, id DESC);
+
 CREATE TABLE IF NOT EXISTS listing_task_comments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id TEXT NOT NULL,
@@ -226,6 +251,34 @@ def _utc_now() -> datetime:
 def _parse_datetime(value: str) -> datetime:
     """把数据库中的 ISO 时间字符串还原为带时区的 datetime."""
     return datetime.fromisoformat(value)
+
+
+def _build_disposition_record(row: sqlite3.Row) -> RuleFeedbackDispositionRecord:
+    """把数据库处置记录还原为强类型模型, 供任务详情和规则反馈队列共用."""
+    return RuleFeedbackDispositionRecord(
+        id=int(row["id"]),
+        feedback_kind=RuleFeedbackKind(str(row["feedback_kind"])),
+        feedback_id=int(row["feedback_id"]),
+        task_version=int(row["task_version"]),
+        decision=RuleFeedbackDecision(str(row["decision"])),
+        note=str(row["note"]),
+        actor=str(row["actor"]),
+        recorded_at=_parse_datetime(str(row["recorded_at"])),
+    )
+
+
+def _latest_disposition_map(
+    rows: list[sqlite3.Row],
+) -> dict[tuple[RuleFeedbackKind, int], RuleFeedbackDispositionRecord]:
+    """按反馈线索归并最新处置; 表只追加, 编号更大的记录代表更晚决定."""
+    latest: dict[tuple[RuleFeedbackKind, int], RuleFeedbackDispositionRecord] = {}
+    for row in rows:
+        record = _build_disposition_record(row)
+        key = (record.feedback_kind, record.feedback_id)
+        current = latest.get(key)
+        if current is None or record.id > current.id:
+            latest[key] = record
+    return latest
 
 
 def _is_overdue(status: ListingTaskStatus, due_at: datetime | None, now: datetime) -> bool:
@@ -593,6 +646,12 @@ class ReviewTaskStore:
                 "WHERE task_id = ? ORDER BY id ASC",
                 (task_id,),
             ).fetchall()
+            disposition_rows = connection.execute(
+                "SELECT id, task_id, feedback_kind, feedback_id, task_version, decision, "
+                "note, actor, recorded_at FROM listing_rule_feedback_dispositions "
+                "WHERE task_id = ? ORDER BY id ASC",
+                (task_id,),
+            ).fetchall()
             comment_rows = connection.execute(
                 "SELECT id, task_id, version, author_id, author_name, body, mentions_json, "
                 "created_at, resolved_at, resolved_by_id, resolved_by_name, resolution_note "
@@ -608,6 +667,7 @@ class ReviewTaskStore:
             feedback_rows,
             missed_rows,
             comment_rows,
+            disposition_rows,
             _utc_now(),
         )
 
@@ -1312,6 +1372,176 @@ class ReviewTaskStore:
             )
         return self.get_task(task_id)
 
+    def list_rule_feedback(
+        self,
+        status: Literal["open", "triaged", "all"] = "open",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> RuleFeedbackListResponse:
+        """汇总跨任务规则反馈并附带最新处置, 让规则负责人无需逐任务翻找."""
+        with self._connection() as connection:
+            issue_rows = connection.execute(
+                """
+                SELECT f.id AS feedback_id, f.task_id, f.version, f.issue_id,
+                       f.classification, f.note, f.actor AS submitted_by,
+                       f.recorded_at AS submitted_at, t.sku, t.product_name,
+                       t.data_source, t.trial_cohort
+                FROM listing_issue_accuracy_feedback f
+                JOIN listing_tasks t ON t.id = f.task_id
+                ORDER BY f.id DESC
+                """
+            ).fetchall()
+            missed_rows = connection.execute(
+                """
+                SELECT f.id AS feedback_id, f.task_id, f.version, f.category,
+                       f.section, f.excerpt, f.note, f.actor AS submitted_by,
+                       f.reported_at AS submitted_at, t.sku, t.product_name,
+                       t.data_source, t.trial_cohort
+                FROM listing_missed_issue_reports f
+                JOIN listing_tasks t ON t.id = f.task_id
+                ORDER BY f.id DESC
+                """
+            ).fetchall()
+            disposition_rows = connection.execute(
+                "SELECT id, task_id, feedback_kind, feedback_id, task_version, decision, "
+                "note, actor, recorded_at FROM listing_rule_feedback_dispositions "
+                "ORDER BY id ASC"
+            ).fetchall()
+
+        latest_dispositions = _latest_disposition_map(disposition_rows)
+        items: list[RuleFeedbackItem] = []
+        seen_issue_feedback: set[tuple[str, int, str]] = set()
+        for row in issue_rows:
+            feedback_id = int(row["feedback_id"])
+            # 同一问题多次改判时只把最新判断送入处置队列, 旧判断仍在任务历史中保留.
+            issue_key = (str(row["task_id"]), int(row["version"]), str(row["issue_id"]))
+            if issue_key in seen_issue_feedback:
+                continue
+            seen_issue_feedback.add(issue_key)
+            items.append(
+                RuleFeedbackItem(
+                    feedback_kind=RuleFeedbackKind.ISSUE_ACCURACY,
+                    feedback_id=feedback_id,
+                    task_id=str(row["task_id"]),
+                    sku=str(row["sku"]),
+                    product_name=str(row["product_name"]),
+                    data_source=ListingDataSource(str(row["data_source"])),
+                    trial_cohort=(
+                        str(row["trial_cohort"]) if row["trial_cohort"] is not None else None
+                    ),
+                    version=int(row["version"]),
+                    submitted_by=str(row["submitted_by"]),
+                    submitted_at=_parse_datetime(str(row["submitted_at"])),
+                    issue_id=str(row["issue_id"]),
+                    classification=cast(
+                        Literal["confirmed", "false_positive"], str(row["classification"])
+                    ),
+                    note=str(row["note"]),
+                    latest_disposition=latest_dispositions.get(
+                        (RuleFeedbackKind.ISSUE_ACCURACY, feedback_id)
+                    ),
+                )
+            )
+        for row in missed_rows:
+            feedback_id = int(row["feedback_id"])
+            items.append(
+                RuleFeedbackItem(
+                    feedback_kind=RuleFeedbackKind.MISSED_ISSUE,
+                    feedback_id=feedback_id,
+                    task_id=str(row["task_id"]),
+                    sku=str(row["sku"]),
+                    product_name=str(row["product_name"]),
+                    data_source=ListingDataSource(str(row["data_source"])),
+                    trial_cohort=(
+                        str(row["trial_cohort"]) if row["trial_cohort"] is not None else None
+                    ),
+                    version=int(row["version"]),
+                    submitted_by=str(row["submitted_by"]),
+                    submitted_at=_parse_datetime(str(row["submitted_at"])),
+                    category=cast(
+                        Literal["missing_field", "risk_claim", "other"], str(row["category"])
+                    ),
+                    section=str(row["section"]),
+                    excerpt=str(row["excerpt"]) if row["excerpt"] is not None else None,
+                    note=str(row["note"]),
+                    latest_disposition=latest_dispositions.get(
+                        (RuleFeedbackKind.MISSED_ISSUE, feedback_id)
+                    ),
+                )
+            )
+
+        # 队列先显示尚未处置的线索, 同状态内按提交时间和编号倒序便于处理最新证据.
+        items.sort(
+            key=lambda item: (
+                item.latest_disposition is not None,
+                -item.submitted_at.timestamp(),
+                -item.feedback_id,
+            )
+        )
+        open_count = sum(item.latest_disposition is None for item in items)
+        triaged_count = len(items) - open_count
+        if status == "open":
+            filtered = [item for item in items if item.latest_disposition is None]
+        elif status == "triaged":
+            filtered = [item for item in items if item.latest_disposition is not None]
+        else:
+            filtered = items
+        return RuleFeedbackListResponse(
+            items=filtered[offset : offset + limit],
+            total=len(filtered),
+            open_count=open_count,
+            triaged_count=triaged_count,
+            limit=limit,
+            offset=offset,
+        )
+
+    def triage_rule_feedback(
+        self,
+        feedback_kind: RuleFeedbackKind,
+        feedback_id: int,
+        decision: RuleFeedbackDecision,
+        note: str,
+        actor: str,
+    ) -> RuleFeedbackItem:
+        """追加管理员处置, 不改写运营原始反馈; 再次处置会保留更早决定."""
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            if feedback_kind is RuleFeedbackKind.ISSUE_ACCURACY:
+                feedback_row = connection.execute(
+                    "SELECT task_id, version FROM listing_issue_accuracy_feedback WHERE id = ?",
+                    (feedback_id,),
+                ).fetchone()
+            else:
+                feedback_row = connection.execute(
+                    "SELECT task_id, version FROM listing_missed_issue_reports WHERE id = ?",
+                    (feedback_id,),
+                ).fetchone()
+            if feedback_row is None:
+                raise ListingTaskNotFoundError(f"反馈记录 {feedback_id} 不存在")
+            task_id = str(feedback_row["task_id"])
+            connection.execute(
+                "INSERT INTO listing_rule_feedback_dispositions "
+                "(task_id, feedback_kind, feedback_id, task_version, decision, note, actor, "
+                "recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    feedback_kind.value,
+                    feedback_id,
+                    int(feedback_row["version"]),
+                    decision.value,
+                    note,
+                    actor,
+                    now,
+                ),
+            )
+
+        result = self.list_rule_feedback(status="all", limit=1_000_000)
+        return next(
+            item
+            for item in result.items
+            if item.feedback_kind is feedback_kind and item.feedback_id == feedback_id
+        )
+
     @staticmethod
     def _changed_fields(old_draft: ListingDraft, new_draft: ListingDraft) -> list[str]:
         """列出本次人工保存实际修改了哪些顶层草稿字段."""
@@ -1414,6 +1644,7 @@ class ReviewTaskStore:
         feedback_rows: list[sqlite3.Row] | None = None,
         missed_rows: list[sqlite3.Row] | None = None,
         comment_rows: list[sqlite3.Row] | None = None,
+        disposition_rows: list[sqlite3.Row] | None = None,
         now: datetime | None = None,
     ) -> ListingTaskDetail:
         """把任务主表、当前版本、AI 原稿和操作事件组装成完整详情."""
@@ -1433,6 +1664,7 @@ class ReviewTaskStore:
         original_draft = ListingDraft.model_validate_json(str(original_row["draft_json"]))
         original_review = ReviewReport.model_validate_json(str(original_row["review_json"]))
         history = [ReviewTaskStore._build_event(event_row) for event_row in event_rows]
+        latest_dispositions = _latest_disposition_map(disposition_rows or [])
 
         approved_version_value = task_row["approved_version"]
         reviewed_at_value = task_row["reviewed_at"]
@@ -1514,6 +1746,9 @@ class ReviewTaskStore:
                     note=str(row["note"]),
                     actor=str(row["actor"]),
                     recorded_at=_parse_datetime(str(row["recorded_at"])),
+                    latest_disposition=latest_dispositions.get(
+                        (RuleFeedbackKind.ISSUE_ACCURACY, int(row["id"]))
+                    ),
                 )
                 for row in (feedback_rows or [])
             ],
@@ -1541,6 +1776,9 @@ class ReviewTaskStore:
                     note=str(row["note"]),
                     actor=str(row["actor"]),
                     reported_at=_parse_datetime(str(row["reported_at"])),
+                    latest_disposition=latest_dispositions.get(
+                        (RuleFeedbackKind.MISSED_ISSUE, int(row["id"]))
+                    ),
                 )
                 for row in (missed_rows or [])
             ],

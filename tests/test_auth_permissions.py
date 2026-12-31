@@ -614,3 +614,53 @@ async def test_personal_work_exposes_sla_counts_and_orders_risk_first(
     assert work["assigned_tasks"][2]["is_overdue"] is False
     await admin.aclose()
     await reviewer.aclose()
+
+
+async def test_only_admin_can_triage_rule_feedback(tmp_path: Path) -> None:
+    """审核人可提交反馈但不能决定规则去向, 管理员处置保留可信身份并进入审计."""
+    app = build_secure_app(tmp_path)
+    reviewer, reviewer_csrf = await login_client(app, "reviewer1")
+    admin, admin_csrf = await login_client(app, "admin")
+    auditor, _ = await login_client(app, "auditor")
+
+    created = await reviewer.post(
+        "/api/v1/listing-drafts", json=SOURCE, headers={"X-CSRF-Token": reviewer_csrf}
+    )
+    assert created.status_code == 200
+    task = created.json()
+    issue_id = task["review"]["issues"][0]["id"]
+    feedback = await reviewer.post(
+        f"/api/v1/listing-drafts/{task['id']}/feedback/issues",
+        json={
+            "issue_id": issue_id,
+            "classification": "false_positive",
+            "note": "审核人认为该提示在商品语境中属于误报",
+        },
+        headers={"X-CSRF-Token": reviewer_csrf},
+    )
+    assert feedback.status_code == 200
+    item = (await reviewer.get("/api/v1/rule-feedback")).json()["items"][0]
+    path = f"/api/v1/rule-feedback/{item['feedback_kind']}/{item['feedback_id']}/dispositions"
+
+    forbidden = await reviewer.post(
+        path,
+        json={"decision": "accepted", "note": "审核人无权决定规则调整"},
+        headers={"X-CSRF-Token": reviewer_csrf},
+    )
+    assert forbidden.status_code == 403
+    accepted = await admin.post(
+        path,
+        json={"decision": "accepted", "note": "管理员确认需要复核该误报依据"},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["latest_disposition"]["actor"] == "平台管理员 (admin)"
+    assert (await auditor.get("/api/v1/rule-feedback")).status_code == 200
+    audit = (await auditor.get("/api/v1/audit-events")).json()
+    assert any(
+        event["event_type"] == "rule_feedback_triaged" and event["actor"] == "平台管理员 (admin)"
+        for event in audit["items"]
+    )
+    await reviewer.aclose()
+    await admin.aclose()
+    await auditor.aclose()

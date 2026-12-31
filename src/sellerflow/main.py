@@ -13,6 +13,7 @@ from sellerflow.api.executions import create_execution_router
 from sellerflow.api.inventory_rules import create_inventory_rule_router
 from sellerflow.api.listing_drafts import create_listing_draft_router
 from sellerflow.api.review_metrics import create_review_metrics_router
+from sellerflow.api.rule_feedback import create_rule_feedback_router
 from sellerflow.audit.service import AuditService
 from sellerflow.auth.access import AccessControl
 from sellerflow.auth.store import AuthStore
@@ -57,6 +58,7 @@ def create_app(
         create_listing_draft_router(listing_generator, review_store, access, auth_store)
     )
     application.include_router(create_review_metrics_router(review_store, access))
+    application.include_router(create_rule_feedback_router(review_store, access))
     # 执行表与审核任务共用 SQLite 文件, 当前只装配模拟平台, 不包含任何真实店铺凭据.
     exec_store = execution_store if execution_store is not None else ExecutionStore(database_target)
     adapter = platform_adapter if platform_adapter is not None else SandboxPlatformAdapter()

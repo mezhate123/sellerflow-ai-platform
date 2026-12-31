@@ -1403,3 +1403,102 @@ async def test_closed_task_keeps_rule_accuracy_feedback_and_missed_issue_reports
     assert real_metrics["total_tasks"] == 0
     assert real_metrics["missed_issue_reports"] == 0
     assert real_metrics["recorded_tasks_by_source"]["constructed_sample"] == 1
+
+
+async def test_rule_feedback_queue_triages_without_rewriting_original_feedback(
+    client: httpx.AsyncClient,
+) -> None:
+    """跨任务队列可处置有效/误报判断和漏报, 原反馈与较早处置都保持不可变."""
+    created = await create_task(client)
+    task_id = created["id"]
+    issue_id = created["review"]["issues"][0]["id"]
+    issue_feedback = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/feedback/issues",
+        json={
+            "issue_id": issue_id,
+            "classification": "false_positive",
+            "note": "该措辞在当前商品语境中只是普通规格说明",
+        },
+    )
+    assert issue_feedback.status_code == 200
+    missed = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/feedback/missed",
+        json={
+            "category": "risk_claim",
+            "section": "description",
+            "excerpt": "waterproof forever",
+            "note": "绝对化防水承诺没有被现有规则发现",
+        },
+    )
+    assert missed.status_code == 200
+
+    opened = await client.get("/api/v1/rule-feedback")
+    assert opened.status_code == 200
+    opened_body = opened.json()
+    assert opened_body["total"] == 2
+    assert opened_body["open_count"] == 2
+    assert opened_body["triaged_count"] == 0
+    assert {item["feedback_kind"] for item in opened_body["items"]} == {
+        "issue_accuracy",
+        "missed_issue",
+    }
+    by_kind = {item["feedback_kind"]: item for item in opened_body["items"]}
+
+    issue_item = by_kind["issue_accuracy"]
+    accepted = await client.post(
+        f"/api/v1/rule-feedback/issue_accuracy/{issue_item['feedback_id']}/dispositions",
+        json={"decision": "accepted", "note": "纳入误报规则复核并补充上下文样例"},
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["latest_disposition"]["decision"] == "accepted"
+    assert accepted.json()["latest_disposition"]["actor"] == "当前管理员"
+    missed_item = by_kind["missed_issue"]
+    rejected = await client.post(
+        f"/api/v1/rule-feedback/missed_issue/{missed_item['feedback_id']}/dispositions",
+        json={"decision": "rejected", "note": "当前证据不足, 暂不形成通用规则"},
+    )
+    assert rejected.status_code == 200
+
+    still_open = (await client.get("/api/v1/rule-feedback")).json()
+    assert still_open["total"] == 0
+    assert still_open["open_count"] == 0
+    assert still_open["triaged_count"] == 2
+    triaged = (await client.get("/api/v1/rule-feedback", params={"status": "triaged"})).json()
+    assert triaged["total"] == 2
+    assert all(item["latest_disposition"] is not None for item in triaged["items"])
+
+    # 任务详情同步显示处置结果, 原始反馈内容没有被更新或覆盖.
+    detail = (await client.get(f"/api/v1/listing-drafts/{task_id}")).json()
+    assert detail["issue_accuracy_feedback"][0]["note"] == "该措辞在当前商品语境中只是普通规格说明"
+    assert detail["issue_accuracy_feedback"][0]["latest_disposition"]["decision"] == "accepted"
+    assert detail["missed_issue_reports"][0]["latest_disposition"]["decision"] == "rejected"
+
+    # 改判追加新记录, 队列仍只有同一线索, 统一审计保留两次管理员决定.
+    changed = await client.post(
+        f"/api/v1/rule-feedback/issue_accuracy/{issue_item['feedback_id']}/dispositions",
+        json={"decision": "rejected", "note": "补充资料后确认该措辞属于真实风险"},
+    )
+    assert changed.status_code == 200
+    assert changed.json()["latest_disposition"]["decision"] == "rejected"
+    all_items = (await client.get("/api/v1/rule-feedback", params={"status": "all"})).json()
+    assert all_items["total"] == 2
+    audit = (
+        await client.get("/api/v1/audit-events", params={"event_type": "rule_feedback_triaged"})
+    ).json()
+    assert audit["total"] == 3
+    assert {event["summary"] for event in audit["items"]} == {
+        "规则反馈纳入评估",
+        "规则反馈不纳入调整",
+    }
+    assert all(event["listing_task_id"] == task_id for event in audit["items"])
+
+    missing = await client.post(
+        "/api/v1/rule-feedback/missed_issue/999999/dispositions",
+        json={"decision": "accepted", "note": "不存在的反馈不能处置"},
+    )
+    assert missing.status_code == 404
+    too_short = await client.post(
+        f"/api/v1/rule-feedback/issue_accuracy/{issue_item['feedback_id']}/dispositions",
+        json={"decision": "accepted", "note": "短"},
+    )
+    assert too_short.status_code == 422

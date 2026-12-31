@@ -30,6 +30,7 @@ import ExecutionCenter from "./components/ExecutionCenter";
 import OverviewPage from "./components/OverviewPage";
 import InventoryCenter from "./components/InventoryCenter";
 import RuleConfiguration from "./components/RuleConfiguration";
+import RuleFeedbackCenter from "./components/RuleFeedbackCenter";
 import LoginPage from "./components/LoginPage";
 import AccountManagement from "./components/AccountManagement";
 import QueueSidebar, {
@@ -96,7 +97,7 @@ interface WorkbenchProps {
 
 /** 已认证的 SellerFlow AI 工作台, 负责业务页面状态与 API 交互. */
 function Workbench({ session, onLogout }: WorkbenchProps) {
-  const [view, setView] = useState<"overview" | "review" | "executions" | "inventory" | "audit" | "rules" | "accounts">("overview");
+  const [view, setView] = useState<"overview" | "review" | "executions" | "inventory" | "audit" | "feedback" | "rules" | "accounts">("overview");
   const [filter, setFilter] = useState<TaskFilter>("needs_review");
   const [queueControls, setQueueControls] = useState<TaskQueueControls>(EMPTY_QUEUE_CONTROLS);
   const [queuePage, setQueuePage] = useState(0);
@@ -720,6 +721,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
           <button type="button" className={view === "executions" ? "active" : ""} onClick={() => setView("executions")}>平台执行中心 <span>SANDBOX</span></button>
           <button type="button" className={view === "inventory" ? "active" : ""} onClick={() => setView("inventory")}>库存中心</button>
           <button type="button" className={view === "audit" ? "active" : ""} onClick={() => setView("audit")}>审计中心</button>
+          <button type="button" className={view === "feedback" ? "active" : ""} onClick={() => setView("feedback")}>规则反馈</button>
           <button type="button" className={view === "rules" ? "active" : ""} onClick={() => setView("rules")}>规则配置</button>
           {session.user.role === "admin" ? <button type="button" className={view === "accounts" ? "active" : ""} onClick={() => setView("accounts")}>账号管理</button> : null}
         </nav>
@@ -741,7 +743,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
         </div>
       ) : null}
 
-      {view === "overview" ? <OverviewPage onOpenReview={(nextFilter) => { setFilter(nextFilter); setQueuePage(0); setView("review"); }} onOpenTask={(taskId) => { setFilter("all"); setQueueControls(EMPTY_QUEUE_CONTROLS); setQueuePage(0); setSelectedId(taskId); setView("review"); }} onOpenExecutions={() => setView("executions")} onOpenInventory={() => setView("inventory")} onOpenAudit={() => setView("audit")} /> : view === "accounts" && session.user.role === "admin" ? <AccountManagement /> : view === "rules" ? <RuleConfiguration operator={operator} /> : view === "audit" ? <AuditCenter onOpenDomain={(domain) => setView(domain === "execution" ? "executions" : domain === "rules" ? "rules" : domain === "auth" ? (session.user.role === "admin" ? "accounts" : "audit") : domain)} /> : view === "inventory" ? <InventoryCenter onOpenExecutions={() => setView("executions")} /> : view === "review" ? <div className="app-body">
+      {view === "overview" ? <OverviewPage onOpenReview={(nextFilter) => { setFilter(nextFilter); setQueuePage(0); setView("review"); }} onOpenTask={(taskId) => { setFilter("all"); setQueueControls(EMPTY_QUEUE_CONTROLS); setQueuePage(0); setSelectedId(taskId); setView("review"); }} onOpenExecutions={() => setView("executions")} onOpenInventory={() => setView("inventory")} onOpenAudit={() => setView("audit")} /> : view === "accounts" && session.user.role === "admin" ? <AccountManagement /> : view === "rules" ? <RuleConfiguration operator={operator} /> : view === "audit" ? <AuditCenter onOpenDomain={(domain) => setView(domain === "execution" ? "executions" : domain === "rules" ? "rules" : domain === "auth" ? (session.user.role === "admin" ? "accounts" : "audit") : domain)} /> : view === "feedback" ? <RuleFeedbackCenter canTriage={session.user.role === "admin"} onOpenTask={(taskId) => { setFilter("all"); setQueueControls(EMPTY_QUEUE_CONTROLS); setQueuePage(0); setSelectedId(taskId); setView("review"); }} /> : view === "inventory" ? <InventoryCenter onOpenExecutions={() => setView("executions")} /> : view === "review" ? <div className="app-body">
         <QueueSidebar
           filter={filter}
           tasks={tasks}
