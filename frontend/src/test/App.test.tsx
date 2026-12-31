@@ -32,6 +32,9 @@ const SUMMARY: ListingTaskSummary = {
   target_marketplace: "amazon_us",
   data_source: "constructed_sample",
   trial_cohort: null,
+  assigned_reviewer_id: null,
+  assigned_reviewer_name: null,
+  assigned_at: null,
   status: "needs_review",
   generator_model: "deepseek-flash",
   current_version: 1,
@@ -45,6 +48,7 @@ const SUMMARY: ListingTaskSummary = {
 
 const DETAIL: ListingTaskDetail = {
   ...SUMMARY,
+  assigned_by: null,
   approved_version: null,
   source: {
     sku: SUMMARY.sku,
