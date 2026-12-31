@@ -155,7 +155,7 @@ uv run --frozen pyright
 uv run --frozen pytest
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `76 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `77 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
 
 ### 5.2 前端
 
