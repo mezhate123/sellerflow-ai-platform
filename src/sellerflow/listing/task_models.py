@@ -101,6 +101,47 @@ class TaskAssignmentRequest(BaseModel):
     reason: str = Field(default="", max_length=500)
 
 
+class TaskCommentCreateRequest(BaseModel):
+    """新增跟进备注; 正文中的 @username 由服务端解析为启用账号."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    body: str = Field(min_length=2, max_length=2000)
+
+
+class TaskCommentResolveRequest(BaseModel):
+    """标记跟进备注已解决时可选填写处理结论."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    note: str = Field(default="", max_length=1000)
+
+
+class TaskCommentMention(BaseModel):
+    """被 @ 的启用账号快照, 不保存密码或邮箱."""
+
+    user_id: str
+    username: str
+    display_name: str
+
+
+class TaskCommentRecord(BaseModel):
+    """任务协作区的一条追加式跟进备注及其解决状态."""
+
+    id: int
+    task_id: str
+    version: int
+    author_id: str
+    author_name: str
+    body: str
+    mentions: list[TaskCommentMention] = Field(default_factory=list[TaskCommentMention])
+    created_at: datetime
+    resolved_at: datetime | None = None
+    resolved_by_id: str | None = None
+    resolved_by_name: str | None = None
+    resolution_note: str | None = None
+
+
 class IssueResolutionRequest(BaseModel):
     """审核人处理当前版本一条问题; 操作人由认证会话覆盖, 请求不能伪造."""
 
@@ -284,6 +325,7 @@ class ListingTaskDetail(BaseModel):
     missed_issue_reports: list[MissedIssueReportRecord] = Field(
         default_factory=list[MissedIssueReportRecord]
     )
+    comments: list[TaskCommentRecord] = Field(default_factory=list[TaskCommentRecord])
 
 
 class ListingTaskListResponse(BaseModel):
