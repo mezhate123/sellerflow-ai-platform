@@ -8,6 +8,7 @@ export type ListingDataSource =
   | "legacy_unclassified";
 export type TaskStatus = "needs_review" | "approved" | "returned";
 export type ReviewAction = "approve" | "return";
+export type ListingExportFormat = "json" | "csv";
 export type ReviewEventType = "created" | "draft_edited" | "approved" | "returned" | "reopened";
 
 export interface GroundedText {
@@ -205,6 +206,13 @@ export interface ListingTaskDetail {
   /** 该任务积累的疑似漏报记录. */
   missed_issue_reports?: MissedIssueReportRecord[];
   history: ReviewAuditEvent[];
+}
+
+export interface ListingExportDownload {
+  /** 定稿交接文件内容. */
+  blob: Blob;
+  /** 后端提供的安全文件名. */
+  filename: string;
 }
 
 export interface ListingTaskListResponse {

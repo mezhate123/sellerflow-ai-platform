@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import {
   createListingTask,
+  exportApprovedListing,
   getAuthSession,
   getErrorMessage,
   getListingTask,
@@ -32,6 +33,7 @@ import type {
   FeedbackSection,
   IssueAccuracyFeedbackRecord,
   ListingDraft,
+  ListingExportFormat,
   ListingTaskDetail,
   ListingTaskSummary,
   ReviewAction,
@@ -334,6 +336,30 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
   }
 
+  /** 下载已批准定稿并由浏览器保存为 JSON/CSV 交接文件. */
+  async function handleExport(format: ListingExportFormat) {
+    if (detail === null || detail.status !== "approved") {
+      return;
+    }
+    setBusy("export");
+    setActionError(null);
+    setNotice(null);
+    try {
+      const download = await exportApprovedListing(detail.id, format);
+      const url = URL.createObjectURL(download.blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = download.filename;
+      link.click();
+      URL.revokeObjectURL(url);
+      setNotice(`已生成 ${download.filename}，请按内部数据管理要求交接使用。`);
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   /** 记录审核人对当前版本问题的明确处理结论, 并刷新审批门禁状态. */
   async function handleResolveIssue(
     issueId: string,
@@ -517,6 +543,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
               onApprove={() => void handleReview("approve")}
               onReturn={() => void handleReview("return")}
               onReopen={() => void handleReopen()}
+              onExport={(format) => void handleExport(format)}
               onResolveIssue={(issueId, decision, reason) => void handleResolveIssue(issueId, decision, reason)}
               onClassifyIssue={handleClassifyIssue}
               onReportMissedIssue={handleReportMissedIssue}

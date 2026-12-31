@@ -14,6 +14,7 @@ import type {
   IssueAccuracyFeedbackRecord,
   IssueResolution,
   ListingDraft,
+  ListingExportFormat,
   ListingTaskDetail,
   MissedIssueCategory,
   ReviewIssue,
@@ -21,7 +22,7 @@ import type {
 import ReviewFeedbackPanel from "./ReviewFeedbackPanel";
 import StatusBadge from "./StatusBadge";
 
-export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "resolve" | "feedback" | null;
+export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "resolve" | "feedback" | null;
 
 interface ReviewWorkspaceProps {
   /** 当前任务的完整详情, 包含当前稿、AI 原稿和操作历史. */
@@ -56,6 +57,8 @@ interface ReviewWorkspaceProps {
   onReturn: () => void;
   /** 填写原因后把已退回任务重新打开修订. */
   onReopen: () => void;
+  /** 下载已批准定稿的 JSON 或 CSV 交接文件. */
+  onExport: (format: ListingExportFormat) => void;
   /** 记录当前版本某条问题的接受风险或不适用结论. */
   onResolveIssue: (issueId: string, decision: IssueResolution["decision"], reason: string) => void;
   /** 反馈一条检查问题是否有效或属于误报. */
@@ -91,6 +94,7 @@ export default function ReviewWorkspace({
   onApprove,
   onReturn,
   onReopen,
+  onExport,
   onResolveIssue,
   onClassifyIssue,
   onReportMissedIssue,
@@ -171,7 +175,15 @@ export default function ReviewWorkspace({
             审核人 {detail.reviewer_name ?? "-"} · {formatDateTime(detail.reviewed_at)}
           </span>
           {detail.review_comment ? <p>审核意见：{detail.review_comment}</p> : null}
-          <small>此状态只代表公司内部审核完成，本版本不会自动提交到亚马逊。</small>
+          <div className="export-actions">
+            <button className="secondary-button" type="button" onClick={() => onExport("json")} disabled={busy !== null}>
+              {busy === "export" ? "正在准备…" : "下载 JSON"}
+            </button>
+            <button className="secondary-button" type="button" onClick={() => onExport("csv")} disabled={busy !== null}>
+              下载 CSV
+            </button>
+          </div>
+          <small>导出只包含内部定稿内容和必要审核信息，不含供应商原始资料或操作历史；不会提交到亚马逊。</small>
         </div>
       ) : null}
 

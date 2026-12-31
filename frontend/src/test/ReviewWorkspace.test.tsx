@@ -93,6 +93,7 @@ function renderWorkspace(overrides: Partial<React.ComponentProps<typeof ReviewWo
     onApprove: vi.fn(),
     onReturn: vi.fn(),
     onReopen: vi.fn(),
+    onExport: vi.fn(),
     onResolveIssue: vi.fn(),
     onClassifyIssue: vi.fn(async () => true),
     onReportMissedIssue: vi.fn(async () => true),
@@ -157,6 +158,25 @@ describe("运营审核工作区", () => {
     fireEvent.click(readyButton);
 
     expect(onReopen).toHaveBeenCalledOnce();
+  });
+
+  it("已批准定稿提供 JSON 和 CSV 交接下载", () => {
+    const onExport = vi.fn();
+    const approved: ListingTaskDetail = {
+      ...DETAIL,
+      status: "approved",
+      approved_version: 1,
+      reviewer_name: "主管李",
+      reviewed_at: "2026-12-30T10:00:00+00:00",
+      review_comment: "核对完成",
+    };
+    renderWorkspace({ detail: approved, onExport });
+
+    expect(screen.getByText(/内部定稿版本 v1/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "下载 JSON" }));
+    fireEvent.click(screen.getByRole("button", { name: "下载 CSV" }));
+    expect(onExport).toHaveBeenNthCalledWith(1, "json");
+    expect(onExport).toHaveBeenNthCalledWith(2, "csv");
   });
 
   it("展示最新规则反馈并把新判断作为不可覆盖记录提交", async () => {

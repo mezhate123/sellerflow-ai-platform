@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from sellerflow.auth.access import AccessControl, actor_for
 from sellerflow.auth.models import Permission, User
@@ -14,6 +14,7 @@ from sellerflow.listing.errors import (
     InvalidTaskStateError,
     ListingTaskNotFoundError,
 )
+from sellerflow.listing.export import ListingExportFormat, build_listing_export
 from sellerflow.listing.models import ListingSourceRequest, ProductSource
 from sellerflow.listing.provider import ListingGenerator
 from sellerflow.listing.task_models import (
@@ -96,6 +97,29 @@ def create_listing_draft_router(
             return service.get_task(task_id)
         except ListingTaskNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @router.get("/{task_id}/export", summary="下载已批准的内部定稿用于交接")
+    def export_listing_task(
+        task_id: str,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_READ))],
+        export_format: Annotated[
+            ListingExportFormat,
+            Query(alias="format", description="JSON 结构化交接或 CSV 表格交接"),
+        ] = "json",
+    ) -> Response:
+        """只导出已批准定稿的页面内容和必要审核元数据, 不包含原始供应商资料."""
+        del user
+        try:
+            exported = build_listing_export(service.get_task(task_id), export_format)
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        return Response(
+            content=exported.content,
+            media_type=exported.media_type,
+            headers={"Content-Disposition": f'attachment; filename="{exported.filename}"'},
+        )
 
     @router.patch(
         "/{task_id}",
