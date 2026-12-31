@@ -26,6 +26,7 @@ class ListingTaskStatus(StrEnum):
 
 
 TaskSort = Literal["updated_desc", "updated_asc", "risk_desc", "missing_desc"]
+TaskAssignmentFilter = Literal["any", "mine", "unassigned"]
 
 
 class ReviewAction(StrEnum):
@@ -44,6 +45,8 @@ class ReviewEventType(StrEnum):
     RETURNED = "returned"
     # 退回任务重新进入可编辑状态时记录, 不覆盖原退回意见.
     REOPENED = "reopened"
+    ASSIGNED = "assigned"
+    UNASSIGNED = "unassigned"
 
 
 class DraftEditRequest(BaseModel):
@@ -87,6 +90,15 @@ class RestoreVersionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     reason: str = Field(min_length=2, max_length=2000)
+
+
+class TaskAssignmentRequest(BaseModel):
+    """认领、分配或取消任务负责人; 空负责人表示取消当前分配."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    assignee_user_id: str | None = Field(default=None, max_length=100)
+    reason: str = Field(default="", max_length=500)
 
 
 class IssueResolutionRequest(BaseModel):
@@ -176,6 +188,8 @@ class ReviewAuditEvent(BaseModel):
     changed_fields: list[str] = Field(default_factory=list[str])
     # 人工保存若由历史版本恢复而来, 记录来源版本供时间线和审计解释.
     restored_from_version: int | None = None
+    assignee_user_id: str | None = None
+    assignee_name: str | None = None
 
 
 class ListingVersionSummary(BaseModel):
@@ -219,6 +233,9 @@ class ListingTaskSummary(BaseModel):
     target_marketplace: TargetMarketplace
     data_source: ListingDataSource
     trial_cohort: str | None = None
+    assigned_reviewer_id: str | None = None
+    assigned_reviewer_name: str | None = None
+    assigned_at: datetime | None = None
     status: ListingTaskStatus
     generator_model: str
     current_version: int
@@ -239,6 +256,10 @@ class ListingTaskDetail(BaseModel):
     target_marketplace: TargetMarketplace
     data_source: ListingDataSource
     trial_cohort: str | None = None
+    assigned_reviewer_id: str | None = None
+    assigned_reviewer_name: str | None = None
+    assigned_at: datetime | None = None
+    assigned_by: str | None = None
     status: ListingTaskStatus
     generator_model: str
     current_version: int
