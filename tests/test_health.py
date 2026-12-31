@@ -4,9 +4,11 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 import sellerflow.main as main_module
-from sellerflow.database import DatabaseTarget
+from sellerflow.database import REQUIRED_SCHEMA_REVISION, DatabaseTarget
 from sellerflow.main import app
 
 
@@ -50,3 +52,9 @@ async def test_ready_returns_503_when_database_is_unavailable(
     assert response.status_code == 503
     assert response.json()["detail"] == "数据库暂时不可用"
     assert (await client.get("/health/live")).status_code == 200
+
+
+def test_required_schema_revision_matches_latest_alembic_head() -> None:
+    """新增迁移后必须同步就绪版本, 防止数据库升级完成但服务仍返回 503."""
+    script = ScriptDirectory.from_config(Config("alembic.ini"))
+    assert script.get_heads() == [REQUIRED_SCHEMA_REVISION]
