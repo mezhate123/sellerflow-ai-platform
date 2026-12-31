@@ -159,6 +159,9 @@ export function listListingTasks(
   if (options.sort) {
     search.set("sort", options.sort);
   }
+  if (options.assignment && options.assignment !== "any") {
+    search.set("assignment", options.assignment);
+  }
   return request<ListingTaskListResponse>(`/api/v1/listing-drafts?${search.toString()}`);
 }
 
@@ -229,6 +232,18 @@ export function reopenListingTask(taskId: string, reason: string): Promise<Listi
   return request<ListingTaskDetail>(
     `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/reopen`,
     { method: "POST", body: JSON.stringify({ reason }) },
+  );
+}
+
+/** 分配、认领或取消任务负责人; 目标用户由后端按角色校验. */
+export function assignListingTask(
+  taskId: string,
+  assigneeUserId: string | null,
+  reason: string,
+): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/assignment`,
+    { method: "PUT", body: JSON.stringify({ assignee_user_id: assigneeUserId, reason }) },
   );
 }
 
