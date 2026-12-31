@@ -1,6 +1,6 @@
 # SellerFlow AI 运行手册
 
-本手册对应 2026-12-30 的本地试运行版本，适用于 Windows PowerShell。当前系统只在本机提供内部审核工作台，不连接真实电商平台。
+本手册对应 2026-12-31 的本地试运行版本，适用于 Windows PowerShell。当前系统只在本机提供内部审核工作台，不连接真实电商平台。
 
 ## 1. 环境要求
 
@@ -97,7 +97,15 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/listing-drafts?status=needs_revi
 Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/listing-drafts?status=needs_review&q=alpha&data_source=test&has_risk=true&has_missing_fields=false&sort=risk_desc&limit=20&offset=0'
 ```
 
-`q` 同时匹配 SKU 和商品名称，不区分大小写；布尔值只接受 `true`/`false`；`sort` 支持 `updated_desc`、`updated_asc`、`risk_desc`、`missing_desc`。`total` 是全部条件过滤后的总数，分页在过滤和排序之后执行。工作台侧栏提供同一组条件、清空按钮和上一页/下一页。
+`q` 同时匹配 SKU 和商品名称，不区分大小写；布尔值只接受 `true`/`false`；`priority` 支持 `low`、`normal`、`high`、`urgent`；`overdue=true|false` 只返回逾期或未逾期任务；`sort` 支持 `updated_desc`、`updated_asc`、`risk_desc`、`missing_desc`、`due_asc`、`priority_desc`。`total` 是全部条件过滤后的总数，分页在过滤和排序之后执行。工作台侧栏提供同一组条件、清空按钮和上一页/下一页。
+
+个人紧急任务查询示例：
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/listing-drafts?status=needs_review&priority=urgent&overdue=true&sort=due_asc'
+```
+
+`is_overdue` 只由服务端按当前 UTC 时间计算。待审核或已退回任务截止时间早于当前时间为逾期；已批准定稿不再计算逾期。浏览器时间只用于 `datetime-local` 输入和本地显示。
 
 ### 4.3 新建任务
 
@@ -133,6 +141,7 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary?scope=all
 - 查看多轮版本：`GET /api/v1/listing-drafts/{task_id}/versions` 返回全部不可变版本和每版关联事件；`GET /api/v1/listing-drafts/{task_id}/versions/{version}` 读取指定版本用于字段对照。历史 GET 接口只读；需恢复时使用下面的独立动作追加新版本。
 - 恢复历史版本为新稿：`POST /api/v1/listing-drafts/{task_id}/versions/{version}/restore`，提交至少两个字符的 `reason`。仅待审核任务可恢复，来源不能是当前版本；服务追加下一版、重新运行当前规则并记录来源版本/原因/操作人，不覆盖旧稿。已批准或已退回任务需先走各自允许流程，且已批准定稿不能直接恢复。
 - 负责人分配：`PUT /api/v1/listing-drafts/{task_id}/assignment`，提交 `assignee_user_id`（`null` 表示取消）和可选说明。管理员可分配/改派/取消，审核员只能认领自己或释放自己；队列 `assignment=mine|unassigned` 可筛“我的待办/未分配”。操作写入审核事件和统一审计。
+- 任务计划：`PATCH /api/v1/listing-drafts/{task_id}/plan`，可提交 `priority`（`low/normal/high/urgent`）和/或 `due_at`（必须带时区且晚于当前时间）。提交 `due_at: null` 取消截止。仅待审核或已退回任务可调整，已批准定稿返回 409；值未变化返回 409。成功响应保持原审核状态和草稿版本，追加 `plan_updated` 事件，并在统一审计保存可信操作人、时间、旧值和新值。
 - 保存修改：`PATCH /api/v1/listing-drafts/{task_id}`，提交 `editor_name` 和完整 `draft`；
 - 通过或退回：`POST /api/v1/listing-drafts/{task_id}/review`，提交 `action`（`approve`/`return`）、`reviewer_name`、`comment`。退回时 `comment` 必填。
 - 重新打开退回任务：`POST /api/v1/listing-drafts/{task_id}/reopen`，提交至少两个字符的 `reason`。只有 `returned` 状态可重开；任务回到待审核队列，当前版本不变，原退回意见仍保留，操作人来自认证会话。
@@ -149,28 +158,29 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary?scope=all
 
 ```powershell
 cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform
-uv run --frozen ruff check .
-uv run --frozen ruff format --check .
-uv run --frozen pyright
-uv run --frozen pytest
+uv run --no-sync ruff format --check .
+uv run --no-sync ruff check .
+uv run --no-sync pyright
+uv run --no-sync pytest -q
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `79 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `85 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0008`、完整业务以及降级/再升级。
 
 ### 5.2 前端
 
 ```powershell
 cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform\frontend
 npm run typecheck
-npm test
+npm test -- --run
 npm run build
 ```
 
-截至本手册更新时，前端应得到 TypeScript 通过、Vitest `60 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `67 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
 
 ## 6. 数据位置、备份与恢复
 
 - 未配置 `SELLERFLOW_DATABASE_URL` 时使用兜底数据库 `data/sellerflow.db`，整个 `data/` 目录已被 Git 忽略；配置 PostgreSQL 后审核反馈与其他领域数据写入同一数据库，并须先执行新的 Alembic migration。
+- Alembic `20261231_0008` 为 `listing_tasks` 增加 `priority`（默认 `normal`）与可空 `due_at`，并扩展 `plan_updated` 事件类型。按当前开发期约定，旧任务直接使用普通优先级和无截止时间，不进行复杂历史回填；部署新代码前执行 `uv run alembic upgrade head`。
 - 备份前先停止后端，确保没有写入。建议用带日期的文件名：
 
 ```powershell
@@ -211,6 +221,8 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 | 修改返回 409 | 任务已经通过或退回 | 已关闭任务不可修改；用新资料创建新任务，不重复提交 |
 | 退回返回 422 | 没填写退回原因或请求格式错误 | 在工作台填写中文退回原因后重试 |
 | 修改返回 422，提示引用了不存在的事实 | 人工稿引用了未提取字段 | 使用已有事实引用；不要只手填一个不存在的 `source_fields` |
+| 计划更新返回 422 | 优先级不在枚举内、请求为空、截止时间无时区或不晚于服务端当前时间 | 使用 `low/normal/high/urgent`；截止时间从带时区的 API 时间输入提交，或在工作台用本地时间控件重新选择未来时间 |
+| 计划更新返回 409 | 任务已批准，或提交的优先级与截止时间没有变化 | 已批准定稿不可再改计划；先刷新任务详情，再只提交实际变化的字段 |
 | 前端显示无法连接后端 | FastAPI 未启动、端口不一致或代理目标错误 | 确认后端健康检查，默认代理到 8000；其他端口设置 `VITE_API_PROXY_TARGET` 后重启前端 |
 | 端口已被占用 | 已有后端或 Vite 实例 | 使用已有实例；或换端口并同步修改代理地址。修改后端端口后要设置前端代理变量 |
 | 数据库暂时被锁 | 多个后端写同一 SQLite 文件或备份时未停服务 | 本地试运行只保留一个后端实例，备份前停止服务，稍后重试 |

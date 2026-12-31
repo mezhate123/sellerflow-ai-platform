@@ -11,6 +11,7 @@ from sellerflow.listing.task_models import (
     IssueResolutionRequest,
     ListingTaskDetail,
     ListingTaskListResponse,
+    ListingTaskPriority,
     ListingTaskStatus,
     ListingVersionDetail,
     ListingVersionHistoryResponse,
@@ -23,6 +24,7 @@ from sellerflow.listing.task_models import (
     TaskCommentCreateRequest,
     TaskCommentMention,
     TaskCommentResolveRequest,
+    TaskPlanUpdateRequest,
     TaskSort,
 )
 from sellerflow.listing.task_store import ReviewTaskStore
@@ -53,6 +55,8 @@ class ListingTaskService:
         has_missing_fields: bool | None = None,
         assigned_to_user_id: str | None = None,
         unassigned_only: bool = False,
+        priority: ListingTaskPriority | None = None,
+        overdue: bool | None = None,
         sort: TaskSort = "updated_desc",
     ) -> ListingTaskListResponse:
         """把组合筛选和排序委托给存储层, 接口层不直接拼接查询逻辑."""
@@ -66,6 +70,8 @@ class ListingTaskService:
             has_missing_fields=has_missing_fields,
             assigned_to_user_id=assigned_to_user_id,
             unassigned_only=unassigned_only,
+            priority=priority,
+            overdue=overdue,
             sort=sort,
         )
 
@@ -131,6 +137,15 @@ class ListingTaskService:
             actor,
             request.reason,
         )
+
+    def update_plan(
+        self,
+        task_id: str,
+        request: TaskPlanUpdateRequest,
+        actor: str,
+    ) -> ListingTaskDetail:
+        """由接口校验可信身份后, 更新优先级/截止时间并记录前后值."""
+        return self._store.update_plan(task_id, request, actor)
 
     def add_comment(
         self,

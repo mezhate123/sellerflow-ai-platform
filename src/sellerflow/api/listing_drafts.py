@@ -13,6 +13,7 @@ from sellerflow.listing.errors import (
     AIProviderRequestError,
     InvalidAIResponseError,
     InvalidDraftEditError,
+    InvalidTaskPlanError,
     InvalidTaskStateError,
     ListingTaskNotFoundError,
 )
@@ -33,6 +34,7 @@ from sellerflow.listing.task_models import (
     IssueResolutionRequest,
     ListingTaskDetail,
     ListingTaskListResponse,
+    ListingTaskPriority,
     ListingTaskStatus,
     ListingVersionDetail,
     ListingVersionHistoryResponse,
@@ -46,6 +48,7 @@ from sellerflow.listing.task_models import (
     TaskCommentCreateRequest,
     TaskCommentMention,
     TaskCommentResolveRequest,
+    TaskPlanUpdateRequest,
     TaskSort,
 )
 from sellerflow.listing.task_service import ListingTaskService
@@ -112,9 +115,17 @@ def create_listing_draft_router(
             bool | None,
             Query(description="按当前版本是否存在缺失核心字段筛选"),
         ] = None,
+        priority: Annotated[
+            ListingTaskPriority | None,
+            Query(description="按 low/normal/high/urgent 优先级筛选"),
+        ] = None,
+        overdue: Annotated[
+            bool | None,
+            Query(description="true 只看逾期, false 只看未逾期, 不传表示不限"),
+        ] = None,
         sort: Annotated[
             TaskSort,
-            Query(description="更新时间、风险数量或缺失数量的排序方式"),
+            Query(description="更新时间、风险、缺失、截止时间或优先级的排序方式"),
         ] = "updated_desc",
         assignment: Annotated[
             TaskAssignmentFilter,
@@ -136,6 +147,8 @@ def create_listing_draft_router(
                 user.id if assignment == "mine" and user.id != "local-unauthenticated" else None
             ),
             unassigned_only=assignment == "unassigned",
+            priority=priority,
+            overdue=overdue,
             sort=sort,
         )
 
@@ -429,6 +442,32 @@ def create_listing_draft_router(
         except InvalidTaskStateError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except InvalidDraftEditError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+
+    @router.patch(
+        "/{task_id}/plan",
+        response_model=ListingTaskDetail,
+        summary="调整任务的优先级与截止时间",
+    )
+    def update_listing_plan(
+        task_id: str,
+        request: TaskPlanUpdateRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_EDIT))],
+    ) -> ListingTaskDetail:
+        """仅待审核或已退回任务可调整计划; 显式 due_at=null 取消截止时间."""
+        try:
+            return service.update_plan(
+                task_id,
+                request,
+                actor_for(user, "本地审核员"),
+            )
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except InvalidTaskPlanError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
             ) from exc

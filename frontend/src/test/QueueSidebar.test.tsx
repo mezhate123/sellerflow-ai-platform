@@ -55,6 +55,8 @@ describe("审核队列组合筛选", () => {
     fireEvent.change(screen.getByLabelText("资料真实来源"), { target: { value: "test" } });
     fireEvent.change(screen.getByLabelText("风险文案"), { target: { value: "yes" } });
     fireEvent.change(screen.getByLabelText("缺失字段"), { target: { value: "no" } });
+    fireEvent.change(screen.getByLabelText("优先级"), { target: { value: "urgent" } });
+    fireEvent.change(screen.getByLabelText("截止状态"), { target: { value: "overdue" } });
     fireEvent.change(screen.getByLabelText("排序方式"), { target: { value: "risk_desc" } });
 
     expect(changes).toHaveBeenLastCalledWith({
@@ -64,6 +66,8 @@ describe("审核队列组合筛选", () => {
       missing: "no",
       sort: "risk_desc",
       assignment: "any",
+      priority: "urgent",
+      overdue: "overdue",
     });
     expect(screen.getByText("共 45 个匹配任务")).toBeInTheDocument();
     expect(screen.getByText("第 2 / 3 页")).toBeInTheDocument();
@@ -125,6 +129,9 @@ describe("审核队列组合筛选", () => {
       assigned_reviewer_name: null,
       assigned_at: null,
       status: "approved" as const,
+      priority: "normal" as const,
+      due_at: null,
+      is_overdue: false,
       generator_model: "fake-model",
       current_version: 1,
       missing_fields: [],

@@ -14,6 +14,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sellerflow.database import DatabaseTarget, database_connection, is_postgres_target
 from sellerflow.listing.errors import (
+    InvalidTaskPlanError,
     InvalidTaskStateError,
     ListingTaskNotFoundError,
 )
@@ -31,6 +32,7 @@ from sellerflow.listing.task_models import (
     IssueAccuracyFeedbackRecord,
     ListingTaskDetail,
     ListingTaskListResponse,
+    ListingTaskPriority,
     ListingTaskStatus,
     ListingTaskSummary,
     ListingVersionDetail,
@@ -46,6 +48,7 @@ from sellerflow.listing.task_models import (
     ReviewEventType,
     TaskCommentMention,
     TaskCommentRecord,
+    TaskPlanUpdateRequest,
     TaskSort,
 )
 
@@ -80,6 +83,10 @@ CREATE TABLE IF NOT EXISTS listing_tasks (
     assigned_by TEXT,
     source_text TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('needs_review', 'approved', 'returned')),
+    priority TEXT NOT NULL DEFAULT 'normal' CHECK (
+        priority IN ('low', 'normal', 'high', 'urgent')
+    ),
+    due_at TEXT,
     generator_model TEXT NOT NULL,
     current_version INTEGER NOT NULL,
     approved_version INTEGER,
@@ -109,7 +116,7 @@ CREATE TABLE IF NOT EXISTS listing_task_events (
     event_type TEXT NOT NULL CHECK (
         event_type IN (
             'created', 'draft_edited', 'approved', 'returned', 'reopened',
-            'assigned', 'unassigned'
+            'assigned', 'unassigned', 'plan_updated'
         )
     ),
     actor TEXT NOT NULL,
@@ -195,6 +202,21 @@ CREATE INDEX IF NOT EXISTS idx_listing_task_comments_task
 # 数据库里的 facts_json 是事实数组, 用 Pydantic 适配器恢复成强类型对象.
 _FACT_LIST_ADAPTER: TypeAdapter[list[ListingFact]] = TypeAdapter(list[ListingFact])
 
+# 排序和展示只使用这一处顺序, 避免前后端对 urgent/high 的先后理解不一致.
+_PRIORITY_RANK: dict[ListingTaskPriority, int] = {
+    ListingTaskPriority.LOW: 0,
+    ListingTaskPriority.NORMAL: 1,
+    ListingTaskPriority.HIGH: 2,
+    ListingTaskPriority.URGENT: 3,
+}
+_PRIORITY_LABELS: dict[ListingTaskPriority, str] = {
+    ListingTaskPriority.LOW: "低",
+    ListingTaskPriority.NORMAL: "普通",
+    ListingTaskPriority.HIGH: "高",
+    ListingTaskPriority.URGENT: "紧急",
+}
+_SLA_ACTIVE_STATUSES = frozenset({ListingTaskStatus.NEEDS_REVIEW, ListingTaskStatus.RETURNED})
+
 
 def _utc_now() -> datetime:
     """返回带时区的 UTC 当前时间, 统一写入数据库的时间格式."""
@@ -204,6 +226,32 @@ def _utc_now() -> datetime:
 def _parse_datetime(value: str) -> datetime:
     """把数据库中的 ISO 时间字符串还原为带时区的 datetime."""
     return datetime.fromisoformat(value)
+
+
+def _is_overdue(status: ListingTaskStatus, due_at: datetime | None, now: datetime) -> bool:
+    """只对仍需运营处理的待审核/已退回任务计算逾期, 已批准定稿不继续累计 SLA."""
+    return status in _SLA_ACTIVE_STATUSES and due_at is not None and due_at < now
+
+
+def _format_plan_comment(
+    old_priority: ListingTaskPriority,
+    new_priority: ListingTaskPriority,
+    old_due_at: datetime | None,
+    new_due_at: datetime | None,
+) -> str:
+    """把计划前后值整理为运营可读的中文摘要, 原始值仍单独保存在事件 JSON."""
+
+    def due_label(value: datetime | None) -> str:
+        return "未设置" if value is None else value.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+    changes: list[str] = []
+    if old_priority is not new_priority:
+        changes.append(
+            f"优先级: {_PRIORITY_LABELS[old_priority]} → {_PRIORITY_LABELS[new_priority]}"
+        )
+    if old_due_at != new_due_at:
+        changes.append(f"截止时间: {due_label(old_due_at)} → {due_label(new_due_at)}")
+    return "; ".join(changes) if changes else "任务计划未变化"
 
 
 class ReviewTaskStore:
@@ -257,13 +305,21 @@ class ReviewTaskStore:
             if name not in columns:
                 connection.execute(f"ALTER TABLE listing_tasks ADD COLUMN {name} TEXT")
 
+        # 优先级和截止时间是简单的开发期计划字段: 旧任务取 normal 且无截止时间.
+        if "priority" not in columns:
+            connection.execute(
+                "ALTER TABLE listing_tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'"
+            )
+        if "due_at" not in columns:
+            connection.execute("ALTER TABLE listing_tasks ADD COLUMN due_at TEXT")
+
     @staticmethod
-    def _ensure_sqlite_reopened_event_support(connection: sqlite3.Connection) -> None:
-        """重建仍带旧事件约束的 SQLite 表, 让退回任务可以写入重新打开事件."""
+    def _ensure_sqlite_event_support(connection: sqlite3.Connection) -> None:
+        """重建仍带旧事件约束的 SQLite 表, 让计划和协作事件可以可靠落库."""
         row = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'listing_task_events'"
         ).fetchone()
-        if row is None or "'assigned'" in str(row["sql"]):
+        if row is None or "'plan_updated'" in str(row["sql"]):
             return
         # SQLite 不能直接修改 CHECK 约束; 在同一事务复制原事件, 失败时保留旧表.
         connection.execute("BEGIN IMMEDIATE")
@@ -279,7 +335,7 @@ class ReviewTaskStore:
                     event_type TEXT NOT NULL CHECK (
                         event_type IN (
                             'created', 'draft_edited', 'approved', 'returned', 'reopened',
-                            'assigned', 'unassigned'
+                            'assigned', 'unassigned', 'plan_updated'
                         )
                     ),
                     actor TEXT NOT NULL,
@@ -322,7 +378,7 @@ class ReviewTaskStore:
             # PostgreSQL 的结构变化只由 Alembic 管理; SQLite 试运行文件则在连接时安全补列.
             if not is_postgres_target(self._database_target):
                 self._ensure_sqlite_provenance_columns(connection)
-                self._ensure_sqlite_reopened_event_support(connection)
+                self._ensure_sqlite_event_support(connection)
             yield connection
 
     @contextmanager
@@ -427,9 +483,11 @@ class ReviewTaskStore:
         has_missing_fields: bool | None = None,
         assigned_to_user_id: str | None = None,
         unassigned_only: bool = False,
+        priority: ListingTaskPriority | None = None,
+        overdue: bool | None = None,
         sort: TaskSort = "updated_desc",
     ) -> ListingTaskListResponse:
-        """按状态、文本、来源和审核结果组合筛选, 排序分页后返回真实总数."""
+        """按状态、文本、来源、审核结果和计划状态组合筛选, 排序分页后返回真实总数."""
         # 风险数和缺失字段位于跨数据库的 review_json 中;
         # 在应用层过滤能保持 SQLite 与 PostgreSQL 语义一致.
         list_sql = """
@@ -444,7 +502,8 @@ class ReviewTaskStore:
             parameters.append(status.value)
         with self._connection() as connection:
             rows = connection.execute(list_sql, parameters).fetchall()
-        items = [self._build_summary(row) for row in rows]
+        now = _utc_now()
+        items = [self._build_summary(row, now) for row in rows]
         needle = query.strip().casefold() if query and query.strip() else None
         if needle is not None:
             items = [
@@ -460,8 +519,25 @@ class ReviewTaskStore:
             items = [item for item in items if item.assigned_reviewer_id == assigned_to_user_id]
         if unassigned_only:
             items = [item for item in items if item.assigned_reviewer_id is None]
+        if priority is not None:
+            items = [item for item in items if item.priority is priority]
+        if overdue is not None:
+            items = [item for item in items if item.is_overdue is overdue]
 
-        if sort == "updated_asc":
+        if sort == "due_asc":
+            # 无截止时间的任务排在最后; 同一截止时间仍保持最近更新优先.
+            items.sort(key=lambda item: (item.updated_at, item.id), reverse=True)
+            items.sort(
+                key=lambda item: (
+                    item.due_at is None,
+                    item.due_at or datetime.max.replace(tzinfo=UTC),
+                )
+            )
+        elif sort == "priority_desc":
+            # 先按更新时间稳定排序, 再按优先级降序, 同优先级仍是最近更新在前.
+            items.sort(key=lambda item: (item.updated_at, item.id), reverse=True)
+            items.sort(key=lambda item: _PRIORITY_RANK[item.priority], reverse=True)
+        elif sort == "updated_asc":
             items.sort(key=lambda item: (item.updated_at, item.id))
         else:
             # 先按时间稳定排序, 再按风险/缺失数量降序, 保证同数量任务仍按最近更新排列.
@@ -529,6 +605,7 @@ class ReviewTaskStore:
             feedback_rows,
             missed_rows,
             comment_rows,
+            _utc_now(),
         )
 
     def list_versions(self, task_id: str) -> ListingVersionHistoryResponse:
@@ -591,12 +668,13 @@ class ReviewTaskStore:
         )
 
     def get_personal_work(self, user_id: str) -> PersonalWorkSummary:
-        """汇总分配给当前用户的活动任务、未解决 @ 跟进和未分配待审核数量."""
+        """汇总当前用户的活动任务、SLA 风险、未解决 @ 提醒和未分配待审核数量."""
         with self._connection() as connection:
             assigned_rows = connection.execute(
-                "SELECT id, sku, product_name, status, current_version, updated_at "
+                "SELECT id, sku, product_name, status, priority, due_at, current_version, "
+                "updated_at "
                 "FROM listing_tasks WHERE assigned_reviewer_id = ? "
-                "AND status IN ('needs_review', 'returned') ORDER BY updated_at DESC LIMIT 20",
+                "AND status IN ('needs_review', 'returned') ORDER BY updated_at DESC",
                 (user_id,),
             ).fetchall()
             mention_rows = connection.execute(
@@ -609,6 +687,36 @@ class ReviewTaskStore:
                 "SELECT COUNT(*) AS total FROM listing_tasks "
                 "WHERE status = 'needs_review' AND assigned_reviewer_id IS NULL"
             ).fetchone()
+        now = _utc_now()
+        assigned_tasks = [
+            PersonalWorkTask(
+                task_id=str(row["id"]),
+                sku=str(row["sku"]),
+                product_name=str(row["product_name"]),
+                status=ListingTaskStatus(str(row["status"])),
+                priority=ListingTaskPriority(str(row["priority"])),
+                due_at=(_parse_datetime(str(row["due_at"])) if row["due_at"] is not None else None),
+                is_overdue=_is_overdue(
+                    ListingTaskStatus(str(row["status"])),
+                    _parse_datetime(str(row["due_at"])) if row["due_at"] is not None else None,
+                    now,
+                ),
+                current_version=int(row["current_version"]),
+                updated_at=_parse_datetime(str(row["updated_at"])),
+            )
+            for row in assigned_rows
+        ]
+        overdue_tasks = sum(item.is_overdue for item in assigned_tasks)
+        urgent_tasks = sum(item.priority is ListingTaskPriority.URGENT for item in assigned_tasks)
+        assigned_tasks.sort(
+            key=lambda item: (
+                0 if item.is_overdue else 1,
+                -_PRIORITY_RANK[item.priority],
+                item.due_at is None,
+                item.due_at or datetime.max.replace(tzinfo=UTC),
+                -item.updated_at.timestamp(),
+            )
+        )
         mentions: list[PersonalWorkMention] = []
         for row in mention_rows:
             raw_mentions = cast(list[dict[str, object]], json.loads(str(row["mentions_json"])))
@@ -627,19 +735,11 @@ class ReviewTaskStore:
                 )
             )
         return PersonalWorkSummary(
-            assigned_tasks=[
-                PersonalWorkTask(
-                    task_id=str(row["id"]),
-                    sku=str(row["sku"]),
-                    product_name=str(row["product_name"]),
-                    status=ListingTaskStatus(str(row["status"])),
-                    current_version=int(row["current_version"]),
-                    updated_at=_parse_datetime(str(row["updated_at"])),
-                )
-                for row in assigned_rows
-            ],
+            assigned_tasks=assigned_tasks[:20],
             unresolved_mentions=mentions,
             unassigned_pending_tasks=int(str(unassigned["total"])) if unassigned else 0,
+            overdue_tasks=overdue_tasks,
+            urgent_tasks=urgent_tasks,
         )
 
     def get_review_metric_rows(
@@ -991,6 +1091,67 @@ class ReviewTaskStore:
             )
         return self.get_task(task_id)
 
+    def update_plan(
+        self,
+        task_id: str,
+        request: TaskPlanUpdateRequest,
+        actor: str,
+    ) -> ListingTaskDetail:
+        """调整待审核或已退回任务的优先级与截止时间, 并记录不可变的前后值."""
+        now_dt = _utc_now()
+        now = now_dt.isoformat()
+        supplied_fields = request.model_fields_set
+        with self._transaction() as connection:
+            row = self._fetch_task_row(connection, task_id)
+            status = ListingTaskStatus(str(row["status"]))
+            if status not in _SLA_ACTIVE_STATUSES:
+                raise InvalidTaskStateError("只有待审核或已退回任务可以调整优先级和截止时间")
+
+            old_priority = ListingTaskPriority(str(row["priority"]))
+            old_due_raw = str(row["due_at"]) if row["due_at"] is not None else None
+            old_due_at = _parse_datetime(old_due_raw) if old_due_raw is not None else None
+            new_priority = request.priority if "priority" in supplied_fields else old_priority
+            if new_priority is None:
+                # 请求模型已阻止显式空优先级, 这里只用于收窄类型并保护存储层调用方.
+                raise InvalidTaskPlanError("优先级不能为空")
+
+            if "due_at" in supplied_fields:
+                new_due_at = request.due_at.astimezone(UTC) if request.due_at is not None else None
+                if new_due_at is not None and new_due_at <= now_dt:
+                    raise InvalidTaskPlanError("新的截止时间必须晚于当前时间")
+            else:
+                new_due_at = old_due_at
+
+            if new_priority is old_priority and new_due_at == old_due_at:
+                raise InvalidTaskStateError("任务优先级和截止时间没有变化")
+
+            new_due_iso = new_due_at.isoformat() if new_due_at is not None else None
+            connection.execute(
+                "UPDATE listing_tasks SET priority = ?, due_at = ?, updated_at = ? WHERE id = ?",
+                (new_priority.value, new_due_iso, now, task_id),
+            )
+            details: dict[str, object] = {
+                "old_priority": old_priority.value,
+                "new_priority": new_priority.value,
+                "old_due_at": old_due_raw,
+                "new_due_at": new_due_iso,
+                "comment": _format_plan_comment(old_priority, new_priority, old_due_at, new_due_at),
+            }
+            connection.execute(
+                "INSERT INTO listing_task_events "
+                "(task_id, event_type, actor, version, occurred_at, details_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    ReviewEventType.PLAN_UPDATED.value,
+                    actor,
+                    int(row["current_version"]),
+                    now,
+                    json.dumps(details, ensure_ascii=False),
+                ),
+            )
+        return self.get_task(task_id)
+
     def add_comment(
         self,
         task_id: str,
@@ -1196,11 +1357,14 @@ class ReviewTaskStore:
         return row
 
     @staticmethod
-    def _build_summary(row: sqlite3.Row) -> ListingTaskSummary:
+    def _build_summary(row: sqlite3.Row, now: datetime | None = None) -> ListingTaskSummary:
         """把任务主表与当前版本检查报告组合成列表摘要."""
         review = ReviewReport.model_validate_json(str(row["review_json"]))
         target_marketplace = cast(TargetMarketplace, str(row["target_marketplace"]))
         reviewed_at_value = row["reviewed_at"]
+        status = ListingTaskStatus(str(row["status"]))
+        due_at = _parse_datetime(str(row["due_at"])) if row["due_at"] is not None else None
+        current_time = now or _utc_now()
         return ListingTaskSummary(
             id=str(row["id"]),
             sku=str(row["sku"]),
@@ -1221,7 +1385,10 @@ class ReviewTaskStore:
             assigned_at=(
                 _parse_datetime(str(row["assigned_at"])) if row["assigned_at"] is not None else None
             ),
-            status=ListingTaskStatus(str(row["status"])),
+            status=status,
+            priority=ListingTaskPriority(str(row["priority"])),
+            due_at=due_at,
+            is_overdue=_is_overdue(status, due_at, current_time),
             generator_model=str(row["generator_model"]),
             current_version=int(row["current_version"]),
             missing_fields=review.missing_fields,
@@ -1244,6 +1411,7 @@ class ReviewTaskStore:
         feedback_rows: list[sqlite3.Row] | None = None,
         missed_rows: list[sqlite3.Row] | None = None,
         comment_rows: list[sqlite3.Row] | None = None,
+        now: datetime | None = None,
     ) -> ListingTaskDetail:
         """把任务主表、当前版本、AI 原稿和操作事件组装成完整详情."""
         source = ProductSource(
@@ -1265,6 +1433,10 @@ class ReviewTaskStore:
 
         approved_version_value = task_row["approved_version"]
         reviewed_at_value = task_row["reviewed_at"]
+        status = ListingTaskStatus(str(task_row["status"]))
+        due_at = (
+            _parse_datetime(str(task_row["due_at"])) if task_row["due_at"] is not None else None
+        )
         return ListingTaskDetail(
             id=str(task_row["id"]),
             sku=source.sku,
@@ -1290,7 +1462,10 @@ class ReviewTaskStore:
             assigned_by=(
                 str(task_row["assigned_by"]) if task_row["assigned_by"] is not None else None
             ),
-            status=ListingTaskStatus(str(task_row["status"])),
+            status=status,
+            priority=ListingTaskPriority(str(task_row["priority"])),
+            due_at=due_at,
+            is_overdue=_is_overdue(status, due_at, now or _utc_now()),
             generator_model=str(task_row["generator_model"]),
             current_version=int(task_row["current_version"]),
             approved_version=(
@@ -1412,6 +1587,10 @@ class ReviewTaskStore:
         restored_value = details.get("restored_from_version")
         assignee_id_value = details.get("assignee_user_id")
         assignee_name_value = details.get("assignee_name")
+        old_priority_value = details.get("old_priority")
+        new_priority_value = details.get("new_priority")
+        old_due_value = details.get("old_due_at")
+        new_due_value = details.get("new_due_at")
         changed_fields = (
             [str(item) for item in cast(list[object], changed_value)]
             if isinstance(changed_value, list)
@@ -1433,5 +1612,21 @@ class ReviewTaskStore:
             ),
             assignee_name=(
                 str(assignee_name_value) if isinstance(assignee_name_value, str) else None
+            ),
+            old_priority=(
+                ListingTaskPriority(str(old_priority_value))
+                if isinstance(old_priority_value, str)
+                else None
+            ),
+            new_priority=(
+                ListingTaskPriority(str(new_priority_value))
+                if isinstance(new_priority_value, str)
+                else None
+            ),
+            old_due_at=(
+                _parse_datetime(str(old_due_value)) if isinstance(old_due_value, str) else None
+            ),
+            new_due_at=(
+                _parse_datetime(str(new_due_value)) if isinstance(new_due_value, str) else None
             ),
         )

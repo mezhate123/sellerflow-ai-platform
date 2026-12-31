@@ -31,3 +31,7 @@ class InvalidTaskStateError(ListingTaskError):
 
 class InvalidDraftEditError(ListingTaskError):
     """人工修改稿不符合约定或引用了不存在的事实时抛出, 对应 HTTP 422."""
+
+
+class InvalidTaskPlanError(ListingTaskError):
+    """优先级或截止时间不满足当前时间约束时抛出, 对应 HTTP 422."""

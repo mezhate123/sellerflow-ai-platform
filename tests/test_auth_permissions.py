@@ -1,11 +1,14 @@
 """认证与权限测试: 验证可信身份、Cookie 会话、CSRF、角色矩阵和审批分离."""
 
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
+import sellerflow.listing.task_store as task_store_module
 from sellerflow.auth.models import Role, SessionGrant
 from sellerflow.auth.password import hash_password, verify_password
 from sellerflow.auth.store import AuthStore
@@ -402,6 +405,73 @@ async def test_reviewer_claim_admin_reassign_and_my_queue_filter(tmp_path: Path)
         await client.aclose()
 
 
+async def test_task_plan_requires_reviewer_permission_and_uses_trusted_actor(
+    tmp_path: Path,
+) -> None:
+    """只有管理员/审核员可改计划, 写入历史的操作人必须来自登录会话."""
+    app = build_secure_app(tmp_path)
+    admin, admin_csrf = await login_client(app, "admin")
+    reviewer, reviewer_csrf = await login_client(app, "reviewer1")
+    operator, operator_csrf = await login_client(app, "operator")
+    auditor, auditor_csrf = await login_client(app, "auditor")
+    created = await admin.post(
+        "/api/v1/listing-drafts", json=SOURCE, headers={"X-CSRF-Token": admin_csrf}
+    )
+    task_id = created.json()["id"]
+    due_at = (datetime.now(UTC) + timedelta(days=5)).replace(microsecond=0).isoformat()
+
+    forbidden_operator = await operator.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan",
+        json={"priority": "urgent"},
+        headers={"X-CSRF-Token": operator_csrf},
+    )
+    forbidden_auditor = await auditor.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan",
+        json={"priority": "urgent"},
+        headers={"X-CSRF-Token": auditor_csrf},
+    )
+    missing_csrf = await reviewer.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan", json={"priority": "urgent"}
+    )
+    assert forbidden_operator.status_code == 403
+    assert forbidden_auditor.status_code == 403
+    assert missing_csrf.status_code == 403
+
+    reviewer_update = await reviewer.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan",
+        json={"priority": "high", "due_at": due_at},
+        headers={"X-CSRF-Token": reviewer_csrf},
+    )
+    assert reviewer_update.status_code == 200
+    event = reviewer_update.json()["history"][-1]
+    assert event["event_type"] == "plan_updated"
+    assert event["actor"] == "审核一号 (reviewer1)"
+    assert event["old_priority"] == "normal"
+    assert event["new_priority"] == "high"
+
+    admin_update = await admin.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan",
+        json={"priority": "urgent"},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert admin_update.status_code == 200
+    admin_event = admin_update.json()["history"][-1]
+    assert admin_event["actor"] == "平台管理员 (admin)"
+    assert admin_event["old_due_at"] is not None
+    assert admin_event["new_due_at"] == admin_event["old_due_at"]
+
+    audit = await admin.get(
+        "/api/v1/audit-events", params={"event_type": "plan_updated", "limit": 100}
+    )
+    assert audit.json()["total"] == 2
+    assert {item["actor"] for item in audit.json()["items"]} == {
+        "审核一号 (reviewer1)",
+        "平台管理员 (admin)",
+    }
+    for client in (admin, reviewer, operator, auditor):
+        await client.aclose()
+
+
 async def test_task_comments_parse_active_mentions_and_resolve_once(tmp_path: Path) -> None:
     """跟进备注只解析启用 @username, 协作者可解决一次且重复解决冲突."""
     app = build_secure_app(tmp_path)
@@ -481,3 +551,66 @@ async def test_personal_work_collects_assigned_tasks_and_unresolved_mentions(
     assert work_after["unresolved_mentions"] == []
     for client in (admin, reviewer, other):
         await client.aclose()
+
+
+async def test_personal_work_exposes_sla_counts_and_orders_risk_first(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """个人工作台返回逾期/紧急数量, 逾期任务排在未逾期紧急任务之前."""
+    now = [datetime(2030, 1, 1, 9, 0, tzinfo=UTC)]
+    monkeypatch.setattr(task_store_module, "_utc_now", lambda: now[0])
+    app = build_secure_app(tmp_path)
+    admin, csrf = await login_client(app, "admin")
+    reviewer, reviewer_csrf = await login_client(app, "reviewer2")
+    users = (await admin.get("/api/v1/auth/users")).json()
+    reviewer_id = next(item["id"] for item in users if item["username"] == "reviewer2")
+
+    task_ids: list[str] = []
+    for _ in range(3):
+        created = await admin.post(
+            "/api/v1/listing-drafts",
+            json={**SOURCE, "sku": f"SLA-AUTH-{len(task_ids) + 1}"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        task_ids.append(created.json()["id"])
+        assigned = await admin.put(
+            f"/api/v1/listing-drafts/{task_ids[-1]}/assignment",
+            json={"assignee_user_id": reviewer_id},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert assigned.status_code == 200
+
+    for task_id, payload in (
+        (
+            task_ids[0],
+            {"priority": "urgent", "due_at": "2030-01-01T09:20:00+00:00"},
+        ),
+        (
+            task_ids[1],
+            {"priority": "low", "due_at": "2030-01-01T09:10:00+00:00"},
+        ),
+        (task_ids[2], {"priority": "urgent"}),
+    ):
+        planned = await reviewer.patch(
+            f"/api/v1/listing-drafts/{task_id}/plan",
+            json=payload,
+            headers={"X-CSRF-Token": reviewer_csrf},
+        )
+        assert planned.status_code == 200
+
+    now[0] = datetime(2030, 1, 1, 9, 30, tzinfo=UTC)
+    work = (await reviewer.get("/api/v1/listing-drafts/workbench/my-work")).json()
+
+    assert work["overdue_tasks"] == 2
+    assert work["urgent_tasks"] == 2
+    assert [item["task_id"] for item in work["assigned_tasks"]] == [
+        task_ids[0],
+        task_ids[1],
+        task_ids[2],
+    ]
+    assert work["assigned_tasks"][0]["priority"] == "urgent"
+    assert work["assigned_tasks"][0]["is_overdue"] is True
+    assert work["assigned_tasks"][2]["is_overdue"] is False
+    await admin.aclose()
+    await reviewer.aclose()

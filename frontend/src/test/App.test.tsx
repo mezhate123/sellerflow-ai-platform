@@ -17,6 +17,8 @@ const apiMocks = vi.hoisted(() => ({
   listListingVersions: vi.fn(),
   getListingVersion: vi.fn(),
   getMyWork: vi.fn(),
+  assignListingTask: vi.fn(),
+  updateListingPlan: vi.fn(),
 }));
 
 vi.mock("../api", async () => {
@@ -37,6 +39,9 @@ const SUMMARY: ListingTaskSummary = {
   assigned_reviewer_name: null,
   assigned_at: null,
   status: "needs_review",
+  priority: "normal",
+  due_at: null,
+  is_overdue: false,
   generator_model: "deepseek-flash",
   current_version: 1,
   missing_fields: ["package_contents"],
@@ -142,7 +147,7 @@ beforeEach(() => {
     false_positive_issues: 0, false_positive_rate: null, missed_issue_reports: 0,
     tasks_with_missed_issues: 0,
   });
-  apiMocks.getMyWork.mockResolvedValue({ assigned_tasks: [], unresolved_mentions: [], unassigned_pending_tasks: 0 });
+  apiMocks.getMyWork.mockResolvedValue({ assigned_tasks: [], unresolved_mentions: [], unassigned_pending_tasks: 0, overdue_tasks: 0, urgent_tasks: 0 });
 });
 
 afterEach(() => {
@@ -174,5 +179,68 @@ describe("运营审核工作台根组件", () => {
     render(<App />);
 
     expect(await screen.findByText("无法连接后端服务")).toBeInTheDocument();
+  });
+
+  it("在任务详情保存优先级后刷新当前任务计划", async () => {
+    apiMocks.updateListingPlan.mockResolvedValueOnce({
+      ...DETAIL,
+      priority: "urgent",
+      history: [
+        ...DETAIL.history,
+        {
+          id: 2,
+          event_type: "plan_updated",
+          actor: "审核一号 (reviewer1)",
+          version: 1,
+          occurred_at: "2026-12-31T08:00:00+00:00",
+          comment: "优先级: 普通 → 紧急",
+          changed_fields: [],
+          old_priority: "normal",
+          new_priority: "urgent",
+          old_due_at: null,
+          new_due_at: null,
+        },
+      ],
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "审核工作台" }));
+    await screen.findByRole("heading", { name: "Insulated Bottle" });
+    fireEvent.change(screen.getByLabelText("任务优先级"), { target: { value: "urgent" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存计划" }));
+
+    await waitFor(() => {
+      expect(apiMocks.updateListingPlan).toHaveBeenCalledWith("task-1", { priority: "urgent" });
+    });
+    expect(await screen.findByText("任务计划已保存，审核状态和草稿版本保持不变。")).toBeInTheDocument();
+  });
+
+  it("个人工作台展示逾期与紧急数量并突出逾期任务", async () => {
+    apiMocks.getMyWork.mockResolvedValueOnce({
+      assigned_tasks: [
+        {
+          task_id: "task-1",
+          sku: "BTL-500-BLK",
+          product_name: "Insulated Bottle",
+          status: "needs_review",
+          priority: "urgent",
+          due_at: "2026-12-30T08:00:00+00:00",
+          is_overdue: true,
+          current_version: 1,
+          updated_at: "2026-12-30T07:00:00+00:00",
+        },
+      ],
+      unresolved_mentions: [],
+      unassigned_pending_tasks: 0,
+      overdue_tasks: 1,
+      urgent_tasks: 1,
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText("逾期 1")).toBeInTheDocument();
+    expect(screen.getByText("紧急 1")).toBeInTheDocument();
+    expect(screen.getByText(/已逾期 ·/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /BTL-500-BLK · Insulated Bottle/ })).toHaveClass("overdue");
   });
 });

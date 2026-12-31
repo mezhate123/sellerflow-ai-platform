@@ -36,6 +36,7 @@ SELECT
         WHEN 'reopened' THEN '重新打开修订'
         WHEN 'assigned' THEN '分配审核负责人'
         WHEN 'unassigned' THEN '取消审核负责人'
+        WHEN 'plan_updated' THEN '调整任务优先级与截止时间'
         ELSE '审核事件'
     END AS summary,
     e.details_json AS raw_detail,

@@ -54,6 +54,7 @@ def test_old_sqlite_event_table_is_rebuilt_without_losing_history(tmp_path: Path
             ).fetchone()["sql"]
         )
         assert "'reopened'" in event_sql
+        assert "'plan_updated'" in event_sql
         old = connection.execute(
             "SELECT id, event_type, actor, details_json FROM listing_task_events WHERE id = 1"
         ).fetchone()
@@ -69,10 +70,20 @@ def test_old_sqlite_event_table_is_rebuilt_without_losing_history(tmp_path: Path
             "VALUES ('task-old', 'reopened', '新审核人', 1, "
             "'2026-12-31T00:00:00+00:00', '{}')"
         )
+        connection.execute(
+            "INSERT INTO listing_task_events "
+            "(task_id, event_type, actor, version, occurred_at, details_json) "
+            "VALUES ('task-old', 'plan_updated', '新审核人', 1, "
+            "'2026-12-31T00:01:00+00:00', '{}')"
+        )
         count = connection.execute("SELECT COUNT(*) FROM listing_task_events").fetchone()[0]
-        assert count == 2
+        assert count == 3
 
         task_columns = {
             row["name"] for row in connection.execute("PRAGMA table_info(listing_tasks)")
         }
-        assert {"data_source", "trial_cohort"} <= task_columns
+        assert {"data_source", "trial_cohort", "priority", "due_at"} <= task_columns
+        migrated = connection.execute(
+            "SELECT priority, due_at FROM listing_tasks WHERE id = 'task-old'"
+        ).fetchone()
+        assert tuple(migrated) == ("normal", None)
