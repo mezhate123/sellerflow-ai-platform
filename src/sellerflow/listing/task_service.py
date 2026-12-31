@@ -19,6 +19,9 @@ from sellerflow.listing.task_models import (
     RestoreVersionRequest,
     ReviewDecisionRequest,
     TaskAssignmentRequest,
+    TaskCommentCreateRequest,
+    TaskCommentMention,
+    TaskCommentResolveRequest,
     TaskSort,
 )
 from sellerflow.listing.task_store import ReviewTaskStore
@@ -123,6 +126,28 @@ class ListingTaskService:
             actor,
             request.reason,
         )
+
+    def add_comment(
+        self,
+        task_id: str,
+        request: TaskCommentCreateRequest,
+        author_id: str,
+        author_name: str,
+        mentions: list[TaskCommentMention],
+    ) -> ListingTaskDetail:
+        """保存协作备注, 通知对象只保存服务端解析出的启用账号快照."""
+        return self._store.add_comment(task_id, author_id, author_name, request.body, mentions)
+
+    def resolve_comment(
+        self,
+        task_id: str,
+        comment_id: int,
+        request: TaskCommentResolveRequest,
+        actor_id: str,
+        actor_name: str,
+    ) -> ListingTaskDetail:
+        """由具备审核权限的协作者解决跟进备注."""
+        return self._store.resolve_comment(task_id, comment_id, actor_id, actor_name, request.note)
 
     def edit_draft(self, task_id: str, request: DraftEditRequest) -> ListingTaskDetail:
         """校验人工修改稿并追加为新版本, 同时重新计算风险提示."""
