@@ -5,6 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import ReviewWorkspace from "../components/ReviewWorkspace";
 import type { ListingTaskDetail } from "../types";
 
+// 版本数据加载由独立组件测试覆盖, 工作区测试只验证面板已挂载.
+vi.mock("../components/VersionHistoryPanel", () => ({
+  default: () => <div aria-label="修订版本时间线测试占位" />,
+}));
+
 afterEach(cleanup);
 
 const DETAIL: ListingTaskDetail = {

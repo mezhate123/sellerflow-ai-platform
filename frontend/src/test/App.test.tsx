@@ -14,6 +14,8 @@ const apiMocks = vi.hoisted(() => ({
   getAuthSession: vi.fn(),
   logoutSession: vi.fn(),
   getReviewMetrics: vi.fn(),
+  listListingVersions: vi.fn(),
+  getListingVersion: vi.fn(),
 }));
 
 vi.mock("../api", async () => {
@@ -112,6 +114,14 @@ beforeEach(() => {
   apiMocks.logoutSession.mockResolvedValue(undefined);
   apiMocks.listListingTasks.mockResolvedValue({ items: [SUMMARY], total: 1, limit: 20, offset: 0 });
   apiMocks.getListingTask.mockResolvedValue(DETAIL);
+  apiMocks.listListingVersions.mockResolvedValue({
+    task_id: "task-1", current_version: 1, approved_version: null,
+    versions: [{ version: 1, author_type: "ai", author_name: "deepseek-flash", created_at: DETAIL.created_at, events: DETAIL.history }],
+  });
+  apiMocks.getListingVersion.mockResolvedValue({
+    task_id: "task-1", version: 1, author_type: "ai", author_name: "deepseek-flash",
+    created_at: DETAIL.created_at, facts: DETAIL.facts, draft: DETAIL.draft, review: DETAIL.review,
+  });
   apiMocks.listExecutions.mockResolvedValue({ items: [], total: 0, limit: 100, offset: 0 });
   apiMocks.getReviewMetrics.mockResolvedValue({
     generated_at: "2026-12-30T08:00:00+00:00", scope: "real_trial",

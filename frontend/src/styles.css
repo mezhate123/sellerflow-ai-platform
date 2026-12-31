@@ -1304,6 +1304,216 @@ button:disabled {
   border-radius: 0 6px 6px 0;
 }
 
+/* 不可变版本时间线与字段对照. */
+.version-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.version-timeline {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.version-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px;
+  background: #f8fafc;
+  border: 1px solid #dbe3ee;
+  border-radius: 11px;
+}
+
+.version-card.selected {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+
+.version-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.version-card-head > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.version-card-head strong {
+  font-size: 12px;
+  color: #1e293b;
+}
+
+.version-card-head span,
+.version-event small {
+  font-size: 10px;
+  line-height: 1.5;
+  color: #64748b;
+}
+
+.version-card-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.version-role {
+  padding: 2px 6px;
+  color: #1d4ed8 !important;
+  background: #dbeafe;
+  border-radius: 999px;
+}
+
+.version-event-list {
+  display: grid;
+  gap: 6px;
+}
+
+.version-event {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 8px;
+  font-size: 10px;
+  border-left: 3px solid #cbd5e1;
+}
+
+.version-event.event-approved { border-left-color: #22c55e; }
+.version-event.event-returned { border-left-color: #ef4444; }
+.version-event.event-reopened { border-left-color: #d97706; }
+
+.version-compare-toolbar {
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) auto minmax(150px, 1fr) auto;
+  align-items: end;
+  gap: 9px;
+  padding: 11px;
+  background: #f8fafc;
+  border: 1px solid #dbe3ee;
+  border-radius: 11px;
+}
+
+.version-compare-toolbar label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 750;
+  color: #64748b;
+}
+
+.version-compare-toolbar select {
+  min-height: 34px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  color: #1e293b;
+  background: #fff;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+
+.compare-arrow {
+  padding-bottom: 8px;
+  font-weight: 800;
+  color: #64748b;
+}
+
+.compare-summary {
+  padding-bottom: 8px;
+  font-size: 11px;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.version-comparison {
+  display: grid;
+  gap: 9px;
+}
+
+.version-diff-row {
+  padding: 11px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.version-diff-row.changed {
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
+.version-diff-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 11px;
+}
+
+.version-diff-head span {
+  color: #64748b;
+}
+
+.version-diff-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.version-diff-columns > div {
+  min-width: 0;
+  padding: 9px;
+  background: rgb(255 255 255 / 76%);
+  border: 1px solid rgb(203 213 225 / 65%);
+  border-radius: 8px;
+}
+
+.version-diff-columns small {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 9px;
+  font-weight: 800;
+  color: #64748b;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.version-diff-columns p,
+.version-diff-columns ul,
+.version-diff-columns ol {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+
+.version-diff-columns ol,
+.version-diff-columns ul {
+  padding-left: 18px;
+}
+
+.version-term-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.version-term-list span {
+  padding: 2px 6px;
+  font-size: 11px;
+  color: #334155;
+  background: #f1f5f9;
+  border-radius: 5px;
+}
+
 /* 加载、错误和空状态. */
 .center-state {
   display: flex;

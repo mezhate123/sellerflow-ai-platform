@@ -33,6 +33,9 @@ from sellerflow.listing.task_models import (
     ListingTaskListResponse,
     ListingTaskStatus,
     ListingTaskSummary,
+    ListingVersionDetail,
+    ListingVersionHistoryResponse,
+    ListingVersionSummary,
     MissedIssueReportRecord,
     ReviewAction,
     ReviewAuditEvent,
@@ -473,6 +476,65 @@ class ReviewTaskStore:
             resolution_rows,
             feedback_rows,
             missed_rows,
+        )
+
+    def list_versions(self, task_id: str) -> ListingVersionHistoryResponse:
+        """按版本顺序返回不可变草稿和各版本发生的审核、修改或重开事件."""
+        with self._connection() as connection:
+            task_row = self._fetch_task_row(connection, task_id)
+            version_rows = connection.execute(
+                "SELECT version, author_type, author_name, created_at "
+                "FROM listing_task_versions WHERE task_id = ? ORDER BY version ASC",
+                (task_id,),
+            ).fetchall()
+            event_rows = connection.execute(
+                "SELECT id, event_type, actor, version, occurred_at, details_json "
+                "FROM listing_task_events WHERE task_id = ? ORDER BY id ASC",
+                (task_id,),
+            ).fetchall()
+        events_by_version: dict[int, list[ReviewAuditEvent]] = {}
+        for event_row in event_rows:
+            event = self._build_event(event_row)
+            events_by_version.setdefault(event.version, []).append(event)
+        versions = [
+            ListingVersionSummary(
+                version=int(row["version"]),
+                author_type=cast(Literal["ai", "human"], str(row["author_type"])),
+                author_name=str(row["author_name"]),
+                created_at=_parse_datetime(str(row["created_at"])),
+                events=events_by_version.get(int(row["version"]), []),
+            )
+            for row in version_rows
+        ]
+        approved_value = task_row["approved_version"]
+        return ListingVersionHistoryResponse(
+            task_id=task_id,
+            current_version=int(task_row["current_version"]),
+            approved_version=int(approved_value) if approved_value is not None else None,
+            versions=versions,
+        )
+
+    def get_version(self, task_id: str, version: int) -> ListingVersionDetail:
+        """读取指定历史版本; 版本不存在时返回 404 业务异常而不是暴露损坏细节."""
+        with self._connection() as connection:
+            self._fetch_task_row(connection, task_id)
+            row = connection.execute(
+                "SELECT version, facts_json, draft_json, review_json, "
+                "author_type, author_name, created_at "
+                "FROM listing_task_versions WHERE task_id = ? AND version = ?",
+                (task_id, version),
+            ).fetchone()
+        if row is None:
+            raise ListingTaskNotFoundError(f"审核任务 {task_id} 的版本 {version} 不存在")
+        return ListingVersionDetail(
+            task_id=task_id,
+            version=int(row["version"]),
+            author_type=cast(Literal["ai", "human"], str(row["author_type"])),
+            author_name=str(row["author_name"]),
+            created_at=_parse_datetime(str(row["created_at"])),
+            facts=_FACT_LIST_ADAPTER.validate_json(str(row["facts_json"])),
+            draft=ListingDraft.model_validate_json(str(row["draft_json"])),
+            review=ReviewReport.model_validate_json(str(row["review_json"])),
         )
 
     def get_review_metric_rows(

@@ -168,6 +168,38 @@ class ReviewAuditEvent(BaseModel):
     changed_fields: list[str] = Field(default_factory=list[str])
 
 
+class ListingVersionSummary(BaseModel):
+    """修订时间线中的一个不可变草稿版本及其关联审核事件."""
+
+    version: int
+    author_type: Literal["ai", "human"]
+    author_name: str
+    created_at: datetime
+    events: list[ReviewAuditEvent] = Field(default_factory=list[ReviewAuditEvent])
+
+
+class ListingVersionHistoryResponse(BaseModel):
+    """一个审核任务的全部版本时间线."""
+
+    task_id: str
+    current_version: int
+    approved_version: int | None
+    versions: list[ListingVersionSummary]
+
+
+class ListingVersionDetail(BaseModel):
+    """读取指定历史版本所需的完整草稿、事实和检查结果."""
+
+    task_id: str
+    version: int
+    author_type: Literal["ai", "human"]
+    author_name: str
+    created_at: datetime
+    facts: list[ListingFact]
+    draft: ListingDraft
+    review: ReviewReport
+
+
 class ListingTaskSummary(BaseModel):
     """审核任务列表中的一行摘要信息."""
 
