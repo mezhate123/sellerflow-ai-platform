@@ -214,6 +214,18 @@ export function restoreListingVersion(
   );
 }
 
+/** 从已批准定稿发起新的待审核修订任务, 原定稿保持不变. */
+export function createListingRevision(
+  taskId: string,
+  reason: string,
+  newSku: string | null,
+): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/revisions`,
+    { method: "POST", body: JSON.stringify({ reason, new_sku: newSku }) },
+  );
+}
+
 /** 保存运营修改, 后端会追加新版本并重新计算风险提示. */
 export function saveListingDraft(
   taskId: string,

@@ -71,6 +71,7 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 | `GET /api/v1/listing-drafts/{task_id}/versions` | 查看全部不可变草稿版本及每版关联的修改、审核和重开事件 |
 | `GET /api/v1/listing-drafts/{task_id}/versions/{version}` | 读取指定历史版本的草稿、事实和检查报告用于对照 |
 | `POST /api/v1/listing-drafts/{task_id}/versions/{version}/restore` | 填写原因，把历史版本恢复成新的待审核草稿版本 |
+| `POST /api/v1/listing-drafts/{task_id}/revisions` | 从已批准定稿复制出新的待审核修订任务，记录来源任务/版本和原因 |
 | `PUT /api/v1/listing-drafts/{task_id}/assignment` | 管理员分配/改派/取消负责人；审核员只能认领或释放自己 |
 | `PATCH /api/v1/listing-drafts/{task_id}/plan` | 调整待审核或已退回任务的优先级与截止时间；显式提交 `due_at: null` 取消截止 |
 | `POST /api/v1/listing-drafts/{task_id}/comments` | 增加跟进备注，解析 `@username` 并记录启用账号快照 |
@@ -90,6 +91,8 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 工作台“版本时间线与修订对照”把 AI 原稿和每次人工保存展示为不可变版本卡片，并把创建、修改字段、退回、重开和通过事件归到对应版本。运营可以选择任意基准版本和目标版本，并排查看标题、卖点、描述、搜索词、结构化属性以及缺失/风险数量变化。历史 GET 接口只读；待审核任务另可填写原因把历史版本恢复为下一版新草稿，系统重新核对事实引用并运行当前规则，记录来源版本、原因、操作人和时间。恢复不覆盖旧版本，已批准或已退回任务不能直接恢复，也不能绕过审批。
 
 已批准定稿可以在工作台下载 JSON 或 CSV。JSON 使用带 `export_schema_version: 1` 的稳定白名单结构；CSV 使用 UTF-8 BOM 中文表头和公式注入保护。文件只包含定稿标题、卖点、描述、搜索词、属性及必要审核元信息，不包含供应商原文、内部事实引用、版本或操作历史。待审核、已退回和定稿版本不一致的任务返回 409；导出不会修改任务，也不会写入任何外部平台。设计见 [ADR 0010](docs/adr/0010-approved-listing-export.md)。
+
+已批准定稿还可通过“发起新修订任务”进入下一版：填写修订原因和可选新 SKU，系统复制定稿为新的待审核任务 v1，按当前规则重新检查并记录来源任务/版本。原已批准任务和导出结果保持不变，不能直接在定稿上编辑。
 
 “已通过”队列支持跨页勾选多个定稿，再生成一份批量 CSV（每个商品一行）或 JSON（`item_count` 加 `items`）。后端按请求顺序校验并导出 1 至 100 个任务；混入未批准、不存在或重复编号时整批拒绝，不会悄悄生成缺行的半份交接文件。批量格式复用单任务的白名单与 CSV 公式保护，不增加外部平台动作。资料批量导入支持 JSON 数组、JSON Lines 和 CSV 表格，CSV 可使用引号内逗号/换行；前端每五条分批处理并持续显示进度，可在当前批次结束后停止，后续只重试失败或尚未处理的 SKU，不会重复成功项，并提供 CSV/JSON 模板下载。
 

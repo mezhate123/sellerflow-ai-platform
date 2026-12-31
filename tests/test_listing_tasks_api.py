@@ -317,6 +317,47 @@ async def test_batch_export_preserves_requested_order_and_rejects_partial_batche
     assert invalid_format.status_code == 422
 
 
+async def test_approved_final_can_start_a_new_linked_revision_task(
+    client: httpx.AsyncClient,
+) -> None:
+    """已批准定稿可复制成新的待审核任务, 原任务不变并记录来源版本/原因."""
+    created = await create_task(client)
+    task_id = created["id"]
+    pending_revision = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/revisions", json={"reason": "尚未批准不能修订"}
+    )
+    assert pending_revision.status_code == 409
+    approved = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/review",
+        json={"action": "approve", "reviewer_name": "主管李"},
+    )
+    assert approved.status_code == 200
+    revision = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/revisions",
+        json={"reason": "包装升级后发起下一版审核", "new_sku": "BTL-500-BLK-V2"},
+    )
+    assert revision.status_code == 200
+    new_task = revision.json()
+    assert new_task["id"] != task_id
+    assert new_task["sku"] == "BTL-500-BLK-V2"
+    assert new_task["status"] == "needs_review"
+    assert new_task["current_version"] == 1
+    assert new_task["draft"] == created["draft"]
+    created_event = new_task["history"][0]
+    assert created_event["event_type"] == "created"
+    assert created_event["actor"] == "当前编辑人"
+    assert created_event["revision_of_task_id"] == task_id
+    assert created_event["revision_of_version"] == 1
+    assert created_event["comment"] == "包装升级后发起下一版审核"
+    original = await client.get(f"/api/v1/listing-drafts/{task_id}")
+    assert original.json()["status"] == "approved"
+    assert original.json()["current_version"] == 1
+    too_short = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/revisions", json={"reason": " "}
+    )
+    assert too_short.status_code == 422
+
+
 async def test_task_provenance_is_saved_and_real_trial_requires_explicit_cohort(
     client: httpx.AsyncClient,
 ) -> None:

@@ -49,6 +49,7 @@ from sellerflow.listing.task_models import (
     TaskCommentMention,
     TaskCommentResolveRequest,
     TaskPlanUpdateRequest,
+    TaskRevisionRequest,
     TaskSort,
 )
 from sellerflow.listing.task_service import ListingTaskService
@@ -389,6 +390,28 @@ def create_listing_draft_router(
                 request,
                 actor_for(user, "当前编辑人"),
             )
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except InvalidDraftEditError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+
+    @router.post(
+        "/{task_id}/revisions",
+        response_model=ListingTaskDetail,
+        summary="从已批准定稿发起新修订任务",
+    )
+    def create_listing_revision(
+        task_id: str,
+        request: TaskRevisionRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_EDIT))],
+    ) -> ListingTaskDetail:
+        """复制定稿为新待审核任务, 记录来源版本和原因; 原已批准任务保持不变."""
+        try:
+            return service.create_revision_task(task_id, request, actor_for(user, "当前编辑人"))
         except ListingTaskNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except InvalidTaskStateError as exc:

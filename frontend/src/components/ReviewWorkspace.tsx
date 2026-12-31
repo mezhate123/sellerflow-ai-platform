@@ -25,11 +25,12 @@ import ReviewFeedbackPanel from "./ReviewFeedbackPanel";
 import ReviewAssignmentPanel from "./ReviewAssignmentPanel";
 import ReviewPlanPanel from "./ReviewPlanPanel";
 import TaskCommentsPanel from "./TaskCommentsPanel";
+import TaskRevisionAction from "./TaskRevisionAction";
 import TaskPlanBadges from "./TaskPlanBadges";
 import StatusBadge from "./StatusBadge";
 import VersionHistoryPanel from "./VersionHistoryPanel";
 
-export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "restore" | "resolve" | "feedback" | "assign" | "plan" | "comment" | null;
+export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "restore" | "resolve" | "feedback" | "assign" | "plan" | "comment" | "revision" | null;
 
 interface ReviewWorkspaceProps {
   /** 当前任务的完整详情, 包含当前稿、AI 原稿和操作历史. */
@@ -76,6 +77,7 @@ interface ReviewWorkspaceProps {
   onUpdatePlan: (input: TaskPlanUpdateRequest) => Promise<boolean>;
   onAddComment: (body: string) => Promise<boolean>;
   onResolveComment: (commentId: number, note: string) => Promise<boolean>;
+  onCreateRevision: (reason: string, newSku: string | null) => Promise<boolean>;
   /** 记录当前版本某条问题的接受风险或不适用结论. */
   onResolveIssue: (issueId: string, decision: IssueResolution["decision"], reason: string) => void;
   /** 反馈一条检查问题是否有效或属于误报. */
@@ -118,6 +120,7 @@ export default function ReviewWorkspace({
   onUpdatePlan,
   onAddComment,
   onResolveComment,
+  onCreateRevision,
   onResolveIssue,
   onClassifyIssue,
   onReportMissedIssue,
@@ -211,6 +214,7 @@ export default function ReviewWorkspace({
             <button className="secondary-button" type="button" onClick={() => onExport("csv")} disabled={busy !== null}>
               下载 CSV
             </button>
+            <TaskRevisionAction busy={busy !== null} onCreate={onCreateRevision} />
           </div>
           <small>导出只包含内部定稿内容和必要审核信息，不含供应商原始资料或操作历史；不会提交到亚马逊。</small>
         </div>

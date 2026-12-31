@@ -177,6 +177,15 @@ class TaskPlanUpdateRequest(BaseModel):
         return self
 
 
+class TaskRevisionRequest(BaseModel):
+    """从已批准定稿发起新修订任务的原因和可选新 SKU."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(min_length=2, max_length=1000)
+    new_sku: str | None = Field(default=None, min_length=1, max_length=100)
+
+
 class TaskCommentCreateRequest(BaseModel):
     """新增跟进备注; 正文中的 @username 由服务端解析为启用账号."""
 
@@ -350,6 +359,8 @@ class ReviewAuditEvent(BaseModel):
     new_priority: ListingTaskPriority | None = None
     old_due_at: datetime | None = None
     new_due_at: datetime | None = None
+    revision_of_task_id: str | None = None
+    revision_of_version: int | None = None
 
 
 class ListingVersionSummary(BaseModel):
