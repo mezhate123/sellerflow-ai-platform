@@ -53,7 +53,9 @@ def create_app(
     access = AccessControl(auth_store, enabled=auth_enabled)
     application.include_router(create_auth_router(auth_store, access, cookie_secure=cookie_secure))
     application.include_router(create_user_admin_router(auth_store, access))
-    application.include_router(create_listing_draft_router(listing_generator, review_store, access))
+    application.include_router(
+        create_listing_draft_router(listing_generator, review_store, access, auth_store)
+    )
     application.include_router(create_review_metrics_router(review_store, access))
     # 执行表与审核任务共用 SQLite 文件, 当前只装配模拟平台, 不包含任何真实店铺凭据.
     exec_store = execution_store if execution_store is not None else ExecutionStore(database_target)
