@@ -11,6 +11,8 @@ from sellerflow.listing.provider import ListingGenerator
 from sellerflow.listing.review import find_unknown_field_references, review_listing
 from sellerflow.listing.service import ListingDraftService
 from sellerflow.listing.task_models import (
+    BatchTaskAssignmentRequest,
+    BatchTaskAssignmentResponse,
     DraftEditRequest,
     IssueAccuracyFeedbackRequest,
     IssueResolutionRequest,
@@ -143,6 +145,25 @@ class ListingTaskService:
             actor,
             request.reason,
         )
+
+    def assign_tasks(
+        self,
+        request: BatchTaskAssignmentRequest,
+        actor: str,
+        assignee_name: str | None,
+        *,
+        actor_user_id: str,
+        actor_is_admin: bool,
+    ) -> BatchTaskAssignmentResponse:
+        """把整批负责人调整交给存储层单事务执行, 成功后按请求顺序返回详情."""
+        items = self._store.assign_tasks(
+            request,
+            assignee_name,
+            actor,
+            actor_user_id=actor_user_id,
+            actor_is_admin=actor_is_admin,
+        )
+        return BatchTaskAssignmentResponse(updated_count=len(items), items=items)
 
     def update_plan(
         self,

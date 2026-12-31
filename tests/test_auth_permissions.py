@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 import sellerflow.listing.task_store as task_store_module
-from sellerflow.auth.models import Role, SessionGrant
+from sellerflow.auth.models import Role, SessionGrant, UserUpdateRequest
 from sellerflow.auth.password import hash_password, verify_password
 from sellerflow.auth.store import AuthStore
 from sellerflow.execution.sandbox import SandboxPlatformAdapter
@@ -99,6 +99,18 @@ async def login_client(app: Any, username: str) -> tuple[httpx.AsyncClient, str]
     )
     assert response.status_code == 200
     return client, response.json()["csrf_token"]
+
+
+async def create_secure_task(admin: httpx.AsyncClient, csrf: str, sku: str) -> dict[str, Any]:
+    """用已登录管理员创建固定测试任务, 避免批量用例依赖外部模型或网络."""
+    response = await admin.post(
+        "/api/v1/listing-drafts",
+        json={**SOURCE, "sku": sku},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 200
+    result: dict[str, Any] = response.json()
+    return result
 
 
 async def test_login_session_csrf_logout_and_forged_actor_is_overridden(tmp_path: Path) -> None:
@@ -774,6 +786,451 @@ async def test_reviewer_claim_admin_reassign_and_my_queue_filter(tmp_path: Path)
     assert released.json()["history"][-1]["event_type"] == "unassigned"
     for client in (admin, reviewer1, reviewer2, auditor):
         await client.aclose()
+
+
+async def test_batch_assignment_supports_admin_and_reviewer_flows_with_trusted_actor(
+    tmp_path: Path,
+) -> None:
+    """管理员和审核员可批量调整负责人, 内容不变且每项只追加一条可信审计事件."""
+    app = build_secure_app(tmp_path)
+    admin, admin_csrf = await login_client(app, "admin")
+    reviewer1, reviewer1_csrf = await login_client(app, "reviewer1")
+    reviewer2, reviewer2_csrf = await login_client(app, "reviewer2")
+    users = (await admin.get("/api/v1/auth/users")).json()
+    ids = {item["username"]: item["id"] for item in users}
+
+    first = await create_secure_task(admin, admin_csrf, "AUTH-BATCH-01")
+    second = await create_secure_task(admin, admin_csrf, "AUTH-BATCH-02")
+    third = await create_secure_task(admin, admin_csrf, "AUTH-BATCH-03")
+    returned = await create_secure_task(admin, admin_csrf, "AUTH-BATCH-04")
+    returned_review = await admin.post(
+        f"/api/v1/listing-drafts/{returned['id']}/review",
+        json={"action": "return", "reviewer_name": "管理员", "comment": "退回补充资料"},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert returned_review.status_code == 200
+    task_ids = (first["id"], second["id"], third["id"], returned["id"])
+
+    # 保存批次前快照; 成功调整后只允许负责人字段、更新时间和历史变化.
+    initial: dict[str, dict[str, Any]] = {}
+    for task_id in task_ids:
+        detail = await admin.get(f"/api/v1/listing-drafts/{task_id}")
+        assert detail.status_code == 200
+        initial[task_id] = detail.json()
+    content_fields = (
+        "source",
+        "facts",
+        "draft",
+        "review",
+        "original_draft",
+        "original_review",
+        "generator_model",
+        "current_version",
+        "approved_version",
+        "status",
+        "priority",
+        "due_at",
+        "reviewer_name",
+        "reviewed_at",
+        "review_comment",
+    )
+
+    assigned = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={
+            "task_ids": [returned["id"], first["id"]],
+            "assignee_user_id": ids["reviewer1"],
+            "reason": "批量分配首轮审核",
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert assigned.status_code == 200
+    assigned_body = assigned.json()
+    assert assigned_body["updated_count"] == 2
+    assert [item["id"] for item in assigned_body["items"]] == [
+        returned["id"],
+        first["id"],
+    ]
+    for item in assigned_body["items"]:
+        baseline = initial[item["id"]]
+        for field in content_fields:
+            assert item[field] == baseline[field]
+        assert item["assigned_reviewer_id"] == ids["reviewer1"]
+        assert item["assigned_reviewer_name"] == "审核一号"
+        assert item["assigned_by"] == "平台管理员 (admin)"
+        assert len(item["history"]) == len(baseline["history"]) + 1
+        event = item["history"][-1]
+        assert event["event_type"] == "assigned"
+        assert event["actor"] == "平台管理员 (admin)"
+        assert event["assignee_user_id"] == ids["reviewer1"]
+        assert event["assignee_name"] == "审核一号"
+
+    # 请求体不能伪造操作人; 被拒绝的批次连负责人和历史都不能变化.
+    forged_actor = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={
+            "task_ids": [first["id"]],
+            "assignee_user_id": None,
+            "actor": "伪造管理员",
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert forged_actor.status_code == 422
+    after_forged = (await admin.get(f"/api/v1/listing-drafts/{first['id']}")).json()
+    assert after_forged["assigned_reviewer_id"] == ids["reviewer1"]
+    assert len(after_forged["history"]) == len(initial[first["id"]]["history"]) + 1
+
+    admin_unassigned = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={
+            "task_ids": [first["id"], returned["id"]],
+            "assignee_user_id": None,
+            "reason": "管理员批量收回",
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert admin_unassigned.status_code == 200
+    assert admin_unassigned.json()["updated_count"] == 2
+    assert [item["id"] for item in admin_unassigned.json()["items"]] == [
+        first["id"],
+        returned["id"],
+    ]
+    for item in admin_unassigned.json()["items"]:
+        baseline = initial[item["id"]]
+        for field in content_fields:
+            assert item[field] == baseline[field]
+        assert item["assigned_reviewer_id"] is None
+        assert item["assigned_reviewer_name"] is None
+        assert item["assigned_by"] is None
+        assert item["history"][-1]["event_type"] == "unassigned"
+        assert item["history"][-1]["actor"] == "平台管理员 (admin)"
+
+    reviewer_claimed = await reviewer1.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={
+            "task_ids": [returned["id"], second["id"]],
+            "assignee_user_id": ids["reviewer1"],
+            "reason": "审核员批量认领",
+        },
+        headers={"X-CSRF-Token": reviewer1_csrf},
+    )
+    assert reviewer_claimed.status_code == 200
+    assert [item["id"] for item in reviewer_claimed.json()["items"]] == [
+        returned["id"],
+        second["id"],
+    ]
+    for item in reviewer_claimed.json()["items"]:
+        assert item["assigned_reviewer_id"] == ids["reviewer1"]
+        assert item["history"][-1]["event_type"] == "assigned"
+        assert item["history"][-1]["actor"] == "审核一号 (reviewer1)"
+
+    admin_reassigned = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={
+            "task_ids": [second["id"], returned["id"]],
+            "assignee_user_id": ids["reviewer2"],
+            "reason": "管理员批量改派",
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert admin_reassigned.status_code == 200
+    assert all(
+        item["assigned_reviewer_id"] == ids["reviewer2"]
+        for item in admin_reassigned.json()["items"]
+    )
+
+    reviewer_released = await reviewer2.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={
+            "task_ids": [returned["id"], second["id"]],
+            "assignee_user_id": None,
+            "reason": "审核员批量释放",
+        },
+        headers={"X-CSRF-Token": reviewer2_csrf},
+    )
+    assert reviewer_released.status_code == 200
+    assert [item["id"] for item in reviewer_released.json()["items"]] == [
+        returned["id"],
+        second["id"],
+    ]
+    for item in reviewer_released.json()["items"]:
+        baseline = initial[item["id"]]
+        for field in content_fields:
+            assert item[field] == baseline[field]
+        assert item["assigned_reviewer_id"] is None
+        assert item["history"][-1]["event_type"] == "unassigned"
+        assert item["history"][-1]["actor"] == "审核二号 (reviewer2)"
+
+    # 汇总核对每个任务新增事件数与统一审计记录, 防止某次操作重复或漏写.
+    expected_added = {
+        first["id"]: 2,
+        second["id"]: 3,
+        third["id"]: 0,
+        returned["id"]: 5,
+    }
+    for task_id, added in expected_added.items():
+        detail = (await admin.get(f"/api/v1/listing-drafts/{task_id}")).json()
+        assert len(detail["history"]) == len(initial[task_id]["history"]) + added
+
+    assigned_audit = await admin.get(
+        "/api/v1/audit-events", params={"event_type": "assigned", "limit": 100}
+    )
+    unassigned_audit = await admin.get(
+        "/api/v1/audit-events", params={"event_type": "unassigned", "limit": 100}
+    )
+    assert assigned_audit.status_code == 200
+    assert unassigned_audit.status_code == 200
+    assert assigned_audit.json()["total"] == 6
+    assert len(assigned_audit.json()["items"]) == 6
+    assert unassigned_audit.json()["total"] == 4
+    assert len(unassigned_audit.json()["items"]) == 4
+    assert {item["actor"] for item in assigned_audit.json()["items"]} == {
+        "平台管理员 (admin)",
+        "审核一号 (reviewer1)",
+    }
+    assert {item["actor"] for item in unassigned_audit.json()["items"]} == {
+        "平台管理员 (admin)",
+        "审核二号 (reviewer2)",
+    }
+    for task_id, added in {first["id"]: 1, second["id"]: 2, returned["id"]: 3}.items():
+        assert (
+            sum(item["listing_task_id"] == task_id for item in assigned_audit.json()["items"])
+            == added
+        )
+    for task_id, added in {first["id"]: 1, second["id"]: 1, returned["id"]: 2}.items():
+        assert (
+            sum(item["listing_task_id"] == task_id for item in unassigned_audit.json()["items"])
+            == added
+        )
+
+    for client in (admin, reviewer1, reviewer2):
+        await client.aclose()
+
+
+async def test_batch_assignment_enforces_roles_ownership_and_assignee_rules(
+    tmp_path: Path,
+) -> None:
+    """无审核权限、越权认领释放和非法目标账号都整批拒绝且不留部分更新."""
+    app = build_secure_app(tmp_path)
+    admin, admin_csrf = await login_client(app, "admin")
+    reviewer1, reviewer1_csrf = await login_client(app, "reviewer1")
+    operator, operator_csrf = await login_client(app, "operator")
+    auditor, auditor_csrf = await login_client(app, "auditor")
+    users = (await admin.get("/api/v1/auth/users")).json()
+    ids = {item["username"]: item["id"] for item in users}
+
+    first = await create_secure_task(admin, admin_csrf, "AUTH-OWN-01")
+    second = await create_secure_task(admin, admin_csrf, "AUTH-OWN-02")
+    third = await create_secure_task(admin, admin_csrf, "AUTH-OWN-03")
+    for task_id, assignee in (
+        (first["id"], ids["reviewer2"]),
+        (third["id"], ids["reviewer1"]),
+    ):
+        assigned = await admin.post(
+            "/api/v1/listing-drafts/batch-assignment",
+            json={"task_ids": [task_id], "assignee_user_id": assignee},
+            headers={"X-CSRF-Token": admin_csrf},
+        )
+        assert assigned.status_code == 200
+
+    checkpoint: dict[str, dict[str, Any]] = {}
+    for task_id in (first["id"], second["id"], third["id"]):
+        checkpoint[task_id] = (await admin.get(f"/api/v1/listing-drafts/{task_id}")).json()
+
+    # 运营和审计没有审核权限, 在进入业务事务前即被认证依赖拒绝.
+    forbidden_operator = await operator.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={"task_ids": [second["id"]], "assignee_user_id": ids["operator"]},
+        headers={"X-CSRF-Token": operator_csrf},
+    )
+    forbidden_auditor = await auditor.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={"task_ids": [second["id"]], "assignee_user_id": ids["auditor"]},
+        headers={"X-CSRF-Token": auditor_csrf},
+    )
+    assert forbidden_operator.status_code == 403
+    assert forbidden_auditor.status_code == 403
+
+    # 混入他人任务或未分配任务时整批拒绝, 不得先释放批次中的自有任务.
+    mixed_claim = await reviewer1.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={
+            "task_ids": [second["id"], first["id"]],
+            "assignee_user_id": ids["reviewer1"],
+        },
+        headers={"X-CSRF-Token": reviewer1_csrf},
+    )
+    unassigned_release = await reviewer1.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={"task_ids": [second["id"]], "assignee_user_id": None},
+        headers={"X-CSRF-Token": reviewer1_csrf},
+    )
+    mixed_release = await reviewer1.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={"task_ids": [third["id"], second["id"]], "assignee_user_id": None},
+        headers={"X-CSRF-Token": reviewer1_csrf},
+    )
+    claim_other = await reviewer1.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={"task_ids": [second["id"]], "assignee_user_id": ids["reviewer2"]},
+        headers={"X-CSRF-Token": reviewer1_csrf},
+    )
+    assert mixed_claim.status_code == 403
+    assert unassigned_release.status_code == 403
+    assert mixed_release.status_code == 403
+    assert claim_other.status_code == 403
+
+    missing_target = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={"task_ids": [second["id"]], "assignee_user_id": "missing-user"},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    ineligible_target = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={"task_ids": [second["id"]], "assignee_user_id": ids["operator"]},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert missing_target.status_code == 404
+    assert ineligible_target.status_code == 422
+
+    AuthStore(tmp_path / "auth-test.db").update_user(
+        ids["reviewer2"],
+        UserUpdateRequest(active=False),
+        "测试管理员",
+    )
+    inactive_target = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={"task_ids": [second["id"]], "assignee_user_id": ids["reviewer2"]},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert inactive_target.status_code == 404
+
+    # 所有失败请求后逐项比对快照, 确保负责人和历史完全未变化.
+    for task_id, original in checkpoint.items():
+        current = (await admin.get(f"/api/v1/listing-drafts/{task_id}")).json()
+        assert current["assigned_reviewer_id"] == original["assigned_reviewer_id"]
+        assert current["history"] == original["history"]
+    unassigned_audit = await admin.get(
+        "/api/v1/audit-events", params={"event_type": "unassigned", "limit": 100}
+    )
+    assert unassigned_audit.json()["total"] == 0
+
+    for client in (admin, reviewer1, operator, auditor):
+        await client.aclose()
+
+
+async def test_batch_assignment_validates_bounds_and_rolls_back_rejected_batches(
+    tmp_path: Path,
+) -> None:
+    """接口覆盖 1 至 50 项边界, 并对非法、缺失、已批准和无变化批次整批回滚."""
+    app = build_secure_app(tmp_path)
+    admin, admin_csrf = await login_client(app, "admin")
+    users = (await admin.get("/api/v1/auth/users")).json()
+    ids = {item["username"]: item["id"] for item in users}
+
+    pending_ids: list[str] = []
+    for index in range(50):
+        created = await create_secure_task(admin, admin_csrf, f"AUTH-BOUND-{index:02d}")
+        pending_ids.append(created["id"])
+    approved_task = await create_secure_task(admin, admin_csrf, "AUTH-BOUND-APPROVED")
+    approved = await admin.post(
+        f"/api/v1/listing-drafts/{approved_task['id']}/review",
+        json={"action": "approve", "reviewer_name": "管理员", "comment": "批量测试定稿"},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert approved.status_code == 200
+
+    invalid_payloads: list[dict[str, Any]] = [
+        {"task_ids": []},
+        {"task_ids": [pending_ids[0], pending_ids[0]]},
+        {"task_ids": [f"not-found-{index}" for index in range(51)]},
+        {"task_ids": ["   "], "assignee_user_id": None},
+        {"task_ids": [pending_ids[0]], "assignee_user_id": "   "},
+        {"task_ids": [pending_ids[0]], "reason": "超长原因" * 126},
+        {"task_ids": "not-a-list", "assignee_user_id": None},
+        {"task_ids": [pending_ids[0]], "actor": "伪造操作人"},
+    ]
+    for payload in invalid_payloads:
+        response = await admin.post(
+            "/api/v1/listing-drafts/batch-assignment",
+            json=payload,
+            headers={"X-CSRF-Token": admin_csrf},
+        )
+        assert response.status_code == 422, payload
+
+    # 单任务边界成功, 随后相同目标的重复调整必须整批返回冲突.
+    one_item = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={"task_ids": [pending_ids[0]], "assignee_user_id": ids["reviewer1"]},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert one_item.status_code == 200
+    assert one_item.json()["updated_count"] == 1
+    first_before_failure = (await admin.get(f"/api/v1/listing-drafts/{pending_ids[0]}")).json()
+    no_change = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={"task_ids": [pending_ids[0]], "assignee_user_id": ids["reviewer1"]},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert no_change.status_code == 409
+    first_after_failure = (await admin.get(f"/api/v1/listing-drafts/{pending_ids[0]}")).json()
+    assert first_after_failure["assigned_reviewer_id"] == ids["reviewer1"]
+    assert first_after_failure["history"] == first_before_failure["history"]
+
+    # 混入不存在任务优先返回 404, 不更新同一批中的合法未分配任务.
+    second_before_missing = (await admin.get(f"/api/v1/listing-drafts/{pending_ids[1]}")).json()
+    missing = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={
+            "task_ids": [pending_ids[1], "missing-task"],
+            "assignee_user_id": ids["reviewer2"],
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert missing.status_code == 404
+    second_after_missing = (await admin.get(f"/api/v1/listing-drafts/{pending_ids[1]}")).json()
+    assert second_after_missing["assigned_reviewer_id"] is None
+    assert second_after_missing["history"] == second_before_missing["history"]
+
+    # 混入已批准任务时返回 409, 其他合法任务也不能先被分配或写入事件.
+    approved_before = (await admin.get(f"/api/v1/listing-drafts/{approved_task['id']}")).json()
+    mixed_approved = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={
+            "task_ids": [pending_ids[1], approved_task["id"]],
+            "assignee_user_id": ids["reviewer1"],
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert mixed_approved.status_code == 409
+    approved_after = (await admin.get(f"/api/v1/listing-drafts/{approved_task['id']}")).json()
+    second_after_approved = (await admin.get(f"/api/v1/listing-drafts/{pending_ids[1]}")).json()
+    assert approved_after["assigned_reviewer_id"] is None
+    assert approved_after["history"] == approved_before["history"]
+    assert second_after_approved["assigned_reviewer_id"] is None
+    assert second_after_approved["history"] == second_before_missing["history"]
+
+    # 50 项刚好达到上限; 首项从审核一号改派给审核二号, 其余从未分配改为审核二号.
+    boundary = await admin.post(
+        "/api/v1/listing-drafts/batch-assignment",
+        json={
+            "task_ids": pending_ids,
+            "assignee_user_id": ids["reviewer2"],
+            "reason": "达到批量上限的整批分配",
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert boundary.status_code == 200
+    boundary_body = boundary.json()
+    assert boundary_body["updated_count"] == 50
+    assert [item["id"] for item in boundary_body["items"]] == pending_ids
+    assert all(
+        item["assigned_reviewer_id"] == ids["reviewer2"]
+        and item["history"][-1]["event_type"] == "assigned"
+        for item in boundary_body["items"]
+    )
+
+    await admin.aclose()
 
 
 async def test_task_plan_requires_reviewer_permission_and_uses_trusted_actor(

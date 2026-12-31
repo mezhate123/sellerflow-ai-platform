@@ -3,6 +3,7 @@
 import csv
 import io
 import json
+import sqlite3
 from collections.abc import AsyncIterator
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -22,6 +23,7 @@ from sellerflow.listing.models import (
     ListingFact,
     ProductSource,
 )
+from sellerflow.listing.task_models import BatchTaskAssignmentRequest
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.main import create_app
 
@@ -315,6 +317,72 @@ async def test_batch_export_preserves_requested_order_and_rejects_partial_batche
         json={"task_ids": [first["id"]], "export_format": "xlsx"},
     )
     assert invalid_format.status_code == 422
+
+
+async def test_batch_assignment_rolls_back_first_update_when_second_event_insert_fails(
+    task_store: ReviewTaskStore,
+    client: httpx.AsyncClient,
+) -> None:
+    """第二项审计写入故障时必须回滚整批, 第一项负责人和事件也不能残留."""
+    first_response = await client.post(
+        "/api/v1/listing-drafts",
+        json={**SOURCE_PAYLOAD, "sku": "ROLLBACK-FIRST"},
+    )
+    second_response = await client.post(
+        "/api/v1/listing-drafts",
+        json={**SOURCE_PAYLOAD, "sku": "ROLLBACK-SECOND"},
+    )
+    assert first_response.status_code == 200
+    assert second_response.status_code == 200
+    first_id = first_response.json()["id"]
+    second_id = second_response.json()["id"]
+    first_before = task_store.get_task(first_id)
+    second_before = task_store.get_task(second_id)
+
+    # 只拦截第二项写入 assigned 事件, 模拟事务执行到一半时数据库故障.
+    connection = sqlite3.connect(task_store.database_path)
+    connection.execute(
+        """
+        CREATE TRIGGER fail_second_batch_assignment
+        BEFORE INSERT ON listing_task_events
+        WHEN NEW.task_id = (
+            SELECT id FROM listing_tasks WHERE sku = 'ROLLBACK-SECOND'
+        ) AND NEW.event_type = 'assigned'
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated batch audit failure');
+        END
+        """
+    )
+    connection.commit()
+    connection.close()
+
+    request = BatchTaskAssignmentRequest(
+        task_ids=[first_id, second_id],
+        assignee_user_id="reviewer-rollback",
+        reason="事务回滚故障注入",
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="simulated batch audit failure"):
+        task_store.assign_tasks(
+            request,
+            "审核员回滚测试",
+            "管理员 (admin)",
+            actor_user_id="admin-id",
+            actor_is_admin=True,
+        )
+
+    first_after = task_store.get_task(first_id)
+    second_after = task_store.get_task(second_id)
+    for before, after in ((first_before, first_after), (second_before, second_after)):
+        assert after.assigned_reviewer_id is None
+        assert after.assigned_reviewer_name is None
+        assert after.assigned_at is None
+        assert after.assigned_by is None
+        assert after.updated_at == before.updated_at
+        assert after.history == before.history
+        assert after.draft == before.draft
+        assert after.current_version == before.current_version
+        assert after.priority == before.priority
+        assert after.status == before.status
 
 
 async def test_approved_final_can_start_a_new_linked_revision_task(

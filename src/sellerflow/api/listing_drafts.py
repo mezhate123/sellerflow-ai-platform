@@ -29,6 +29,8 @@ from sellerflow.listing.task_models import (
     BatchListingCreateRequest,
     BatchListingCreateResponse,
     BatchListingCreateResult,
+    BatchTaskAssignmentRequest,
+    BatchTaskAssignmentResponse,
     DraftEditRequest,
     IssueAccuracyFeedbackRequest,
     IssueResolutionRequest,
@@ -53,7 +55,7 @@ from sellerflow.listing.task_models import (
     TaskSort,
 )
 from sellerflow.listing.task_service import ListingTaskService
-from sellerflow.listing.task_store import ReviewTaskStore
+from sellerflow.listing.task_store import ReviewTaskStore, TaskAssignmentPermissionError
 
 
 def create_listing_draft_router(
@@ -190,6 +192,55 @@ def create_listing_draft_router(
             failed_count=len(results) - created,
             results=results,
         )
+
+    @router.post(
+        "/batch-assignment",
+        response_model=BatchTaskAssignmentResponse,
+        summary="批量分配、认领或取消审核任务负责人",
+    )
+    def assign_listing_tasks(
+        request: BatchTaskAssignmentRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_REVIEW))],
+    ) -> BatchTaskAssignmentResponse:
+        """管理员可批量指定或取消负责人, 审核员只能批量认领或释放自己."""
+        assignee_name: str | None = None
+        desired_id = request.assignee_user_id
+        if desired_id is not None:
+            if user.role is not Role.ADMIN:
+                # 审核员越权指定他人时直接拒绝, 不把目标账号是否存在暴露给越权请求.
+                if desired_id != user.id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN, detail="审核员只能认领自己"
+                    )
+                assignee_name = user.display_name
+            else:
+                target = next(
+                    (item for item in auth_store.list_users() if item.id == desired_id), None
+                )
+                if target is None or not target.active:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND, detail="负责人账号不存在或已停用"
+                    )
+                if target.role not in {Role.ADMIN, Role.REVIEWER}:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="负责人必须是启用中的管理员或审核员",
+                    )
+                assignee_name = target.display_name
+        try:
+            return service.assign_tasks(
+                request,
+                actor_for(user, "本地审核员"),
+                assignee_name,
+                actor_user_id=user.id,
+                actor_is_admin=user.role is Role.ADMIN,
+            )
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except TaskAssignmentPermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     @router.put(
         "/{task_id}/assignment", response_model=ListingTaskDetail, summary="分配或取消任务负责人"
