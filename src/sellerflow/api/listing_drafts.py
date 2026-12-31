@@ -18,6 +18,7 @@ from sellerflow.listing.models import ProductSource
 from sellerflow.listing.provider import ListingGenerator
 from sellerflow.listing.task_models import (
     DraftEditRequest,
+    IssueResolutionRequest,
     ListingTaskDetail,
     ListingTaskListResponse,
     ListingTaskStatus,
@@ -133,6 +134,23 @@ def create_listing_draft_router(
         )
         try:
             return service.submit_review(task_id, trusted_request)
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    @router.put(
+        "/{task_id}/issues/{issue_id}", response_model=ListingTaskDetail, summary="处理一条审核问题"
+    )
+    def resolve_issue(
+        task_id: str,
+        issue_id: str,
+        request: IssueResolutionRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_EDIT))],
+    ) -> ListingTaskDetail:
+        """记录接受风险或不适用及理由; 操作人由认证会话覆盖, 审批门禁重新核对."""
+        try:
+            return service.resolve_issue(task_id, issue_id, request, actor_for(user, "当前审核人"))
         except ListingTaskNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except InvalidTaskStateError as exc:

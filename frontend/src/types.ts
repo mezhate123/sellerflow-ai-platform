@@ -52,6 +52,28 @@ export interface RiskFinding {
   section: string;
   /** 返回给运营的中文解释. */
   message: string;
+  severity?: "blocking" | "warning";
+}
+
+export interface ReviewIssue {
+  /** 当前版本内稳定的问题编号. */
+  id: string;
+  category: "missing_field" | "risk_claim";
+  rule_code: string;
+  severity: "blocking" | "warning";
+  section: string;
+  excerpt: string | null;
+  message: string;
+  suggestion: string;
+}
+
+export interface IssueResolution {
+  issue_id: string;
+  version: number;
+  decision: "accepted_risk" | "not_applicable";
+  reason: string;
+  actor: string;
+  resolved_at: string;
 }
 
 export interface ReviewReport {
@@ -59,6 +81,8 @@ export interface ReviewReport {
   missing_fields: string[];
   /** 命中的风险表达列表. */
   risk_findings: RiskFinding[];
+  /** 统一的可处理问题列表; 旧服务未返回时由兼容逻辑从缺失/风险字段补出. */
+  issues?: ReviewIssue[];
   /** 第一版永远为 true, 不允许自动通过. */
   requires_human_review: boolean;
 }
@@ -123,6 +147,7 @@ export interface ListingTaskDetail {
   review_comment: string | null;
   created_at: string;
   updated_at: string;
+  issue_resolutions?: IssueResolution[];
   history: ReviewAuditEvent[];
 }
 

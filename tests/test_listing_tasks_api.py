@@ -330,3 +330,65 @@ async def test_saved_task_survives_new_store_instance(
     assert reloaded.current_version == 1
     assert reloaded.draft.title.text == created["draft"]["title"]["text"]
     assert len(reloaded.history) == 1
+
+
+async def test_blocking_rule_requires_recorded_resolution_before_approval(tmp_path: Path) -> None:
+    """健康宣称阻断通过, 记录理由后才解除; 警告级缺失字段不阻断正常审核."""
+    base = make_content()
+    risky_draft = base.draft.model_copy(
+        update={
+            "title": GroundedText(
+                text="FDA approved ExampleBrand Bottle",
+                source_fields=["brand"],
+            )
+        }
+    )
+
+    class BlockingGenerator:
+        """返回含医疗宣称的固定草稿, 用于验证阻断门禁."""
+
+        @property
+        def model_name(self) -> str:
+            """返回固定模型名."""
+            return "blocking-model"
+
+        async def generate(self, source: ProductSource) -> GeneratedListingContent:
+            """忽略资料并返回带风险标题的草稿."""
+            del source
+            return GeneratedListingContent(facts=base.facts, draft=risky_draft)
+
+    app = create_app(
+        generator=BlockingGenerator(),
+        task_store=ReviewTaskStore(tmp_path / "rules.db"),
+        auth_enabled=False,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        created = (await client.post("/api/v1/listing-drafts", json=SOURCE_PAYLOAD)).json()
+        issue = next(item for item in created["review"]["issues"] if item["severity"] == "blocking")
+
+        blocked = await client.post(
+            f"/api/v1/listing-drafts/{created['id']}/review",
+            json={"action": "approve", "reviewer_name": "主管"},
+        )
+        assert blocked.status_code == 409
+        assert "阻断问题" in blocked.json()["detail"]
+
+        bad_issue = await client.put(
+            f"/api/v1/listing-drafts/{created['id']}/issues/missing%3Anot-present",
+            json={"decision": "accepted_risk", "reason": "测试不存在问题"},
+        )
+        assert bad_issue.status_code == 409
+
+        resolved = await client.put(
+            f"/api/v1/listing-drafts/{created['id']}/issues/{issue['id']}",
+            json={"decision": "accepted_risk", "reason": "已取得合规团队书面确认"},
+        )
+        assert resolved.status_code == 200
+        assert resolved.json()["issue_resolutions"][0]["actor"] == "当前审核人"
+        approved = await client.post(
+            f"/api/v1/listing-drafts/{created['id']}/review",
+            json={"action": "approve", "reviewer_name": "主管"},
+        )
+        assert approved.status_code == 200

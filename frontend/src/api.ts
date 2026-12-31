@@ -24,6 +24,7 @@ import type {
   UserCreateInput,
   UserUpdateInput,
   ReviewMetricsSummary,
+  IssueResolution,
 } from "./types";
 
 // 开发环境默认为空字符串, 请求 /api 会由 Vite 代理到 FastAPI; 部署时可用环境变量指定后端地址.
@@ -371,4 +372,17 @@ export function updateAuthUser(userId: string, input: UserUpdateInput): Promise<
 /** 读取审核周期、人工编辑率和风险任务等真实试用指标. */
 export function getReviewMetrics(): Promise<ReviewMetricsSummary> {
   return request<ReviewMetricsSummary>("/api/v1/review-metrics/summary");
+}
+
+/** 审核人处理当前版本的一条问题, 后端使用认证身份记录并重新评估审批门禁. */
+export function resolveListingIssue(
+  taskId: string,
+  issueId: string,
+  decision: IssueResolution["decision"],
+  reason: string,
+): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/issues/${encodeURIComponent(issueId)}`,
+    { method: "PUT", body: JSON.stringify({ decision, reason }) },
+  );
 }

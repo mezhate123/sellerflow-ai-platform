@@ -7,6 +7,7 @@ from sellerflow.listing.review import find_unknown_field_references, review_list
 from sellerflow.listing.service import ListingDraftService
 from sellerflow.listing.task_models import (
     DraftEditRequest,
+    IssueResolutionRequest,
     ListingTaskDetail,
     ListingTaskListResponse,
     ListingTaskStatus,
@@ -72,3 +73,9 @@ class ListingTaskService:
     ) -> ListingTaskDetail:
         """提交通过或退回结论, 状态变更与操作记录在同一数据库事务内完成."""
         return self._store.submit_review(task_id, request)
+
+    def resolve_issue(
+        self, task_id: str, issue_id: str, request: IssueResolutionRequest, actor: str
+    ) -> ListingTaskDetail:
+        """用可信操作人记录问题处理结论, 供审批门禁和历史核查."""
+        return self._store.resolve_issue(task_id, issue_id, request.decision, request.reason, actor)

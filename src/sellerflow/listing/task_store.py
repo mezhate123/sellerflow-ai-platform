@@ -6,7 +6,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -18,6 +18,7 @@ from sellerflow.listing.errors import (
     ListingTaskNotFoundError,
 )
 from sellerflow.listing.models import (
+    IssueResolution,
     ListingDraft,
     ListingDraftResponse,
     ListingFact,
@@ -101,6 +102,17 @@ CREATE INDEX IF NOT EXISTS idx_listing_task_events_task
     ON listing_task_events(task_id, id);
 CREATE INDEX IF NOT EXISTS idx_listing_task_events_occurred
     ON listing_task_events(occurred_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS listing_task_issue_resolutions (
+    task_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    issue_id TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('accepted_risk', 'not_applicable')),
+    reason TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    resolved_at TEXT NOT NULL,
+    PRIMARY KEY (task_id, version, issue_id),
+    FOREIGN KEY (task_id) REFERENCES listing_tasks(id) ON DELETE CASCADE
+);
 """
 
 # 数据库里的 facts_json 是事实数组, 用 Pydantic 适配器恢复成强类型对象.
@@ -298,7 +310,13 @@ class ReviewTaskStore:
                 """,
                 (task_id,),
             ).fetchall()
-        return self._build_detail(task_row, current_row, original_row, event_rows)
+            resolution_rows = connection.execute(
+                "SELECT issue_id, version, decision, reason, actor, resolved_at "
+                "FROM listing_task_issue_resolutions WHERE task_id = ? AND version = ? "
+                "ORDER BY issue_id",
+                (task_id, int(task_row["current_version"])),
+            ).fetchall()
+        return self._build_detail(task_row, current_row, original_row, event_rows, resolution_rows)
 
     def get_review_metric_rows(self) -> tuple[list[dict[str, object]], list[str]]:
         """读取指标计算所需的最小字段, 避免为统计接口反序列化每版完整草稿."""
@@ -392,6 +410,29 @@ class ReviewTaskStore:
                     details_json,
                 ),
             )
+            # 新版本中仍然存在且编号不变的问题继承人工处理结论; 已修改的问题自然消失.
+            issue_ids = {issue.id for issue in review.issues}
+            previous_resolutions = connection.execute(
+                "SELECT issue_id, decision, reason, actor, resolved_at "
+                "FROM listing_task_issue_resolutions WHERE task_id = ? AND version = ?",
+                (task_id, int(row["current_version"])),
+            ).fetchall()
+            for resolution in previous_resolutions:
+                if str(resolution["issue_id"]) in issue_ids:
+                    connection.execute(
+                        "INSERT INTO listing_task_issue_resolutions "
+                        "(task_id, version, issue_id, decision, reason, actor, resolved_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            task_id,
+                            new_version,
+                            str(resolution["issue_id"]),
+                            str(resolution["decision"]),
+                            str(resolution["reason"]),
+                            str(resolution["actor"]),
+                            str(resolution["resolved_at"]),
+                        ),
+                    )
         return self.get_task(task_id)
 
     def submit_review(self, task_id: str, request: ReviewDecisionRequest) -> ListingTaskDetail:
@@ -407,6 +448,31 @@ class ReviewTaskStore:
             current_version = int(row["current_version"])
             comment = request.comment or None
             if request.action is ReviewAction.APPROVE:
+                report_row = connection.execute(
+                    "SELECT review_json FROM listing_task_versions "
+                    "WHERE task_id = ? AND version = ?",
+                    (task_id, current_version),
+                ).fetchone()
+                if report_row is None:
+                    raise ListingTaskNotFoundError(f"审核任务 {task_id} 当前版本不存在")
+                report = ReviewReport.model_validate_json(str(report_row["review_json"]))
+                resolved_ids = {
+                    str(item["issue_id"])
+                    for item in connection.execute(
+                        "SELECT issue_id FROM listing_task_issue_resolutions "
+                        "WHERE task_id = ? AND version = ?",
+                        (task_id, current_version),
+                    ).fetchall()
+                }
+                unresolved = [
+                    issue
+                    for issue in report.issues
+                    if issue.severity == "blocking" and issue.id not in resolved_ids
+                ]
+                if unresolved:
+                    raise InvalidTaskStateError(
+                        f"仍有 {len(unresolved)} 条阻断问题未处理, 请修改草稿或记录处理理由"
+                    )
                 last_editor = connection.execute(
                     "SELECT actor FROM listing_task_events WHERE task_id = ? "
                     "AND event_type = ? ORDER BY id DESC LIMIT 1",
@@ -461,6 +527,41 @@ class ReviewTaskStore:
                     now,
                     json.dumps(details, ensure_ascii=False),
                 ),
+            )
+        return self.get_task(task_id)
+
+    def resolve_issue(
+        self,
+        task_id: str,
+        issue_id: str,
+        decision: Literal["accepted_risk", "not_applicable"],
+        reason: str,
+        actor: str,
+    ) -> ListingTaskDetail:
+        """记录当前版本问题的处理结论; 阻断审批只承认真实存在的当前问题."""
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            row = self._fetch_task_row(connection, task_id)
+            if str(row["status"]) != ListingTaskStatus.NEEDS_REVIEW.value:
+                raise InvalidTaskStateError("只有待审核任务可以处理检查问题")
+            version = int(row["current_version"])
+            report_row = connection.execute(
+                "SELECT review_json FROM listing_task_versions WHERE task_id = ? AND version = ?",
+                (task_id, version),
+            ).fetchone()
+            if report_row is None:
+                raise ListingTaskNotFoundError(f"审核任务 {task_id} 当前版本不存在")
+            report = ReviewReport.model_validate_json(str(report_row["review_json"]))
+            if not any(issue.id == issue_id for issue in report.issues):
+                raise InvalidTaskStateError("当前版本不存在该检查问题, 请刷新后重试")
+            connection.execute(
+                "INSERT INTO listing_task_issue_resolutions "
+                "(task_id, version, issue_id, decision, reason, actor, resolved_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(task_id, version, issue_id) DO UPDATE SET "
+                "decision = excluded.decision, reason = excluded.reason, actor = excluded.actor, "
+                "resolved_at = excluded.resolved_at",
+                (task_id, version, issue_id, decision, reason, actor, now),
             )
         return self.get_task(task_id)
 
@@ -541,6 +642,7 @@ class ReviewTaskStore:
         current_row: sqlite3.Row,
         original_row: sqlite3.Row,
         event_rows: list[sqlite3.Row],
+        resolution_rows: list[sqlite3.Row] | None = None,
     ) -> ListingTaskDetail:
         """把任务主表、当前版本、AI 原稿和操作事件组装成完整详情."""
         source = ProductSource(
@@ -587,6 +689,17 @@ class ReviewTaskStore:
             created_at=_parse_datetime(str(task_row["created_at"])),
             updated_at=_parse_datetime(str(task_row["updated_at"])),
             history=history,
+            issue_resolutions=[
+                IssueResolution(
+                    issue_id=str(row["issue_id"]),
+                    version=int(row["version"]),
+                    decision=cast(Literal["accepted_risk", "not_applicable"], str(row["decision"])),
+                    reason=str(row["reason"]),
+                    actor=str(row["actor"]),
+                    resolved_at=_parse_datetime(str(row["resolved_at"])),
+                )
+                for row in (resolution_rows or [])
+            ],
         )
 
     @staticmethod
