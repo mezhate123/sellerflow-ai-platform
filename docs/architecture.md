@@ -59,9 +59,9 @@ flowchart LR
 | `listing/export.py` | 只读白名单导出已批准定稿的 JSON/CSV，负责版本校验、BOM、公式转义和安全文件名 |
 | `execution/models.py` | 定义执行状态、动作、审计事件、适配器回执和接口请求响应 |
 | `execution/sandbox.py` | 定义平台适配器协议和内存模拟平台，不连接真实店铺 |
-| `execution/store.py` | SQLite 保存执行任务、唯一幂等动作和不可变审计事件 |
-| `execution/service.py` | 审核门禁、先写意图后调用、失败分类、暂停恢复与未知结果对账；恢复确认后清除库存规则暂停来源 |
-| `api/executions.py` | 提供提交、列表、详情、暂停、恢复和对账 HTTP 接口 |
+| `execution/store.py` | 保存执行任务、唯一幂等动作和不可变审计事件，根据状态与动作历史计算明确失败的可重试类型 |
+| `execution/service.py` | 审核门禁、先写意图后调用、失败分类、暂停恢复、未知结果对账与明确失败动作的受控重试 |
+| `api/executions.py` | 提供提交、列表、详情、暂停、恢复、对账和重试 HTTP 接口 |
 | `audit/models.py` | 定义统一审计领域、筛选条件、事件和分页响应模型 |
 | `audit/store.py` | 使用只读 SQLite 连接统一查询审核、执行和库存事件，并转成稳定摘要 |
 | `audit/service.py`、`audit/export.py` | 初始化查询所需表、限制导出规模并生成防公式注入的 CSV |
@@ -92,7 +92,7 @@ flowchart LR
 | `components/NewTaskDialog.tsx` | 新建审核任务表单，支持填入样例和生成中状态 |
 | `components/ReviewWorkspace.tsx` | 原文与事实依据、可编辑英文草稿、检查报告、人工审核面板和操作历史 |
 | `components/StatusBadge.tsx` | 待审核、已通过、已退回状态徽标 |
-| `components/ExecutionCenter.tsx` | 平台执行中心: 单份或批量提交已批准草稿、暂停/恢复/对账、状态与失败原因、幂等动作和审计时间线 |
+| `components/ExecutionCenter.tsx` | 平台执行中心: 单份或批量提交已批准草稿、暂停/恢复/对账、明确失败动作的受控重试、状态与失败原因、幂等动作和审计时间线 |
 | `components/BatchSandboxSubmitPanel.tsx` | 批量 sandbox 提交: 多选无有效执行的定稿、五份小批次并发、逐项状态、批次边界停止和仅继续失败/未处理项 |
 | `batchExecution.ts` | 批量提交纯规则: 候选过滤、独立幂等键、结果分类、进度统计和可继续项判定 |
 | `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
@@ -203,6 +203,14 @@ stateDiagram-v2
 
 前端每五份组成一个并发小批次，每份草稿独立调用一次接口并持有独立幂等键。单份 HTTP 响应分别归并为成功、明确失败或待对账，单个失败不会撤销同批其他成功结果。网络错误或服务端未确认时保留原键供继续重试；后端明确失败已绑定旧键，下一提交尝试生成新键；待对账项不进入自动继续列表。停止只设置批次边界标记，当前五份全部落定后不再启动下一批，继续时仅处理明确失败或尚在等待的草稿，成功项不会再次提交。
 
+### 6.11 明确失败动作的受控重试
+
+`ExecutionDetail.retryable_action` 由服务端计算，前端不能自行把失败或超时标成可重试。只有三种情况返回目标动作：提交被平台明确拒绝且执行处于 `failed`；暂停被明确拒绝且任务仍为 `active`；恢复被明确拒绝且任务仍为 `paused`。未知响应进入 `reconciling` 时不返回可重试动作。对账确认平台不存在对应商品后，只有此前未知的是提交动作，才允许重试提交；暂停或恢复未知后发现商品不存在不会伪装成可重试业务动作。
+
+`POST /api/v1/executions/{execution_id}/retry` 必须提供新幂等键、操作人和至少 2 个字符的原因。服务端先按幂等键查已有动作：跨执行使用返回 409，同一执行重复请求直接返回当前详情，不再调用适配器。真正执行重试时，在同一执行编号下追加新的提交、暂停或恢复动作和 `retry_requested` 事件；原失败动作保留。网络重试复用该动作键；平台再次明确拒绝则新动作也标为失败，修复后下一次重试必须使用新键。
+
+提交重试还会核对原审核任务仍为已批准且版本一致，并查询同一定稿是否已有其他非失败执行；存在替代执行时拒绝旧任务重试，避免创建第二个平台商品。暂停和恢复重试仍通过原有状态机和适配器协议，所有请求、失败、未知与确认结果继续进入统一审计。
+
 ## 7. 当前 API
 
 | 方法与路径 | 成功结果 | 常见错误 |
@@ -229,6 +237,7 @@ stateDiagram-v2
 | `POST /api/v1/executions/listings` | 200，提交后的执行任务 | 404 审核任务不存在；409 未批准或幂等键冲突；422 请求无效 |
 | `GET /api/v1/executions`、`GET /api/v1/executions/{id}` | 200，执行列表或详情 | 404 执行任务不存在 |
 | `POST /api/v1/executions/{id}/pause`、`/resume`、`/reconcile` | 200，更新后的执行状态、动作和审计事件 | 404；409 当前状态不允许或幂等键冲突 |
+| `POST /api/v1/executions/{id}/retry` | 200，追加新动作、原因和审计后的执行详情 | 404；409 没有明确失败动作、已有替代执行或幂等键冲突；422 请求或原因无效 |
 | `POST /api/v1/executions/{id}/inventory` | 200，更新库存并按规则暂停或恢复 | 404；409 中间状态或幂等键冲突；422 数量无效 |
 | `POST /api/v1/executions/inventory/batch` | 200，逐 SKU 返回规则决策与原因 | 422 清单无效；未知或归属不唯一 SKU 以 skipped 返回 |
 | `GET /api/v1/audit-events` | 200，统一审计事件分页 | 422 筛选格式或时间范围无效 |
