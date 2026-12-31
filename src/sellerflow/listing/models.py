@@ -1,11 +1,22 @@
 """AI 上架草稿的输入、输出和内部校验模型."""
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 TargetMarketplace = Literal["amazon_us"]
+
+
+class ListingDataSource(StrEnum):
+    """审核任务资料的真实来源, 用于隔离业务试用与内部规则验证."""
+
+    REAL_TRIAL = "real_trial"
+    CONSTRUCTED_SAMPLE = "constructed_sample"
+    TEST = "test"
+    # 迁移前已经存在的任务无法追认来源, 必须单独保留而不是默认算作真实试用.
+    LEGACY_UNCLASSIFIED = "legacy_unclassified"
 
 
 class ProductSource(BaseModel):
@@ -17,6 +28,33 @@ class ProductSource(BaseModel):
     product_name: str = Field(min_length=1, max_length=500)
     source_text: str = Field(min_length=1, max_length=20_000)
     target_marketplace: TargetMarketplace = "amazon_us"
+    # 未显式声明的调用默认按构造样例处理, 避免历史客户端意外污染真实试用指标.
+    data_source: ListingDataSource = ListingDataSource.CONSTRUCTED_SAMPLE
+    # 只有真实试用要求批次名, 用于把同一次真实商品试用聚合成可比较的样本集.
+    trial_cohort: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_trial_cohort(self) -> Self:
+        """真实试用必须填写批次, 内部样例和测试不得携带试用批次."""
+        if self.data_source is ListingDataSource.REAL_TRIAL:
+            if not self.trial_cohort:
+                raise ValueError("真实试用任务必须填写试用批次")
+        else:
+            if self.trial_cohort:
+                raise ValueError("只有真实试用任务可以填写试用批次")
+            self.trial_cohort = None
+        return self
+
+
+class ListingSourceRequest(ProductSource):
+    """新建任务的输入模型, 拒绝让客户端自行提交迁移前的历史未分类状态."""
+
+    @model_validator(mode="after")
+    def reject_legacy_source(self) -> Self:
+        """历史未分类只能由数据库迁移写入, 新任务必须选择明确的真实或内部来源."""
+        if self.data_source is ListingDataSource.LEGACY_UNCLASSIFIED:
+            raise ValueError("新任务不能选择历史未分类来源")
+        return self
 
 
 class ListingFact(BaseModel):

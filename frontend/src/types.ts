@@ -1,6 +1,11 @@
 // 这些类型与 FastAPI 返回的 JSON 字段保持一一对应, 前端不重命名后端字段.
 
 export type TargetMarketplace = "amazon_us";
+export type ListingDataSource =
+  | "real_trial"
+  | "constructed_sample"
+  | "test"
+  | "legacy_unclassified";
 export type TaskStatus = "needs_review" | "approved" | "returned";
 export type ReviewAction = "approve" | "return";
 export type ReviewEventType = "created" | "draft_edited" | "approved" | "returned";
@@ -127,6 +132,10 @@ export interface ProductSource {
   product_name: string;
   source_text: string;
   target_marketplace: TargetMarketplace;
+  /** 资料真实来源; 旧任务迁移后为历史未分类. */
+  data_source: ListingDataSource;
+  /** 只有真实试用任务才带批次名. */
+  trial_cohort: string | null;
 }
 
 export interface CreateTaskInput {
@@ -134,6 +143,10 @@ export interface CreateTaskInput {
   product_name: string;
   source_text: string;
   target_marketplace: TargetMarketplace;
+  /** 新任务必须明确选择真实试用、构造样例或测试. */
+  data_source: Exclude<ListingDataSource, "legacy_unclassified">;
+  /** 真实试用批次; 构造样例和测试为 null. */
+  trial_cohort: string | null;
 }
 
 export interface ReviewAuditEvent {
@@ -151,6 +164,8 @@ export interface ListingTaskSummary {
   sku: string;
   product_name: string;
   target_marketplace: TargetMarketplace;
+  data_source: ListingDataSource;
+  trial_cohort: string | null;
   status: TaskStatus;
   generator_model: string;
   current_version: number;
@@ -167,6 +182,8 @@ export interface ListingTaskDetail {
   sku: string;
   product_name: string;
   target_marketplace: TargetMarketplace;
+  data_source: ListingDataSource;
+  trial_cohort: string | null;
   status: TaskStatus;
   generator_model: string;
   current_version: number;
@@ -405,9 +422,22 @@ export interface UserUpdateInput {
   active?: boolean;
 }
 
-// 审核指标只包含已保存任务的观测行为和明确反馈; 当前未区分真实试用与构造样例.
+export type ReviewMetricsScope = "real_trial" | "internal" | "all";
+
+export interface TaskSourceCounts {
+  /** 当前数据库全部任务数, 不随 scope 改变. */
+  total: number;
+  real_trial: number;
+  constructed_sample: number;
+  test: number;
+  legacy_unclassified: number;
+}
+
+// 审核指标的数值只统计 scope 范围内的任务; 默认严格使用真实试用.
 export interface ReviewMetricsSummary {
   generated_at: string;
+  scope: ReviewMetricsScope;
+  recorded_tasks_by_source: TaskSourceCounts;
   total_tasks: number;
   pending_tasks: number;
   approved_tasks: number;

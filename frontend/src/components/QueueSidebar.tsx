@@ -1,5 +1,5 @@
 // 左侧审核队列: 负责状态筛选、刷新、新建任务和选择当前任务.
-import { formatDateTime } from "../format";
+import { DATA_SOURCE_LABELS, formatDateTime } from "../format";
 import type { ListingTaskSummary, TaskStatus } from "../types";
 import StatusBadge from "./StatusBadge";
 
@@ -120,6 +120,10 @@ export default function QueueSidebar({
                 <span>版本 v{task.current_version}</span>
                 <span>{formatDateTime(task.updated_at)}</span>
               </div>
+              <span className={`source-chip source-${task.data_source}`}>
+                {DATA_SOURCE_LABELS[task.data_source]}
+                {task.trial_cohort ? ` · ${task.trial_cohort}` : ""}
+              </span>
               <div className="task-card-counts">
                 <span className={task.missing_fields.length > 0 ? "count-chip warn" : "count-chip ok"}>
                   缺失 {task.missing_fields.length}

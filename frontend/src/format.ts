@@ -4,10 +4,19 @@ import type {
   ExecutionActionType,
   ExecutionDetail,
   ExecutionStatus,
+  ListingDataSource,
   ReviewEventType,
   TaskStatus,
   InventoryBatchItem,
 } from "./types";
+
+/** 任务资料真实来源的中文名称, 明确区分业务试用和内部规则验证. */
+export const DATA_SOURCE_LABELS: Record<ListingDataSource, string> = {
+  real_trial: "真实试用",
+  constructed_sample: "构造样例",
+  test: "测试",
+  legacy_unclassified: "历史未分类",
+};
 
 /** 审核任务状态的中文名称. */
 export const STATUS_LABELS: Record<TaskStatus, string> = {

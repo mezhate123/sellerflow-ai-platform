@@ -1,18 +1,32 @@
-"""审核效率与质量指标计算; 统计已保存任务、版本和明确反馈, 当前不区分任务来源."""
+"""按任务来源计算审核效率与质量指标, 隔离真实业务试用和内部规则验证."""
 
 import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from statistics import fmean
-from typing import cast
+from typing import Literal, cast
 
 from pydantic import BaseModel
 
+ReviewMetricsScope = Literal["real_trial", "internal", "all"]
+
+
+class TaskSourceCounts(BaseModel):
+    """当前数据库中各来源任务数量, 帮助调用方看清筛选前的样本组成."""
+
+    total: int
+    real_trial: int
+    constructed_sample: int
+    test: int
+    legacy_unclassified: int
+
 
 class ReviewMetricsSummary(BaseModel):
-    """M1 运营试用的可观察指标, 明确区分人工编辑率与无法自动判断的大幅修改."""
+    """指定来源范围的审核指标; 默认真实试用, 不把内部样例算作业务效果."""
 
     generated_at: datetime
+    scope: ReviewMetricsScope
+    recorded_tasks_by_source: TaskSourceCounts
     total_tasks: int
     pending_tasks: int
     approved_tasks: int
@@ -38,14 +52,35 @@ class ReviewMetricsSummary(BaseModel):
 
 def calculate_review_metrics(
     rows: Sequence[Mapping[str, object]],
-    edit_details: Sequence[str],
+    edit_details: Sequence[Mapping[str, object]],
     issue_feedback_rows: Sequence[Mapping[str, object]] = (),
     missed_issue_rows: Sequence[Mapping[str, object]] = (),
+    *,
+    scope: ReviewMetricsScope = "real_trial",
 ) -> ReviewMetricsSummary:
-    """根据已保存任务、编辑事件和审核反馈计算汇总指标, 不推断业务价值."""
+    """先按任务来源过滤所有事件, 再计算指标; 不把构造样例反馈混入真实试用."""
     now = datetime.now(UTC)
-    total = len(rows)
-    statuses = [str(row["status"]) for row in rows]
+    source_names = [str(row["data_source"]) for row in rows]
+    recorded_counts = TaskSourceCounts(
+        total=len(rows),
+        real_trial=source_names.count("real_trial"),
+        constructed_sample=source_names.count("constructed_sample"),
+        test=source_names.count("test"),
+        legacy_unclassified=source_names.count("legacy_unclassified"),
+    )
+
+    def included(source: str) -> bool:
+        """按调用范围判断任务是否进入业务指标, 内部范围不含历史未分类任务."""
+        if scope == "all":
+            return True
+        if scope == "real_trial":
+            return source == "real_trial"
+        return source in {"constructed_sample", "test"}
+
+    scoped_rows = [row for row in rows if included(str(row["data_source"]))]
+    scoped_ids = {str(row["id"]) for row in scoped_rows}
+    total = len(scoped_rows)
+    statuses = [str(row["status"]) for row in scoped_rows]
     approved = statuses.count("approved")
     returned = statuses.count("returned")
     durations: list[float] = []
@@ -53,7 +88,7 @@ def calculate_review_metrics(
     edited_tasks = 0
     risk_tasks = 0
     missing_tasks = 0
-    for row in rows:
+    for row in scoped_rows:
         versions = int(str(row["human_versions"]))
         human_versions += versions
         if versions > 0:
@@ -78,9 +113,11 @@ def calculate_review_metrics(
                 missing_tasks += 1
 
     changed_counts: list[int] = []
-    for detail in edit_details:
+    for edit in edit_details:
+        if str(edit.get("task_id", "")) not in scoped_ids:
+            continue
         try:
-            parsed = json.loads(detail)
+            parsed = json.loads(str(edit["details_json"]))
         except (json.JSONDecodeError, TypeError):
             continue
         if isinstance(parsed, dict):
@@ -88,13 +125,17 @@ def calculate_review_metrics(
             fields = parsed_edit.get("changed_fields")
             if isinstance(fields, list):
                 changed_counts.append(len(cast(list[object], fields)))
-    classifications = [str(row["classification"]) for row in issue_feedback_rows]
+    scoped_feedback = [row for row in issue_feedback_rows if str(row["task_id"]) in scoped_ids]
+    classifications = [str(row["classification"]) for row in scoped_feedback]
     confirmed = classifications.count("confirmed")
     false_positives = classifications.count("false_positive")
     classified = confirmed + false_positives
-    missed_task_ids = {str(row["task_id"]) for row in missed_issue_rows}
+    scoped_missed = [row for row in missed_issue_rows if str(row["task_id"]) in scoped_ids]
+    missed_task_ids = {str(row["task_id"]) for row in scoped_missed}
     return ReviewMetricsSummary(
         generated_at=now,
+        scope=scope,
+        recorded_tasks_by_source=recorded_counts,
         total_tasks=total,
         pending_tasks=statuses.count("needs_review"),
         approved_tasks=approved,
@@ -113,6 +154,6 @@ def calculate_review_metrics(
         confirmed_issues=confirmed,
         false_positive_issues=false_positives,
         false_positive_rate=(false_positives / classified if classified else None),
-        missed_issue_reports=len(missed_issue_rows),
+        missed_issue_reports=len(scoped_missed),
         tasks_with_missed_issues=len(missed_task_ids),
     )

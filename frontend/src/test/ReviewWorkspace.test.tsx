@@ -12,6 +12,8 @@ const DETAIL: ListingTaskDetail = {
   sku: "BTL-500-BLK",
   product_name: "Insulated Bottle",
   target_marketplace: "amazon_us",
+  data_source: "constructed_sample",
+  trial_cohort: null,
   status: "needs_review",
   generator_model: "deepseek-flash",
   current_version: 1,
@@ -21,6 +23,8 @@ const DETAIL: ListingTaskDetail = {
     product_name: "Insulated Bottle",
     source_text: "品牌: ExampleBrand\n材质: 304 stainless steel",
     target_marketplace: "amazon_us",
+    data_source: "constructed_sample",
+    trial_cohort: null,
   },
   facts: [
     { field: "brand", value: "ExampleBrand", evidence: "品牌: ExampleBrand" },

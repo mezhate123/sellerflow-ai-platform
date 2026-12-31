@@ -104,6 +104,51 @@ async def create_task(client: httpx.AsyncClient) -> dict[str, Any]:
     return result
 
 
+async def test_task_provenance_is_saved_and_real_trial_requires_explicit_cohort(
+    client: httpx.AsyncClient,
+) -> None:
+    """真实试用必须显式批次, 内部来源不能冒充真实或夹带批次."""
+    real_payload = {
+        **SOURCE_PAYLOAD,
+        "data_source": "real_trial",
+        "trial_cohort": "2026-12-授权样品试点",
+    }
+    created = await client.post("/api/v1/listing-drafts", json=real_payload)
+    assert created.status_code == 200
+    detail = created.json()
+    assert detail["data_source"] == "real_trial"
+    assert detail["trial_cohort"] == "2026-12-授权样品试点"
+    assert detail["source"]["data_source"] == "real_trial"
+
+    listed = (await client.get("/api/v1/listing-drafts")).json()["items"]
+    assert listed[0]["data_source"] == "real_trial"
+    assert listed[0]["trial_cohort"] == "2026-12-授权样品试点"
+
+    metrics = (await client.get("/api/v1/review-metrics/summary")).json()
+    assert metrics["total_tasks"] == 1
+    assert metrics["recorded_tasks_by_source"]["real_trial"] == 1
+
+    missing_cohort = await client.post(
+        "/api/v1/listing-drafts",
+        json={**SOURCE_PAYLOAD, "data_source": "real_trial"},
+    )
+    assert missing_cohort.status_code == 422
+    sample_with_cohort = await client.post(
+        "/api/v1/listing-drafts",
+        json={
+            **SOURCE_PAYLOAD,
+            "data_source": "constructed_sample",
+            "trial_cohort": "伪造批次",
+        },
+    )
+    assert sample_with_cohort.status_code == 422
+    legacy = await client.post(
+        "/api/v1/listing-drafts",
+        json={**SOURCE_PAYLOAD, "data_source": "legacy_unclassified"},
+    )
+    assert legacy.status_code == 422
+
+
 async def test_created_task_can_be_listed_filtered_and_loaded(
     client: httpx.AsyncClient,
 ) -> None:
@@ -417,7 +462,9 @@ async def test_closed_task_keeps_rule_accuracy_feedback_and_missed_issue_reports
     )
     assert first.status_code == 200
     assert first.json()["issue_accuracy_feedback"][0]["actor"] == "当前审核人"
-    first_metrics = (await client.get("/api/v1/review-metrics/summary")).json()
+    first_metrics = (
+        await client.get("/api/v1/review-metrics/summary", params={"scope": "internal"})
+    ).json()
     assert first_metrics["false_positive_issues"] == 1
     assert first_metrics["false_positive_rate"] == 1.0
 
@@ -457,10 +504,19 @@ async def test_closed_task_keeps_rule_accuracy_feedback_and_missed_issue_reports
     )
     assert bad_issue.status_code == 409
 
-    metrics = (await client.get("/api/v1/review-metrics/summary")).json()
+    metrics = (
+        await client.get("/api/v1/review-metrics/summary", params={"scope": "internal"})
+    ).json()
     assert metrics["issue_classifications"] == 1
     assert metrics["confirmed_issues"] == 1
     assert metrics["false_positive_issues"] == 0
     assert metrics["false_positive_rate"] == 0.0
     assert metrics["missed_issue_reports"] == 1
     assert metrics["tasks_with_missed_issues"] == 1
+
+    # 未显式声明的任务按构造样例保存, 默认真实试用指标必须保持零样本.
+    real_metrics = (await client.get("/api/v1/review-metrics/summary")).json()
+    assert real_metrics["scope"] == "real_trial"
+    assert real_metrics["total_tasks"] == 0
+    assert real_metrics["missed_issue_reports"] == 0
+    assert real_metrics["recorded_tasks_by_source"]["constructed_sample"] == 1

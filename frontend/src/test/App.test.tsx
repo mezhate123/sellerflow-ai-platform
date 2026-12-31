@@ -28,6 +28,8 @@ const SUMMARY: ListingTaskSummary = {
   sku: "BTL-500-BLK",
   product_name: "Insulated Bottle",
   target_marketplace: "amazon_us",
+  data_source: "constructed_sample",
+  trial_cohort: null,
   status: "needs_review",
   generator_model: "deepseek-flash",
   current_version: 1,
@@ -47,6 +49,8 @@ const DETAIL: ListingTaskDetail = {
     product_name: SUMMARY.product_name,
     source_text: "品牌: ExampleBrand\n材质: 304 stainless steel",
     target_marketplace: "amazon_us",
+    data_source: "constructed_sample",
+    trial_cohort: null,
   },
   facts: [
     { field: "brand", value: "ExampleBrand", evidence: "品牌: ExampleBrand" },
@@ -110,7 +114,11 @@ beforeEach(() => {
   apiMocks.getListingTask.mockResolvedValue(DETAIL);
   apiMocks.listExecutions.mockResolvedValue({ items: [], total: 0, limit: 100, offset: 0 });
   apiMocks.getReviewMetrics.mockResolvedValue({
-    generated_at: "2026-12-30T08:00:00+00:00", total_tasks: 0, pending_tasks: 0,
+    generated_at: "2026-12-30T08:00:00+00:00", scope: "real_trial",
+    recorded_tasks_by_source: {
+      total: 0, real_trial: 0, constructed_sample: 0, test: 0, legacy_unclassified: 0,
+    },
+    total_tasks: 0, pending_tasks: 0,
     approved_tasks: 0, returned_tasks: 0, closed_tasks: 0, average_cycle_seconds: null,
     human_edited_tasks: 0, human_edited_task_rate: 0, human_versions: 0,
     average_human_saves_per_task: 0, draft_edit_events: 0,

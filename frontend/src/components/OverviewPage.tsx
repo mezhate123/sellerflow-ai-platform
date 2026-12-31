@@ -89,7 +89,7 @@ export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInv
       </section>
 
       <section className="panel review-outcomes-panel" aria-label="审核效率与质量指标">
-        <div className="panel-head"><div><p className="eyebrow">M1 REVIEW OUTCOMES</p><h3>审核效率与质量</h3></div><span className="panel-count">来自已保存任务、版本和操作事件；当前未区分任务来源</span></div>
+        <div className="panel-head"><div><p className="eyebrow">M1 REAL TRIAL OUTCOMES</p><h3>真实试用效率与质量</h3></div><span className="panel-count">仅统计明确标记的真实试用任务</span></div>
         {metrics && metrics.total_tasks > 0 ? <div className="review-outcome-grid">
           <div><span>平均审核周期</span><strong>{metrics.average_cycle_seconds === null ? "待样本" : `${Math.round(metrics.average_cycle_seconds / 60)} 分钟`}</strong><small>创建到首次通过或退回</small></div>
           <div><span>人工编辑任务率</span><strong>{Math.round(metrics.human_edited_task_rate * 100)}%</strong><small>{metrics.human_edited_tasks} / {metrics.total_tasks} 个任务保存过修改</small></div>
@@ -98,7 +98,9 @@ export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInv
           <div><span>规则误报率</span><strong>{metrics.false_positive_rate === null ? "待反馈" : `${Math.round(metrics.false_positive_rate * 100)}%`}</strong><small>{metrics.false_positive_issues} / {metrics.issue_classifications} 条已判断为误报</small></div>
           <div><span>已确认有效问题</span><strong>{metrics.confirmed_issues}</strong><small>只统计审核人明确确认的检查问题</small></div>
           <div><span>疑似漏报线索</span><strong>{metrics.missed_issue_reports}</strong><small>来自 {metrics.tasks_with_missed_issues} 个任务，待逐条评估</small></div>
-        </div> : <div className="check-ok">还没有审核任务样本，完成实际试用后将在这里形成指标。</div>}
+        </div> : <div className="check-ok">
+          真实试用样本为 0。当前库中构造样例 {metrics?.recorded_tasks_by_source.constructed_sample ?? 0} 个、测试 {metrics?.recorded_tasks_by_source.test ?? 0} 个、历史未分类 {metrics?.recorded_tasks_by_source.legacy_unclassified ?? 0} 个，均不计入真实业务指标。
+        </div>}
       </section>
 
       <section className="overview-flow" aria-labelledby="flow-heading">

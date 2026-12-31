@@ -443,6 +443,22 @@ button:disabled {
   border-radius: 6px;
 }
 
+.source-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 3px 8px;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  font-weight: 750;
+  border-radius: 999px;
+}
+
+.source-real_trial { color: #166534; background: #dcfce7; border: 1px solid #86efac; }
+.source-constructed_sample { color: #92400e; background: #fef3c7; border: 1px solid #fcd34d; }
+.source-test { color: #475569; background: #f1f5f9; border: 1px solid #cbd5e1; }
+.source-legacy_unclassified { color: #9a3412; background: #ffedd5; border: 1px solid #fdba74; }
+
 .status-badge {
   display: inline-flex;
   align-items: center;
@@ -791,6 +807,7 @@ button:disabled {
 .editor-panel input,
 .new-task-form input,
 .new-task-form textarea,
+.new-task-form select,
 .decision-panel input,
 .decision-panel textarea {
   width: 100%;
@@ -812,6 +829,7 @@ button:disabled {
 .editor-panel input:hover:not(:disabled),
 .new-task-form input:hover:not(:disabled),
 .new-task-form textarea:hover:not(:disabled),
+.new-task-form select:hover:not(:disabled),
 .decision-panel input:hover:not(:disabled),
 .decision-panel textarea:hover:not(:disabled) {
   border-color: #93c5fd;
@@ -821,6 +839,7 @@ button:disabled {
 .editor-panel input:focus,
 .new-task-form input:focus,
 .new-task-form textarea:focus,
+.new-task-form select:focus,
 .decision-panel input:focus,
 .decision-panel textarea:focus {
   border-color: var(--blue);
@@ -1302,9 +1321,21 @@ button:disabled {
 }
 
 .new-task-form input:disabled,
-.new-task-form textarea:disabled {
+.new-task-form textarea:disabled,
+.new-task-form select:disabled {
   color: #475467;
   background: #f8fafc;
+}
+
+.source-guidance {
+  align-self: end;
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #475569;
+  background: #f8fafc;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
 }
 
 .generation-progress {
