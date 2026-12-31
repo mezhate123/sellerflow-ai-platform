@@ -247,6 +247,20 @@ export function assignListingTask(
   );
 }
 
+/** 新增任务跟进备注; 正文中的 @username 由后端解析并通知启用账号. */
+export function addListingComment(taskId: string, body: string): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(`/api/v1/listing-drafts/${encodeURIComponent(taskId)}/comments`, {
+    method: "POST", body: JSON.stringify({ body }),
+  });
+}
+
+/** 将一条跟进备注标记为已解决, 可附带处理结论. */
+export function resolveListingComment(taskId: string, commentId: number, note: string): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(`/api/v1/listing-drafts/${encodeURIComponent(taskId)}/comments/${commentId}/resolve`, {
+    method: "POST", body: JSON.stringify({ note }),
+  });
+}
+
 /** 下载已批准定稿的交接文件, 保留后端文件名和中文失败原因. */
 export async function exportApprovedListing(
   taskId: string,
