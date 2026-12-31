@@ -34,6 +34,7 @@ from sellerflow.listing.task_models import (
     ListingVersionDetail,
     ListingVersionHistoryResponse,
     MissedIssueReportRequest,
+    PersonalWorkSummary,
     ReopenRevisionRequest,
     RestoreVersionRequest,
     ReviewDecisionRequest,
@@ -256,6 +257,15 @@ def create_listing_draft_router(
             media_type=exported.media_type,
             headers={"Content-Disposition": f'attachment; filename="{exported.filename}"'},
         )
+
+    @router.get(
+        "/workbench/my-work", response_model=PersonalWorkSummary, summary="读取我的待办与 @ 提醒"
+    )
+    def get_my_work(
+        user: Annotated[User, Depends(access.require(Permission.LISTING_READ))],
+    ) -> PersonalWorkSummary:
+        """按可信登录身份汇总分配任务、未解决 @ 跟进和未分配数量."""
+        return service.get_personal_work(user.id)
 
     @router.get(
         "/{task_id}",

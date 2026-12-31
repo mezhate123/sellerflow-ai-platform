@@ -29,6 +29,7 @@ import type {
   UserCreateInput,
   UserUpdateInput,
   ReviewMetricsSummary,
+  PersonalWorkSummary,
   IssueResolution,
   IssueAccuracyFeedbackRecord,
   MissedIssueCategory,
@@ -535,6 +536,11 @@ export function updateAuthUser(userId: string, input: UserUpdateInput): Promise<
 /** 读取已保存审核任务的周期、编辑率和明确反馈指标; 当前未按任务来源过滤. */
 export function getReviewMetrics(): Promise<ReviewMetricsSummary> {
   return request<ReviewMetricsSummary>("/api/v1/review-metrics/summary");
+}
+
+/** 读取当前登录用户的分配任务、未解决 @ 提醒和未分配待审核数量. */
+export function getMyWork(): Promise<PersonalWorkSummary> {
+  return request<PersonalWorkSummary>("/api/v1/listing-drafts/workbench/my-work");
 }
 
 /** 审核人处理当前版本的一条问题, 后端使用认证身份记录并重新评估审批门禁. */

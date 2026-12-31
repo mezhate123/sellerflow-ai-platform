@@ -142,6 +142,40 @@ class TaskCommentRecord(BaseModel):
     resolution_note: str | None = None
 
 
+class PersonalWorkTask(BaseModel):
+    """个人工作台中的一条分配任务摘要."""
+
+    task_id: str
+    sku: str
+    product_name: str
+    status: ListingTaskStatus
+    current_version: int
+    updated_at: datetime
+
+
+class PersonalWorkMention(BaseModel):
+    """@ 当前用户且尚未解决的跟进线索."""
+
+    task_id: str
+    sku: str
+    product_name: str
+    comment_id: int
+    author_name: str
+    body: str
+    version: int
+    created_at: datetime
+
+
+class PersonalWorkSummary(BaseModel):
+    """登录用户进入系统后需要优先处理的个人事项."""
+
+    assigned_tasks: list[PersonalWorkTask] = Field(default_factory=list[PersonalWorkTask])
+    unresolved_mentions: list[PersonalWorkMention] = Field(
+        default_factory=list[PersonalWorkMention]
+    )
+    unassigned_pending_tasks: int
+
+
 class IssueResolutionRequest(BaseModel):
     """审核人处理当前版本一条问题; 操作人由认证会话覆盖, 请求不能伪造."""
 

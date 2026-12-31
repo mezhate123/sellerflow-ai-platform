@@ -73,6 +73,7 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 | `PUT /api/v1/listing-drafts/{task_id}/assignment` | 管理员分配/改派/取消负责人；审核员只能认领或释放自己 |
 | `POST /api/v1/listing-drafts/{task_id}/comments` | 增加跟进备注，解析 `@username` 并记录启用账号快照 |
 | `POST /api/v1/listing-drafts/{task_id}/comments/{comment_id}/resolve` | 标记跟进备注已解决，记录处理人和结论 |
+| `GET /api/v1/listing-drafts/workbench/my-work` | 汇总当前用户的分配任务、未解决 @ 提醒和未分配待审核数量 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 提交 `editor_name` 和完整 `draft`，保存人工修改并追加版本 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 提交 `approve` 或 `return`、`reviewer_name`、`comment`；退回必须填写原因 |
 | `POST /api/v1/listing-drafts/{task_id}/reopen` | 填写原因，把已退回任务重新放回待审核队列并继续修订 |
@@ -210,6 +211,7 @@ uv run pytest tests/test_postgres_integration.py
 - 在已通过队列跨页选择多个定稿并批量导出 CSV/JSON；
 - 认领自己的审核任务、管理员分配/改派负责人，并按“我的待办”筛选；
 - 在任务内添加跟进备注、@ 启用账号，并标记备注已解决；
+- 在运营总览的个人工作台直接查看分配任务、@ 提醒并打开对应任务；
 - 查看 AI 原始草稿、当前版本、操作人和完整操作历史；
 - 查看多轮修订时间线，并选择任意两个版本按字段对照；
 - 待审核阶段可填写原因把历史版本恢复为新草稿版本，旧版本和事件保持不可变；
