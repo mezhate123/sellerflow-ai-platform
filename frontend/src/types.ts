@@ -76,6 +76,41 @@ export interface IssueResolution {
   resolved_at: string;
 }
 
+export interface IssueAccuracyFeedbackRecord {
+  /** 反馈记录编号, 同一问题多次复核会留下不同编号. */
+  id: number;
+  issue_id: string;
+  version: number;
+  /** 有效问题或误报; 只用于评估规则, 不直接解除审批门禁. */
+  classification: "confirmed" | "false_positive";
+  note: string;
+  actor: string;
+  recorded_at: string;
+}
+
+export type MissedIssueCategory = "missing_field" | "risk_claim" | "other";
+export type FeedbackSection =
+  | "source"
+  | "facts"
+  | "title"
+  | "key_points"
+  | "description"
+  | "search_terms"
+  | "attributes"
+  | "other";
+
+export interface MissedIssueReportRecord {
+  /** 漏报记录编号, 用于区分同一任务的不同反馈. */
+  id: number;
+  version: number;
+  category: MissedIssueCategory;
+  section: FeedbackSection;
+  excerpt: string | null;
+  note: string;
+  actor: string;
+  reported_at: string;
+}
+
 export interface ReviewReport {
   /** 尚未提取到的通用核心字段. */
   missing_fields: string[];
@@ -148,6 +183,10 @@ export interface ListingTaskDetail {
   created_at: string;
   updated_at: string;
   issue_resolutions?: IssueResolution[];
+  /** 当前版本各检查问题的准确性反馈, 按时间正序返回. */
+  issue_accuracy_feedback?: IssueAccuracyFeedbackRecord[];
+  /** 该任务积累的疑似漏报记录. */
+  missed_issue_reports?: MissedIssueReportRecord[];
   history: ReviewAuditEvent[];
 }
 
@@ -383,4 +422,12 @@ export interface ReviewMetricsSummary {
   average_changed_fields_per_edit: number | null;
   tasks_with_risk_findings: number;
   tasks_with_missing_fields: number;
+  /** 已由审核人明确判断为有效或误报的问题数. */
+  issue_classifications: number;
+  confirmed_issues: number;
+  false_positive_issues: number;
+  /** 尚无明确反馈时为 null, 避免把零样本显示成 0% 误报率. */
+  false_positive_rate: number | null;
+  missed_issue_reports: number;
+  tasks_with_missed_issues: number;
 }

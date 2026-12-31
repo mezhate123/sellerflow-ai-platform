@@ -392,3 +392,75 @@ async def test_blocking_rule_requires_recorded_resolution_before_approval(tmp_pa
             json={"action": "approve", "reviewer_name": "主管"},
         )
         assert approved.status_code == 200
+
+
+async def test_closed_task_keeps_rule_accuracy_feedback_and_missed_issue_reports(
+    client: httpx.AsyncClient,
+) -> None:
+    """已通过任务仍可补充误报、有效问题和漏报, 指标只采用每条问题的最新判断."""
+    created = await create_task(client)
+    task_id = created["id"]
+    issue_id = created["review"]["issues"][0]["id"]
+    approved = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/review",
+        json={"action": "approve", "reviewer_name": "主管", "comment": "试用通过"},
+    )
+    assert approved.status_code == 200
+
+    first = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/feedback/issues",
+        json={
+            "issue_id": issue_id,
+            "classification": "false_positive",
+            "note": "复核后认为该警告不适用于当前商品",
+        },
+    )
+    assert first.status_code == 200
+    assert first.json()["issue_accuracy_feedback"][0]["actor"] == "当前审核人"
+    first_metrics = (await client.get("/api/v1/review-metrics/summary")).json()
+    assert first_metrics["false_positive_issues"] == 1
+    assert first_metrics["false_positive_rate"] == 1.0
+
+    second = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/feedback/issues",
+        json={
+            "issue_id": issue_id,
+            "classification": "confirmed",
+            "note": "回看原始资料后确认包装清单确实缺失",
+        },
+    )
+    assert second.status_code == 200
+    # 新判断不覆盖旧记录, 但指标只计算最后一条, 避免同一条问题被重复计数.
+    assert len(second.json()["issue_accuracy_feedback"]) == 2
+
+    missed = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/feedback/missed",
+        json={
+            "category": "risk_claim",
+            "section": "attributes",
+            "excerpt": "food-grade material",
+            "note": "供应商只有口头声明, 缺少书面检测材料却写入属性",
+        },
+    )
+    assert missed.status_code == 200
+    report = missed.json()["missed_issue_reports"][0]
+    assert report["version"] == 1
+    assert report["actor"] == "当前审核人"
+
+    bad_issue = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/feedback/issues",
+        json={
+            "issue_id": "missing:not-present",
+            "classification": "confirmed",
+            "note": "不存在的当前问题",
+        },
+    )
+    assert bad_issue.status_code == 409
+
+    metrics = (await client.get("/api/v1/review-metrics/summary")).json()
+    assert metrics["issue_classifications"] == 1
+    assert metrics["confirmed_issues"] == 1
+    assert metrics["false_positive_issues"] == 0
+    assert metrics["false_positive_rate"] == 0.0
+    assert metrics["missed_issue_reports"] == 1
+    assert metrics["tasks_with_missed_issues"] == 1

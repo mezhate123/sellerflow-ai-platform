@@ -8,10 +8,19 @@ import {
   parseSearchTerms,
   sectionLabel,
 } from "../format";
-import type { IssueResolution, ListingDraft, ListingTaskDetail, ReviewIssue } from "../types";
+import type {
+  FeedbackSection,
+  IssueAccuracyFeedbackRecord,
+  IssueResolution,
+  ListingDraft,
+  ListingTaskDetail,
+  MissedIssueCategory,
+  ReviewIssue,
+} from "../types";
+import ReviewFeedbackPanel from "./ReviewFeedbackPanel";
 import StatusBadge from "./StatusBadge";
 
-export type ReviewBusyAction = "save" | "approve" | "return" | "resolve" | null;
+export type ReviewBusyAction = "save" | "approve" | "return" | "resolve" | "feedback" | null;
 
 interface ReviewWorkspaceProps {
   /** 当前任务的完整详情, 包含当前稿、AI 原稿和操作历史. */
@@ -46,6 +55,19 @@ interface ReviewWorkspaceProps {
   onReturn: () => void;
   /** 记录当前版本某条问题的接受风险或不适用结论. */
   onResolveIssue: (issueId: string, decision: IssueResolution["decision"], reason: string) => void;
+  /** 反馈一条检查问题是否有效或属于误报. */
+  onClassifyIssue: (
+    issueId: string,
+    classification: IssueAccuracyFeedbackRecord["classification"],
+    note: string,
+  ) => Promise<boolean>;
+  /** 记录当前规则没有发现的疑似漏报. */
+  onReportMissedIssue: (input: {
+    category: MissedIssueCategory;
+    section: FeedbackSection;
+    excerpt: string;
+    note: string;
+  }) => Promise<boolean>;
 }
 
 /** 显示商品事实、草稿编辑器、检查报告、审核动作和操作历史的完整工作区. */
@@ -66,6 +88,8 @@ export default function ReviewWorkspace({
   onApprove,
   onReturn,
   onResolveIssue,
+  onClassifyIssue,
+  onReportMissedIssue,
 }: ReviewWorkspaceProps) {
   const isPending = detail.status === "needs_review";
   const editable = isPending && busy === null;
@@ -363,6 +387,13 @@ export default function ReviewWorkspace({
             {issues.map((issue) => <IssueResolutionCard key={issue.id} issue={issue} resolution={resolutions.find((item) => item.issue_id === issue.id)} disabled={!isPending || busy !== null || dirty} onResolve={onResolveIssue} />)}
             {unresolvedBlocking.length > 0 ? <div className="action-error" role="status">仍有 {unresolvedBlocking.length} 条阻断问题，处理后才能通过。</div> : null}
           </div>
+
+          <ReviewFeedbackPanel
+            detail={detail}
+            busy={busy !== null}
+            onClassifyIssue={onClassifyIssue}
+            onReportMissed={onReportMissedIssue}
+          />
 
           <div className="review-principle">
             <strong>人工审核是必经步骤</strong>

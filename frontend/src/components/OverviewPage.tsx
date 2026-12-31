@@ -95,6 +95,9 @@ export default function OverviewPage({ onOpenReview, onOpenExecutions, onOpenInv
           <div><span>人工编辑任务率</span><strong>{Math.round(metrics.human_edited_task_rate * 100)}%</strong><small>{metrics.human_edited_tasks} / {metrics.total_tasks} 个任务保存过修改</small></div>
           <div><span>每次编辑涉及字段</span><strong>{metrics.average_changed_fields_per_edit === null ? "待样本" : metrics.average_changed_fields_per_edit.toFixed(1)}</strong><small>共 {metrics.draft_edit_events} 次人工保存</small></div>
           <div><span>带风险提示任务</span><strong>{metrics.tasks_with_risk_findings}</strong><small>另有 {metrics.tasks_with_missing_fields} 个任务存在缺失字段</small></div>
+          <div><span>规则误报率</span><strong>{metrics.false_positive_rate === null ? "待反馈" : `${Math.round(metrics.false_positive_rate * 100)}%`}</strong><small>{metrics.false_positive_issues} / {metrics.issue_classifications} 条已判断为误报</small></div>
+          <div><span>已确认有效问题</span><strong>{metrics.confirmed_issues}</strong><small>只统计审核人明确确认的检查问题</small></div>
+          <div><span>疑似漏报线索</span><strong>{metrics.missed_issue_reports}</strong><small>来自 {metrics.tasks_with_missed_issues} 个任务，待逐条评估</small></div>
         </div> : <div className="check-ok">还没有审核任务样本，完成实际试用后将在这里形成指标。</div>}
       </section>
 

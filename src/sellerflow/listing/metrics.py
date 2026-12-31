@@ -27,12 +27,22 @@ class ReviewMetricsSummary(BaseModel):
     average_changed_fields_per_edit: float | None
     tasks_with_risk_findings: int
     tasks_with_missing_fields: int
+    # 以下字段只统计审核人明确提交的样本; 未反馈的问题不能自动当作有效或误报.
+    issue_classifications: int
+    confirmed_issues: int
+    false_positive_issues: int
+    false_positive_rate: float | None
+    missed_issue_reports: int
+    tasks_with_missed_issues: int
 
 
 def calculate_review_metrics(
-    rows: Sequence[Mapping[str, object]], edit_details: Sequence[str]
+    rows: Sequence[Mapping[str, object]],
+    edit_details: Sequence[str],
+    issue_feedback_rows: Sequence[Mapping[str, object]] = (),
+    missed_issue_rows: Sequence[Mapping[str, object]] = (),
 ) -> ReviewMetricsSummary:
-    """根据任务当前版本、人工版本数、审核时间和编辑事件计算汇总指标."""
+    """根据真实任务、编辑事件和审核反馈计算汇总指标."""
     now = datetime.now(UTC)
     total = len(rows)
     statuses = [str(row["status"]) for row in rows]
@@ -78,6 +88,11 @@ def calculate_review_metrics(
             fields = parsed_edit.get("changed_fields")
             if isinstance(fields, list):
                 changed_counts.append(len(cast(list[object], fields)))
+    classifications = [str(row["classification"]) for row in issue_feedback_rows]
+    confirmed = classifications.count("confirmed")
+    false_positives = classifications.count("false_positive")
+    classified = confirmed + false_positives
+    missed_task_ids = {str(row["task_id"]) for row in missed_issue_rows}
     return ReviewMetricsSummary(
         generated_at=now,
         total_tasks=total,
@@ -94,4 +109,10 @@ def calculate_review_metrics(
         average_changed_fields_per_edit=fmean(changed_counts) if changed_counts else None,
         tasks_with_risk_findings=risk_tasks,
         tasks_with_missing_fields=missing_tasks,
+        issue_classifications=classified,
+        confirmed_issues=confirmed,
+        false_positive_issues=false_positives,
+        false_positive_rate=(false_positives / classified if classified else None),
+        missed_issue_reports=len(missed_issue_rows),
+        tasks_with_missed_issues=len(missed_task_ids),
     )

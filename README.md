@@ -67,10 +67,15 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 | `PATCH /api/v1/listing-drafts/{task_id}` | 提交 `editor_name` 和完整 `draft`，保存人工修改并追加版本 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 提交 `approve` 或 `return`、`reviewer_name`、`comment`；退回必须填写原因 |
 | `PUT /api/v1/listing-drafts/{task_id}/issues/{issue_id}` | 对当前版本问题记录接受风险或不适用及理由；操作人来自认证身份 |
+| `POST /api/v1/listing-drafts/{task_id}/feedback/issues` | 将当前版本一条检查问题标记为有效问题或误报并填写依据；不解除审批门禁 |
+| `POST /api/v1/listing-drafts/{task_id}/feedback/missed` | 记录规则没有发现、但审核人认为应提示的疑似漏报及位置和原文片段 |
 
 待审核任务可以保存修改、通过或退回；通过和退回后任务关闭，重复审核或继续修改返回 HTTP 409。审核通过只记录内部审核结论和定稿版本，不调用任何电商平台。数据库默认保存在 `data/sellerflow.db`，可通过 `SELLERFLOW_DATABASE_PATH` 修改；`data/` 已被 Git 忽略。
 
 阻断问题未处理时后端拒绝通过；处理结论必须填写理由并记录当前草稿版本、可信操作人和时间。重新保存草稿时，仍然存在且编号不变的问题继承处理结论，被修改掉的问题自然消失。警告问题不会单独阻断通过，但审核人仍可明确记录接受风险或不适用。
+
+审核工作台的“试用反馈与规则质量”区域用于真实试用复盘。审核人可以逐条确认规则提示是有效问题还是误报，也可以单列现有规则没有发现的疑似漏报；已关闭任务仍可补充证据，方便复查真实决定。反馈与任务版本、认证账号和时间绑定，只追加不覆盖，不会修改草稿、审核结论或自动解除阻断门禁。总览中的误报率只统计已明确判断的问题，尚无反馈时显示“待反馈”；有效问题数只统计明确确认的记录，漏报数表示待评估线索，不直接代表违规成立。
+设计取舍见 [ADR 0007](docs/adr/0007-review-trial-feedback.md)。
 
 ## 平台执行沙箱
 

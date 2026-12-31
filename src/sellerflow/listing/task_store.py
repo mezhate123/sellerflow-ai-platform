@@ -27,10 +27,12 @@ from sellerflow.listing.models import (
     TargetMarketplace,
 )
 from sellerflow.listing.task_models import (
+    IssueAccuracyFeedbackRecord,
     ListingTaskDetail,
     ListingTaskListResponse,
     ListingTaskStatus,
     ListingTaskSummary,
+    MissedIssueReportRecord,
     ReviewAction,
     ReviewAuditEvent,
     ReviewDecisionRequest,
@@ -113,6 +115,42 @@ CREATE TABLE IF NOT EXISTS listing_task_issue_resolutions (
     PRIMARY KEY (task_id, version, issue_id),
     FOREIGN KEY (task_id) REFERENCES listing_tasks(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS listing_issue_accuracy_feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    issue_id TEXT NOT NULL,
+    classification TEXT NOT NULL CHECK (classification IN ('confirmed', 'false_positive')),
+    note TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES listing_tasks(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_listing_issue_feedback_task
+    ON listing_issue_accuracy_feedback(task_id, version, id DESC);
+
+CREATE TABLE IF NOT EXISTS listing_missed_issue_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('missing_field', 'risk_claim', 'other')),
+    section TEXT NOT NULL CHECK (
+        section IN (
+            'source', 'facts', 'title', 'key_points', 'description',
+            'search_terms', 'attributes', 'other'
+        )
+    ),
+    excerpt TEXT,
+    note TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    reported_at TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES listing_tasks(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_listing_missed_reports_task
+    ON listing_missed_issue_reports(task_id, id DESC);
 """
 
 # 数据库里的 facts_json 是事实数组, 用 Pydantic 适配器恢复成强类型对象.
@@ -316,10 +354,34 @@ class ReviewTaskStore:
                 "ORDER BY issue_id",
                 (task_id, int(task_row["current_version"])),
             ).fetchall()
-        return self._build_detail(task_row, current_row, original_row, event_rows, resolution_rows)
+            feedback_rows = connection.execute(
+                "SELECT id, issue_id, version, classification, note, actor, recorded_at "
+                "FROM listing_issue_accuracy_feedback "
+                "WHERE task_id = ? AND version = ? ORDER BY id ASC",
+                (task_id, int(task_row["current_version"])),
+            ).fetchall()
+            missed_rows = connection.execute(
+                "SELECT id, version, category, section, excerpt, note, actor, reported_at "
+                "FROM listing_missed_issue_reports "
+                "WHERE task_id = ? ORDER BY id ASC",
+                (task_id,),
+            ).fetchall()
+        return self._build_detail(
+            task_row,
+            current_row,
+            original_row,
+            event_rows,
+            resolution_rows,
+            feedback_rows,
+            missed_rows,
+        )
 
-    def get_review_metric_rows(self) -> tuple[list[dict[str, object]], list[str]]:
-        """读取指标计算所需的最小字段, 避免为统计接口反序列化每版完整草稿."""
+    def get_review_metric_rows(
+        self,
+    ) -> tuple[
+        list[dict[str, object]], list[str], list[dict[str, object]], list[dict[str, object]]
+    ]:
+        """读取试用指标所需的最小字段, 避免为统计接口反序列化每版完整草稿."""
         with self._connection() as connection:
             rows = connection.execute(
                 """
@@ -334,7 +396,27 @@ class ReviewTaskStore:
                 "SELECT details_json FROM listing_task_events WHERE event_type = ?",
                 (ReviewEventType.DRAFT_EDITED.value,),
             ).fetchall()
-        return ([dict(row) for row in rows], [str(row["details_json"]) for row in edit_rows])
+            # 同一问题可能被复核多次。指标只采用最后一条判断, 历史记录仍完整保留供追溯。
+            feedback_rows = connection.execute(
+                """
+                SELECT f.task_id, f.version, f.issue_id, f.classification
+                FROM listing_issue_accuracy_feedback f
+                JOIN (
+                    SELECT task_id, version, issue_id, MAX(id) AS latest_id
+                    FROM listing_issue_accuracy_feedback
+                    GROUP BY task_id, version, issue_id
+                ) latest ON latest.latest_id = f.id
+                """
+            ).fetchall()
+            missed_rows = connection.execute(
+                "SELECT task_id, category FROM listing_missed_issue_reports"
+            ).fetchall()
+        return (
+            [dict(row) for row in rows],
+            [str(row["details_json"]) for row in edit_rows],
+            [dict(row) for row in feedback_rows],
+            [dict(row) for row in missed_rows],
+        )
 
     def save_human_version(
         self,
@@ -565,6 +647,73 @@ class ReviewTaskStore:
             )
         return self.get_task(task_id)
 
+    def record_issue_feedback(
+        self,
+        task_id: str,
+        issue_id: str,
+        classification: Literal["confirmed", "false_positive"],
+        note: str,
+        actor: str,
+    ) -> ListingTaskDetail:
+        """追加一条规则准确性反馈, 即使任务已关闭也允许为试用复盘留下证据."""
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            row = self._fetch_task_row(connection, task_id)
+            version = int(row["current_version"])
+            report_row = connection.execute(
+                "SELECT review_json FROM listing_task_versions WHERE task_id = ? AND version = ?",
+                (task_id, version),
+            ).fetchone()
+            if report_row is None:
+                raise ListingTaskNotFoundError(f"审核任务 {task_id} 当前版本不存在")
+            report = ReviewReport.model_validate_json(str(report_row["review_json"]))
+            if not any(issue.id == issue_id for issue in report.issues):
+                raise InvalidTaskStateError("当前版本不存在该检查问题, 请刷新后重试")
+            connection.execute(
+                "INSERT INTO listing_issue_accuracy_feedback "
+                "(task_id, version, issue_id, classification, note, actor, recorded_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (task_id, version, issue_id, classification, note, actor, now),
+            )
+        return self.get_task(task_id)
+
+    def report_missed_issue(
+        self,
+        task_id: str,
+        category: Literal["missing_field", "risk_claim", "other"],
+        section: Literal[
+            "source",
+            "facts",
+            "title",
+            "key_points",
+            "description",
+            "search_terms",
+            "attributes",
+            "other",
+        ],
+        excerpt: str,
+        note: str,
+        actor: str,
+    ) -> ListingTaskDetail:
+        """追加一条疑似漏报; 反馈不修改草稿或审核状态, 仅作为后续规则评估样本."""
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            row = self._fetch_task_row(connection, task_id)
+            version = int(row["current_version"])
+            version_row = connection.execute(
+                "SELECT version FROM listing_task_versions WHERE task_id = ? AND version = ?",
+                (task_id, version),
+            ).fetchone()
+            if version_row is None:
+                raise ListingTaskNotFoundError(f"审核任务 {task_id} 当前版本不存在")
+            connection.execute(
+                "INSERT INTO listing_missed_issue_reports "
+                "(task_id, version, category, section, excerpt, note, actor, reported_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (task_id, version, category, section, excerpt or None, note, actor, now),
+            )
+        return self.get_task(task_id)
+
     @staticmethod
     def _changed_fields(old_draft: ListingDraft, new_draft: ListingDraft) -> list[str]:
         """列出本次人工保存实际修改了哪些顶层草稿字段."""
@@ -643,6 +792,8 @@ class ReviewTaskStore:
         original_row: sqlite3.Row,
         event_rows: list[sqlite3.Row],
         resolution_rows: list[sqlite3.Row] | None = None,
+        feedback_rows: list[sqlite3.Row] | None = None,
+        missed_rows: list[sqlite3.Row] | None = None,
     ) -> ListingTaskDetail:
         """把任务主表、当前版本、AI 原稿和操作事件组装成完整详情."""
         source = ProductSource(
@@ -699,6 +850,47 @@ class ReviewTaskStore:
                     resolved_at=_parse_datetime(str(row["resolved_at"])),
                 )
                 for row in (resolution_rows or [])
+            ],
+            issue_accuracy_feedback=[
+                IssueAccuracyFeedbackRecord(
+                    id=int(row["id"]),
+                    issue_id=str(row["issue_id"]),
+                    version=int(row["version"]),
+                    classification=cast(
+                        Literal["confirmed", "false_positive"], str(row["classification"])
+                    ),
+                    note=str(row["note"]),
+                    actor=str(row["actor"]),
+                    recorded_at=_parse_datetime(str(row["recorded_at"])),
+                )
+                for row in (feedback_rows or [])
+            ],
+            missed_issue_reports=[
+                MissedIssueReportRecord(
+                    id=int(row["id"]),
+                    version=int(row["version"]),
+                    category=cast(
+                        Literal["missing_field", "risk_claim", "other"], str(row["category"])
+                    ),
+                    section=cast(
+                        Literal[
+                            "source",
+                            "facts",
+                            "title",
+                            "key_points",
+                            "description",
+                            "search_terms",
+                            "attributes",
+                            "other",
+                        ],
+                        str(row["section"]),
+                    ),
+                    excerpt=(str(row["excerpt"]) if row["excerpt"] is not None else None),
+                    note=str(row["note"]),
+                    actor=str(row["actor"]),
+                    reported_at=_parse_datetime(str(row["reported_at"])),
+                )
+                for row in (missed_rows or [])
             ],
         )
 

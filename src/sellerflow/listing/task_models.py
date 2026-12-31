@@ -76,6 +76,72 @@ class IssueResolutionRequest(BaseModel):
     reason: str = Field(min_length=2, max_length=1000)
 
 
+class IssueAccuracyFeedbackRequest(BaseModel):
+    """审核人判断当前版本某条检查问题是否准确; 该反馈不直接解除审批门禁."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    issue_id: str = Field(min_length=1, max_length=500)
+    classification: Literal["confirmed", "false_positive"]
+    # 自由文本用于解释具体语境, 后续规则调整必须回看这条真实依据而不是只看计数.
+    note: str = Field(min_length=2, max_length=1000)
+
+
+class IssueAccuracyFeedbackRecord(BaseModel):
+    """一条不可覆盖的规则准确性反馈, 保留判断人、版本和时间."""
+
+    id: int
+    issue_id: str
+    version: int
+    classification: Literal["confirmed", "false_positive"]
+    note: str
+    actor: str
+    recorded_at: datetime
+
+
+class MissedIssueReportRequest(BaseModel):
+    """审核人补充当前规则没有报告的疑似漏报, 供后续基于样本改进规则."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    category: Literal["missing_field", "risk_claim", "other"]
+    section: Literal[
+        "source",
+        "facts",
+        "title",
+        "key_points",
+        "description",
+        "search_terms",
+        "attributes",
+        "other",
+    ]
+    # 缺失字段或结构性问题可能没有可引用文本; 风险文案漏报应尽量填写原文片段.
+    excerpt: str = Field(default="", max_length=1000)
+    note: str = Field(min_length=2, max_length=1000)
+
+
+class MissedIssueReportRecord(BaseModel):
+    """审核人提交的一条疑似漏报记录, 与任务版本一起长期保留."""
+
+    id: int
+    version: int
+    category: Literal["missing_field", "risk_claim", "other"]
+    section: Literal[
+        "source",
+        "facts",
+        "title",
+        "key_points",
+        "description",
+        "search_terms",
+        "attributes",
+        "other",
+    ]
+    excerpt: str | None = None
+    note: str
+    actor: str
+    reported_at: datetime
+
+
 class ReviewAuditEvent(BaseModel):
     """按时间顺序记录的一次任务操作."""
 
@@ -130,6 +196,13 @@ class ListingTaskDetail(BaseModel):
     updated_at: datetime
     history: list[ReviewAuditEvent]
     issue_resolutions: list[IssueResolution] = Field(default_factory=list[IssueResolution])
+    # 新接口返回全部当前问题反馈; 旧任务没有反馈时自然为空列表.
+    issue_accuracy_feedback: list[IssueAccuracyFeedbackRecord] = Field(
+        default_factory=list[IssueAccuracyFeedbackRecord]
+    )
+    missed_issue_reports: list[MissedIssueReportRecord] = Field(
+        default_factory=list[MissedIssueReportRecord]
+    )
 
 
 class ListingTaskListResponse(BaseModel):

@@ -115,7 +115,9 @@ beforeEach(() => {
     human_edited_tasks: 0, human_edited_task_rate: 0, human_versions: 0,
     average_human_saves_per_task: 0, draft_edit_events: 0,
     average_changed_fields_per_edit: null, tasks_with_risk_findings: 0,
-    tasks_with_missing_fields: 0,
+    tasks_with_missing_fields: 0, issue_classifications: 0, confirmed_issues: 0,
+    false_positive_issues: 0, false_positive_rate: null, missed_issue_reports: 0,
+    tasks_with_missed_issues: 0,
   });
 });
 
