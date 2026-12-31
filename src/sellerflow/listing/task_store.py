@@ -36,6 +36,7 @@ from sellerflow.listing.rule_feedback_models import (
     RuleFeedbackListResponse,
 )
 from sellerflow.listing.task_models import (
+    BatchTaskAssignmentRequest,
     IssueAccuracyFeedbackRecord,
     ListingTaskDetail,
     ListingTaskListResponse,
@@ -241,6 +242,10 @@ _PRIORITY_LABELS: dict[ListingTaskPriority, str] = {
     ListingTaskPriority.URGENT: "紧急",
 }
 _SLA_ACTIVE_STATUSES = frozenset({ListingTaskStatus.NEEDS_REVIEW, ListingTaskStatus.RETURNED})
+
+
+class TaskAssignmentPermissionError(Exception):
+    """审核员尝试认领或释放不属于自己的任务时抛出, 对应 HTTP 403."""
 
 
 def _utc_now() -> datetime:
@@ -1153,6 +1158,103 @@ class ReviewTaskStore:
                 ),
             )
         return self.get_task(task_id)
+
+    def assign_tasks(
+        self,
+        request: BatchTaskAssignmentRequest,
+        assignee_name: str | None,
+        actor: str,
+        *,
+        actor_user_id: str,
+        actor_is_admin: bool,
+    ) -> list[ListingTaskDetail]:
+        """在单一事务中校验并调整整批负责人, 任一项失败都不留下部分更新或事件."""
+        desired_id = request.assignee_user_id
+        if desired_id is not None and not assignee_name:
+            # 目标姓名由接口层从启用账号解析; 缺失说明调用方破坏了服务边界.
+            raise ValueError("批量分配任务时必须提供负责人姓名")
+
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            rows: list[sqlite3.Row] = []
+            for task_id in request.task_ids:
+                # 先按输入顺序读齐所有任务, 让不存在任务在权限和状态判断前稳定返回 404.
+                row = connection.execute(
+                    "SELECT * FROM listing_tasks WHERE id = ?",
+                    (task_id,),
+                ).fetchone()
+                if row is None:
+                    raise ListingTaskNotFoundError(f"审核任务 {task_id} 不存在")
+                rows.append(row)
+
+            if not actor_is_admin:
+                if desired_id is not None and desired_id != actor_user_id:
+                    raise TaskAssignmentPermissionError("审核员只能认领自己")
+                for row in rows:
+                    current_id = (
+                        str(row["assigned_reviewer_id"])
+                        if row["assigned_reviewer_id"] is not None
+                        else None
+                    )
+                    if desired_id is None:
+                        if current_id != actor_user_id:
+                            raise TaskAssignmentPermissionError("只能释放分配给自己的任务")
+                    elif current_id is not None and current_id != actor_user_id:
+                        raise TaskAssignmentPermissionError("任务已分配给其他审核员")
+
+            # 写入前先检查全部状态和负责人变化, 即使后续事件写入触发数据库错误也能完整回滚.
+            for row in rows:
+                if ListingTaskStatus(str(row["status"])) not in _SLA_ACTIVE_STATUSES:
+                    raise InvalidTaskStateError("只有待审核或已退回任务可以调整负责人")
+            for row in rows:
+                current_id = (
+                    str(row["assigned_reviewer_id"])
+                    if row["assigned_reviewer_id"] is not None
+                    else None
+                )
+                if current_id == desired_id:
+                    raise InvalidTaskStateError("任务负责人没有变化")
+
+            for row in rows:
+                task_id = str(row["id"])
+                if desired_id is None:
+                    connection.execute(
+                        "UPDATE listing_tasks SET assigned_reviewer_id = NULL, "
+                        "assigned_reviewer_name = NULL, assigned_at = NULL, assigned_by = NULL, "
+                        "updated_at = ? WHERE id = ?",
+                        (now, task_id),
+                    )
+                    event_type = ReviewEventType.UNASSIGNED
+                    details: dict[str, object] = {"comment": request.reason or "取消负责人"}
+                else:
+                    connection.execute(
+                        "UPDATE listing_tasks SET assigned_reviewer_id = ?, "
+                        "assigned_reviewer_name = ?, assigned_at = ?, assigned_by = ?, "
+                        "updated_at = ? WHERE id = ?",
+                        (desired_id, assignee_name, now, actor, now, task_id),
+                    )
+                    event_type = ReviewEventType.ASSIGNED
+                    details = {
+                        "assignee_user_id": desired_id,
+                        "assignee_name": assignee_name,
+                        "comment": request.reason or f"分配给 {assignee_name}",
+                    }
+                connection.execute(
+                    "INSERT INTO listing_task_events "
+                    "(task_id, event_type, actor, version, occurred_at, details_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        task_id,
+                        event_type.value,
+                        actor,
+                        int(row["current_version"]),
+                        now,
+                        json.dumps(details, ensure_ascii=False),
+                    ),
+                )
+
+        # 事务提交后再读取完整详情, 调用方看到的每项历史都恰好包含本次一条事件.
+        return [self.get_task(task_id) for task_id in request.task_ids]
 
     def update_plan(
         self,
