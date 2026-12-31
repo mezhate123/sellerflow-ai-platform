@@ -159,6 +159,8 @@ export interface ReviewAuditEvent {
   occurred_at: string;
   comment: string | null;
   changed_fields: string[];
+  /** 人工保存若从历史版本恢复, 记录来源版本; 普通保存为空. */
+  restored_from_version?: number | null;
 }
 
 export interface ListingTaskSummary {

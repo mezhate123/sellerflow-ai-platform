@@ -334,6 +334,89 @@ async def test_version_history_groups_events_and_reads_any_immutable_draft(
     assert missing_task.status_code == 404
 
 
+async def test_historical_version_restores_as_new_audited_draft(
+    client: httpx.AsyncClient,
+) -> None:
+    """恢复历史文案追加新版本并重算检查, 不覆盖旧稿, 仅待审核任务可恢复."""
+    created = await create_task(client)
+    task_id = created["id"]
+    same_version = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/versions/1/restore",
+        json={"reason": "重复恢复当前稿"},
+    )
+    assert same_version.status_code == 409
+
+    edited_v2 = deepcopy(created["draft"])
+    edited_v2["title"]["text"] = "Human Revised Title"
+    saved_v2 = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}",
+        json={"editor_name": "运营小王", "draft": edited_v2},
+    )
+    assert saved_v2.status_code == 200
+    edited_v3 = deepcopy(saved_v2.json()["draft"])
+    edited_v3["description"]["text"] = "Human revised description."
+    saved_v3 = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}",
+        json={"editor_name": "运营小李", "draft": edited_v3},
+    )
+    assert saved_v3.status_code == 200
+
+    too_short = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/versions/1/restore", json={"reason": " "}
+    )
+    assert too_short.status_code == 422
+    restored = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/versions/1/restore",
+        json={"reason": "恢复到未改写前的 AI 原稿重新评估"},
+    )
+    assert restored.status_code == 200
+    detail = restored.json()
+    assert detail["status"] == "needs_review"
+    assert detail["current_version"] == 4
+    assert detail["draft"]["title"]["text"] == created["draft"]["title"]["text"]
+    assert detail["draft"]["description"]["text"] == created["draft"]["description"]["text"]
+    event = detail["history"][-1]
+    assert event["event_type"] == "draft_edited"
+    assert event["actor"] == "当前编辑人"
+    assert event["version"] == 4
+    assert event["restored_from_version"] == 1
+    assert event["comment"] == "恢复到未改写前的 AI 原稿重新评估"
+    assert event["changed_fields"] == ["title", "description"]
+    assert detail["review"]["missing_fields"] == [
+        "dimensions",
+        "weight",
+        "package_contents",
+    ]
+
+    # 恢复只追加新版本, v2/v3 的人工内容仍按原样可读.
+    old_v2 = await client.get(f"/api/v1/listing-drafts/{task_id}/versions/2")
+    old_v3 = await client.get(f"/api/v1/listing-drafts/{task_id}/versions/3")
+    assert old_v2.json()["draft"]["title"]["text"] == "Human Revised Title"
+    assert old_v3.json()["draft"]["description"]["text"] == "Human revised description."
+    versions = await client.get(f"/api/v1/listing-drafts/{task_id}/versions")
+    restored_event = versions.json()["versions"][-1]["events"][0]
+    assert restored_event["restored_from_version"] == 1
+    audit = await client.get(
+        "/api/v1/audit-events",
+        params={"event_type": "draft_edited", "actor": "当前编辑人"},
+    )
+    assert audit.json()["items"][0]["detail"].startswith("从版本 v1 恢复")
+
+    missing_version = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/versions/99/restore", json={"reason": "不存在版本"}
+    )
+    assert missing_version.status_code == 404
+    approved = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/review",
+        json={"action": "approve", "reviewer_name": "主管李", "comment": "恢复稿定稿"},
+    )
+    assert approved.status_code == 200
+    after_approval = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/versions/1/restore", json={"reason": "定稿后恢复"}
+    )
+    assert after_approval.status_code == 409
+
+
 async def test_created_task_can_be_listed_filtered_and_loaded(
     client: httpx.AsyncClient,
 ) -> None:

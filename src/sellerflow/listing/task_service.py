@@ -16,6 +16,7 @@ from sellerflow.listing.task_models import (
     ListingVersionHistoryResponse,
     MissedIssueReportRequest,
     ReopenRevisionRequest,
+    RestoreVersionRequest,
     ReviewDecisionRequest,
     TaskSort,
 )
@@ -70,6 +71,37 @@ class ListingTaskService:
     def get_version(self, task_id: str, version: int) -> ListingVersionDetail:
         """读取指定历史版本的草稿、事实和检查报告."""
         return self._store.get_version(task_id, version)
+
+    def restore_version(
+        self,
+        task_id: str,
+        source_version: int,
+        request: RestoreVersionRequest,
+        editor_name: str,
+    ) -> ListingTaskDetail:
+        """把历史页面文案恢复为新草稿版本, 重新核对依据和当前规则后再进入审核."""
+        current = self._store.get_task(task_id)
+        if current.status != ListingTaskStatus.NEEDS_REVIEW:
+            raise InvalidTaskStateError("只有待审核任务可以从历史版本恢复为新草稿")
+        if source_version == current.current_version:
+            raise InvalidTaskStateError("来源版本就是当前版本, 无需恢复")
+        source = self._store.get_version(task_id, source_version)
+        restored_content = GeneratedListingContent(facts=current.facts, draft=source.draft)
+        unknown_references = find_unknown_field_references(restored_content)
+        if unknown_references:
+            raise InvalidDraftEditError(
+                "历史版本引用了当前任务已不存在的事实: " + "; ".join(unknown_references)
+            )
+        # 恢复只复制页面文案, 检查和缺失提示始终按当前事实与当前规则重新计算.
+        review = review_listing(restored_content)
+        return self._store.save_human_version(
+            task_id=task_id,
+            editor_name=editor_name,
+            draft=source.draft,
+            review=review,
+            comment=request.reason,
+            restored_from_version=source_version,
+        )
 
     def edit_draft(self, task_id: str, request: DraftEditRequest) -> ListingTaskDetail:
         """校验人工修改稿并追加为新版本, 同时重新计算风险提示."""

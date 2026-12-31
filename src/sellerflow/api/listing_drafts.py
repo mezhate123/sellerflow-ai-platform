@@ -28,6 +28,7 @@ from sellerflow.listing.task_models import (
     ListingVersionHistoryResponse,
     MissedIssueReportRequest,
     ReopenRevisionRequest,
+    RestoreVersionRequest,
     ReviewDecisionRequest,
     TaskSort,
 )
@@ -162,6 +163,34 @@ def create_listing_draft_router(
             return service.get_version(task_id, version)
         except ListingTaskNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @router.post(
+        "/{task_id}/versions/{version}/restore",
+        response_model=ListingTaskDetail,
+        summary="把历史版本恢复为新的可审核草稿",
+    )
+    def restore_listing_version(
+        task_id: str,
+        version: Annotated[int, Path(ge=1)],
+        request: RestoreVersionRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_EDIT))],
+    ) -> ListingTaskDetail:
+        """追加新版本并重新运行当前检查; 原历史版本和当前已通过的定稿都不被覆盖."""
+        try:
+            return service.restore_version(
+                task_id,
+                version,
+                request,
+                actor_for(user, "当前编辑人"),
+            )
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except InvalidDraftEditError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
 
     @router.get("/{task_id}/export", summary="下载已批准的内部定稿用于交接")
     def export_listing_task(

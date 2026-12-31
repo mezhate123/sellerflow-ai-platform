@@ -23,7 +23,7 @@ import ReviewFeedbackPanel from "./ReviewFeedbackPanel";
 import StatusBadge from "./StatusBadge";
 import VersionHistoryPanel from "./VersionHistoryPanel";
 
-export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "resolve" | "feedback" | null;
+export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "restore" | "resolve" | "feedback" | null;
 
 interface ReviewWorkspaceProps {
   /** 当前任务的完整详情, 包含当前稿、AI 原稿和操作历史. */
@@ -60,6 +60,8 @@ interface ReviewWorkspaceProps {
   onReopen: () => void;
   /** 下载已批准定稿的 JSON 或 CSV 交接文件. */
   onExport: (format: ListingExportFormat) => void;
+  /** 把历史版本恢复成新的待审核草稿并重算检查. */
+  onRestoreVersion: (version: number, reason: string) => Promise<boolean>;
   /** 记录当前版本某条问题的接受风险或不适用结论. */
   onResolveIssue: (issueId: string, decision: IssueResolution["decision"], reason: string) => void;
   /** 反馈一条检查问题是否有效或属于误报. */
@@ -96,6 +98,7 @@ export default function ReviewWorkspace({
   onReturn,
   onReopen,
   onExport,
+  onRestoreVersion,
   onResolveIssue,
   onClassifyIssue,
   onReportMissedIssue,
@@ -525,7 +528,9 @@ export default function ReviewWorkspace({
       <VersionHistoryPanel
         taskId={detail.id}
         currentVersion={detail.current_version}
+        taskStatus={detail.status}
         refreshToken={`${detail.current_version}:${detail.history.length}`}
+        onRestoreVersion={onRestoreVersion}
       />
 
       <section className="history-panel" aria-labelledby="history-heading">
@@ -542,7 +547,7 @@ export default function ReviewWorkspace({
               <span className="history-dot" aria-hidden="true" />
               <div className="history-content">
                 <div className="history-top">
-                  <strong>{eventLabel(event.event_type)}</strong>
+                  <strong>{event.restored_from_version ? `从 v${event.restored_from_version} 恢复为新稿` : eventLabel(event.event_type)}</strong>
                   <span>{formatDateTime(event.occurred_at)}</span>
                 </div>
                 <p>
