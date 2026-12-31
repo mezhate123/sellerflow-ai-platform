@@ -18,7 +18,7 @@ def create_review_metrics_router(store: ReviewTaskStore, access: AccessControl) 
     def summary(
         user: Annotated[User, Depends(access.require(Permission.LISTING_READ))],
     ) -> ReviewMetricsSummary:
-        """从真实任务、版本、事件和审核反馈计算效率质量指标."""
+        """从已保存任务、版本、事件和审核反馈计算指标; 当前未按来源过滤."""
         del user
         rows, edits, issue_feedback, missed_issues = store.get_review_metric_rows()
         return calculate_review_metrics(rows, edits, issue_feedback, missed_issues)

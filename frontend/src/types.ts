@@ -405,7 +405,7 @@ export interface UserUpdateInput {
   active?: boolean;
 }
 
-// 审核试用指标只包含可观测行为, 不把编辑率冒充人工判断的大幅修改比例.
+// 审核指标只包含已保存任务的观测行为和明确反馈; 当前未区分真实试用与构造样例.
 export interface ReviewMetricsSummary {
   generated_at: string;
   total_tasks: number;

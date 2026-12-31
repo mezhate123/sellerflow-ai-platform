@@ -1,4 +1,4 @@
-"""审核效率与质量指标计算; 只统计真实任务、版本和事件, 不估算未采集的业务价值."""
+"""审核效率与质量指标计算; 统计已保存任务、版本和明确反馈, 当前不区分任务来源."""
 
 import json
 from collections.abc import Mapping, Sequence
@@ -42,7 +42,7 @@ def calculate_review_metrics(
     issue_feedback_rows: Sequence[Mapping[str, object]] = (),
     missed_issue_rows: Sequence[Mapping[str, object]] = (),
 ) -> ReviewMetricsSummary:
-    """根据真实任务、编辑事件和审核反馈计算汇总指标."""
+    """根据已保存任务、编辑事件和审核反馈计算汇总指标, 不推断业务价值."""
     now = datetime.now(UTC)
     total = len(rows)
     statuses = [str(row["status"]) for row in rows]
