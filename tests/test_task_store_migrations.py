@@ -87,3 +87,9 @@ def test_old_sqlite_event_table_is_rebuilt_without_losing_history(tmp_path: Path
             "SELECT priority, due_at FROM listing_tasks WHERE id = 'task-old'"
         ).fetchone()
         assert tuple(migrated) == ("normal", None)
+        feedback_table = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'listing_rule_feedback_dispositions'"
+        ).fetchone()
+        # 旧 SQLite 库连接时直接补建新增表, 无需重建或清空已有反馈与任务.
+        assert feedback_table is not None

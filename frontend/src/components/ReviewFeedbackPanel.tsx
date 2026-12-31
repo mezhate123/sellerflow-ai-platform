@@ -132,6 +132,12 @@ export default function ReviewFeedbackPanel({
                     {latest.classification === "false_positive" ? "已标记为误报" : "已确认是有效问题"}
                     {" · "}{latest.actor} · {formatDateTime(latest.recorded_at)}
                     <small>{latest.note}</small>
+                    {latest.latest_disposition ? (
+                      <div className={`feedback-disposition decision-${latest.latest_disposition.decision}`}>
+                        <strong>{latest.latest_disposition.decision === "accepted" ? "管理员已纳入规则评估" : "管理员暂不纳入规则调整"}</strong>
+                        <small>{latest.latest_disposition.actor} · {formatDateTime(latest.latest_disposition.recorded_at)} · {latest.latest_disposition.note}</small>
+                      </div>
+                    ) : null}
                   </div>
                 ) : <small>尚未判断这条规则在该商品语境下是否准确。</small>}
                 <label>
@@ -197,6 +203,12 @@ export default function ReviewFeedbackPanel({
               {report.excerpt ? <code>{report.excerpt}</code> : null}
               <p>{report.note}</p>
               <small>{report.actor} · {formatDateTime(report.reported_at)}</small>
+              {report.latest_disposition ? (
+                <div className={`feedback-disposition decision-${report.latest_disposition.decision}`}>
+                  <strong>{report.latest_disposition.decision === "accepted" ? "管理员已纳入规则评估" : "管理员暂不纳入规则调整"}</strong>
+                  <small>{report.latest_disposition.actor} · {formatDateTime(report.latest_disposition.recorded_at)} · {report.latest_disposition.note}</small>
+                </div>
+              ) : null}
             </article>
           ))}
         </div>

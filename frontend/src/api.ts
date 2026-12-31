@@ -32,6 +32,10 @@ import type {
   UserCreateInput,
   UserUpdateInput,
   ReviewMetricsSummary,
+  RuleFeedbackDecision,
+  RuleFeedbackItem,
+  RuleFeedbackKind,
+  RuleFeedbackListResponse,
   PersonalWorkSummary,
   IssueResolution,
   IssueAccuracyFeedbackRecord,
@@ -622,5 +626,32 @@ export function reportMissedListingIssue(
   return request<ListingTaskDetail>(
     `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/feedback/missed`,
     { method: "POST", body: JSON.stringify(input) },
+  );
+}
+
+/** 读取跨任务的规则反馈队列; 默认只返回尚未处置的线索. */
+export function listRuleFeedback(
+  status: "open" | "triaged" | "all" = "open",
+  limit = 20,
+  offset = 0,
+): Promise<RuleFeedbackListResponse> {
+  const search = new URLSearchParams({
+    status,
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return request<RuleFeedbackListResponse>(`/api/v1/rule-feedback?${search.toString()}`);
+}
+
+/** 管理员记录反馈是否纳入规则评估; 服务端用登录身份覆盖操作人并追加审计. */
+export function triageRuleFeedback(
+  feedbackKind: RuleFeedbackKind,
+  feedbackId: number,
+  decision: RuleFeedbackDecision,
+  note: string,
+): Promise<RuleFeedbackItem> {
+  return request<RuleFeedbackItem>(
+    `/api/v1/rule-feedback/${encodeURIComponent(feedbackKind)}/${feedbackId}/dispositions`,
+    { method: "POST", body: JSON.stringify({ decision, note }) },
   );
 }

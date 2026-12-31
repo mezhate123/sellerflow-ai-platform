@@ -53,6 +53,35 @@ JOIN listing_tasks t ON t.id = e.task_id
 UNION ALL
 
 SELECT
+    'review' AS domain,
+    -d.id AS source_id,
+    'rule_feedback_triaged' AS event_type,
+    d.actor AS actor,
+    d.recorded_at AS occurred_at,
+    'listing_task' AS resource_type,
+    d.task_id AS resource_id,
+    d.task_id AS listing_task_id,
+    COALESCE(t.product_name, t.sku) AS resource_name,
+    t.sku AS sku,
+    NULL AS external_id,
+    d.task_version AS version,
+    CAST(NULL AS INTEGER) AS quantity,
+    CAST(NULL AS INTEGER) AS threshold,
+    CAST(NULL AS INTEGER) AS rule_enabled,
+    CASE d.decision
+        WHEN 'accepted' THEN '规则反馈纳入评估'
+        WHEN 'rejected' THEN '规则反馈不纳入调整'
+        ELSE '处置规则反馈'
+    END AS summary,
+    d.note AS raw_detail,
+    d.note || ' ' || d.feedback_kind || ' ' || CAST(d.feedback_id AS TEXT) || ' ' ||
+    CASE d.decision WHEN 'accepted' THEN '纳入评估' ELSE '不纳入调整' END AS search_text
+FROM listing_rule_feedback_dispositions d
+JOIN listing_tasks t ON t.id = d.task_id
+
+UNION ALL
+
+SELECT
     'execution' AS domain,
     e.id AS source_id,
     e.event_type AS event_type,
@@ -274,11 +303,11 @@ class AuditStore:
         domain = AuditDomain(str(row["domain"]))
         event_type = str(row["event_type"])
         raw_detail = str(row["raw_detail"]) if row["raw_detail"] is not None else None
-        detail = (
-            AuditStore._review_detail(event_type, raw_detail)
-            if domain is AuditDomain.REVIEW
-            else raw_detail
-        )
+        # 规则反馈处置的 raw_detail 是处置理由原文; 其余审核事件才需要解析 JSON.
+        if domain is AuditDomain.REVIEW and event_type != "rule_feedback_triaged":
+            detail = AuditStore._review_detail(event_type, raw_detail)
+        else:
+            detail = raw_detail
         quantity = int(row["quantity"]) if row["quantity"] is not None else None
         if domain is AuditDomain.INVENTORY:
             detail = f"库存数量: {quantity}"

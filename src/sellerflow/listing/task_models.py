@@ -16,6 +16,7 @@ from sellerflow.listing.models import (
     ReviewReport,
     TargetMarketplace,
 )
+from sellerflow.listing.rule_feedback_models import RuleFeedbackDispositionRecord
 
 
 class BatchListingCreateRequest(BaseModel):
@@ -296,6 +297,8 @@ class IssueAccuracyFeedbackRecord(BaseModel):
     note: str
     actor: str
     recorded_at: datetime
+    # 管理员可能稍后在反馈队列处置; 未处置时保持空值, 不把提交等同于采纳.
+    latest_disposition: RuleFeedbackDispositionRecord | None = None
 
 
 class MissedIssueReportRequest(BaseModel):
@@ -339,6 +342,8 @@ class MissedIssueReportRecord(BaseModel):
     note: str
     actor: str
     reported_at: datetime
+    # 漏报线索同样只展示最新处置, 完整处置历史由追加表和统一审计保留.
+    latest_disposition: RuleFeedbackDispositionRecord | None = None
 
 
 class ReviewAuditEvent(BaseModel):

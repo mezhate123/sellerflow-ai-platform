@@ -87,6 +87,7 @@ def reset_database(url: str) -> None:
         "execution_events",
         "execution_actions",
         "platform_executions",
+        "listing_rule_feedback_dispositions",
         "listing_task_events",
         "listing_task_versions",
         "listing_tasks",
@@ -113,6 +114,7 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
     auth = AuthStore(TEST_DATABASE_URL)
     auth.create_user("pgadmin", "数据库管理员", PASSWORD, Role.ADMIN)
     auth.create_user("pgreviewer", "数据库审核员", PASSWORD, Role.REVIEWER)
+    feedback_id: int | None = None
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as admin:
@@ -211,6 +213,18 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
         version_two = await reviewer.get(f"/api/v1/listing-drafts/{task['id']}/versions/2")
         assert version_two.status_code == 200
         assert version_two.json()["draft"]["title"]["text"] == "PostgreSQL Updated Bottle"
+        issue_id = approved.json()["review"]["issues"][0]["id"]
+        feedback = await reviewer.post(
+            f"/api/v1/listing-drafts/{task['id']}/feedback/issues",
+            json={
+                "issue_id": issue_id,
+                "classification": "false_positive",
+                "note": "PostgreSQL 集成验证审核人反馈",
+            },
+            headers={"X-CSRF-Token": reviewer_csrf},
+        )
+        assert feedback.status_code == 200
+        feedback_id = feedback.json()["issue_accuracy_feedback"][-1]["id"]
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -251,9 +265,18 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
         )
         assert rule.status_code == 200
         assert rule.json()["current"]["version"] == 2
+        assert feedback_id is not None
+        triaged = await admin.post(
+            f"/api/v1/rule-feedback/issue_accuracy/{feedback_id}/dispositions",
+            json={"decision": "accepted", "note": "PostgreSQL 集成验证管理员处置"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert triaged.status_code == 200
+        assert triaged.json()["latest_disposition"]["actor"] == "数据库管理员 (pgadmin)"
         audit = await admin.get("/api/v1/audit-events", params={"limit": 100})
         assert audit.status_code == 200
         assert audit.json()["total"] >= 10
+        assert any(item["event_type"] == "rule_feedback_triaged" for item in audit.json()["items"])
         domains = {item["domain"] for item in audit.json()["items"]}
         assert {"review", "execution", "inventory", "rules", "auth"}.issubset(domains)
     reset_database(TEST_DATABASE_URL)
@@ -290,7 +313,7 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
     command.upgrade(config, "head")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("20261231_0008",)
+        assert version == ("20261231_0009",)
         migrated = connection.execute(
             "SELECT data_source, trial_cohort, priority, due_at FROM listing_tasks "
             "WHERE id = 'legacy-before-provenance'"
