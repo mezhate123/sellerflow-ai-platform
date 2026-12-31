@@ -181,6 +181,18 @@ export function getListingVersion(taskId: string, version: number): Promise<List
   );
 }
 
+/** 把一个历史版本恢复为新的待审核草稿, 原历史版本保持不变. */
+export function restoreListingVersion(
+  taskId: string,
+  version: number,
+  reason: string,
+): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/versions/${version}/restore`,
+    { method: "POST", body: JSON.stringify({ reason }) },
+  );
+}
+
 /** 保存运营修改, 后端会追加新版本并重新计算风险提示. */
 export function saveListingDraft(
   taskId: string,

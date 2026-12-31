@@ -65,7 +65,7 @@ afterEach(() => {
 
 describe("多轮修订时间线与字段对照", () => {
   it("展示每版事件并默认对照 AI 原稿与当前版本", async () => {
-    render(<VersionHistoryPanel taskId="task-1" currentVersion={3} refreshToken="3:5" />);
+    render(<VersionHistoryPanel taskId="task-1" currentVersion={3} refreshToken="3:5" taskStatus="needs_review" onRestoreVersion={vi.fn(async () => true)} />);
 
     expect(await screen.findByRole("heading", { name: "版本时间线与修订对照" })).toBeInTheDocument();
     expect(await screen.findByText("共 2 个页面字段变化")).toBeInTheDocument();
@@ -79,7 +79,7 @@ describe("多轮修订时间线与字段对照", () => {
   });
 
   it("选择其他目标版本后会重新读取对应不可变版本", async () => {
-    render(<VersionHistoryPanel taskId="task-1" currentVersion={3} refreshToken="3:5" />);
+    render(<VersionHistoryPanel taskId="task-1" currentVersion={3} refreshToken="3:5" taskStatus="needs_review" onRestoreVersion={vi.fn(async () => true)} />);
     expect(await screen.findByText("共 2 个页面字段变化")).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("对照目标"), { target: { value: "2" } });
@@ -91,8 +91,35 @@ describe("多轮修订时间线与字段对照", () => {
 
   it("版本接口失败时显示可读错误而不影响当前草稿", async () => {
     versionMocks.listListingVersions.mockRejectedValue(new Error("版本读取失败"));
-    render(<VersionHistoryPanel taskId="task-1" currentVersion={3} refreshToken="3:5" />);
+    render(<VersionHistoryPanel taskId="task-1" currentVersion={3} refreshToken="3:5" taskStatus="needs_review" onRestoreVersion={vi.fn(async () => true)} />);
 
     expect(await screen.findByText("版本读取失败")).toBeInTheDocument();
+  });
+
+  it("待审核任务可填写原因把历史版本恢复为新稿", async () => {
+    const onRestoreVersion = vi.fn(async () => true);
+    render(<VersionHistoryPanel taskId="task-1" currentVersion={3} refreshToken="3:5" taskStatus="needs_review" onRestoreVersion={onRestoreVersion} />);
+    expect(await screen.findByText("共 2 个页面字段变化")).toBeInTheDocument();
+
+    const restoreButtons = screen.getAllByRole("button", { name: "恢复为新稿" });
+    expect(restoreButtons).toHaveLength(2);
+    fireEvent.click(restoreButtons[0]);
+    expect(screen.getByText("把 v1 恢复为新草稿")).toBeInTheDocument();
+    const confirm = screen.getByRole("button", { name: "确认恢复为新稿" });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("恢复原因（至少 2 个字符）"), {
+      target: { value: "恢复原稿后重新审核" },
+    });
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(onRestoreVersion).toHaveBeenCalledWith(1, "恢复原稿后重新审核"));
+    await waitFor(() => expect(screen.queryByText("把 v1 恢复为新草稿")).not.toBeInTheDocument());
+  });
+
+  it("已通过或已退回任务不提供历史恢复入口", async () => {
+    render(<VersionHistoryPanel taskId="task-1" currentVersion={3} refreshToken="3:5" taskStatus="approved" onRestoreVersion={vi.fn(async () => true)} />);
+    expect(await screen.findByText("共 2 个页面字段变化")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "恢复为新稿" })).not.toBeInTheDocument();
   });
 });

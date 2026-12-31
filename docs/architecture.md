@@ -13,7 +13,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - React + TypeScript 运营审核工作台；
-- 后端 73 个常规测试、前端 48 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 74 个常规测试、前端 50 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -177,7 +177,7 @@ stateDiagram-v2
 
 ### 6.8 不可变版本时间线与对照
 
-版本时间线接口读取任务全部 `listing_task_versions`，把操作事件按事件上的版本号归到对应版本；指定版本接口只读该版本的 facts、draft 和 review。工作台将每个版本显示为 AI 原稿或人工修订卡片，默认对照 v1 与当前版本，也可选择任意两个版本。对照覆盖标题、卖点、描述、搜索词、属性和检查摘要，所有数据来自不可变快照，不提供恢复历史或修改当前稿的副作用。
+版本时间线接口读取任务全部 `listing_task_versions`，把操作事件按事件上的版本号归到对应版本；指定版本 GET 接口只读该版本的 facts、draft 和 review。工作台将每个版本显示为 AI 原稿或人工修订卡片，默认对照 v1 与当前版本，也可选择任意两个版本。对照覆盖标题、卖点、描述、搜索词、属性和检查摘要。待审核任务可通过恢复接口把历史页面文案复制成下一版人工稿：后端以当前事实重新核对引用、运行当前规则，并在 `draft_edited` 事件详情记录 `restored_from_version` 与原因。恢复只追加新版本，不覆盖任何旧快照；已批准或已退回任务不能直接恢复。
 
 ## 7. 当前 API
 
@@ -190,6 +190,7 @@ stateDiagram-v2
 | `GET /api/v1/listing-drafts/{task_id}` | 200，任务详情与历史 | 404 任务不存在 |
 | `GET /api/v1/listing-drafts/{task_id}/versions` | 200，全部不可变版本及按版本归类的操作事件 | 404 任务不存在 |
 | `GET /api/v1/listing-drafts/{task_id}/versions/{version}` | 200，指定版本的草稿、事实和检查报告 | 404 任务或版本不存在；422 版本号无效 |
+| `POST /api/v1/listing-drafts/{task_id}/versions/{version}/restore` | 200，追加新版本并返回更新后的任务详情 | 404 任务或版本不存在；409 非待审核或来源为当前版本；422 原因/引用无效 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 200，更新后的任务详情 | 404；409 已关闭；422 草稿或事实引用无效 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 200，通过或退回后的任务详情 | 404；409 重复审核；422 退回原因缺失 |
 | `POST /api/v1/listing-drafts/{task_id}/reopen` | 200，重开后的待审核任务详情 | 404；409 任务不是已退回状态；422 原因无效 |

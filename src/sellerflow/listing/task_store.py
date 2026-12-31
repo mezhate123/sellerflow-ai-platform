@@ -589,8 +589,11 @@ class ReviewTaskStore:
         editor_name: str,
         draft: ListingDraft,
         review: ReviewReport,
+        *,
+        comment: str | None = None,
+        restored_from_version: int | None = None,
     ) -> ListingTaskDetail:
-        """追加一版人工修改稿并重新记录检查报告, 不覆盖 AI 原稿."""
+        """追加一版人工稿并记录检查报告; 可标注历史恢复来源和原因, 不覆盖旧稿."""
         now = _utc_now().isoformat()
         with self._transaction() as connection:
             row = connection.execute(
@@ -641,7 +644,12 @@ class ReviewTaskStore:
                 """,
                 (new_version, now, task_id),
             )
-            details_json = json.dumps({"changed_fields": changed_fields}, ensure_ascii=False)
+            details: dict[str, object] = {"changed_fields": changed_fields}
+            if comment:
+                details["comment"] = comment
+            if restored_from_version is not None:
+                details["restored_from_version"] = restored_from_version
+            details_json = json.dumps(details, ensure_ascii=False)
             connection.execute(
                 """
                 INSERT INTO listing_task_events (
@@ -1116,6 +1124,7 @@ class ReviewTaskStore:
         details = cast(dict[str, object], details_raw) if isinstance(details_raw, dict) else {}
         comment_value = details.get("comment")
         changed_value = details.get("changed_fields")
+        restored_value = details.get("restored_from_version")
         changed_fields = (
             [str(item) for item in cast(list[object], changed_value)]
             if isinstance(changed_value, list)
@@ -1129,4 +1138,7 @@ class ReviewTaskStore:
             occurred_at=_parse_datetime(str(row["occurred_at"])),
             comment=str(comment_value) if isinstance(comment_value, str) else None,
             changed_fields=changed_fields,
+            restored_from_version=(
+                int(restored_value) if isinstance(restored_value, int) else None
+            ),
         )

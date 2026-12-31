@@ -153,6 +153,14 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
             headers={"X-CSRF-Token": csrf},
         )
         assert self_approval.status_code == 409
+        restored = await admin.post(
+            f"/api/v1/listing-drafts/{task['id']}/versions/1/restore",
+            json={"reason": "PostgreSQL 集成验证历史恢复"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert restored.status_code == 200
+        assert restored.json()["current_version"] == 3
+        assert restored.json()["history"][-1]["restored_from_version"] == 1
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -171,11 +179,12 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
             f"/api/v1/listing-drafts/{task['id']}/export", params={"format": "json"}
         )
         assert exported.status_code == 200
-        assert exported.json()["listing"]["title"] == "PostgreSQL Updated Bottle"
+        assert exported.json()["listing"]["title"] == "ExampleBrand Bottle"
         assert exported.json()["approved_by"] == "数据库审核员 (pgreviewer)"
         versions = await reviewer.get(f"/api/v1/listing-drafts/{task['id']}/versions")
         assert versions.status_code == 200
-        assert [item["version"] for item in versions.json()["versions"]] == [1, 2]
+        assert [item["version"] for item in versions.json()["versions"]] == [1, 2, 3]
+        assert versions.json()["versions"][2]["events"][0]["restored_from_version"] == 1
         version_two = await reviewer.get(f"/api/v1/listing-drafts/{task['id']}/versions/2")
         assert version_two.status_code == 200
         assert version_two.json()["draft"]["title"]["text"] == "PostgreSQL Updated Bottle"

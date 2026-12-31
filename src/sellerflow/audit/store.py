@@ -332,7 +332,15 @@ class AuditStore:
                     for field in raw_fields
                     if isinstance(field, str)
                 ]
-                return f"修改字段: {'、'.join(fields)}" if fields else "本次保存未改变草稿字段"
+                changed_detail = (
+                    f"修改字段: {'、'.join(fields)}" if fields else "本次保存未改变草稿字段"
+                )
+                restored = details.get("restored_from_version")
+                if isinstance(restored, int):
+                    reason = details.get("comment")
+                    suffix = f"; 原因: {reason}" if isinstance(reason, str) and reason else ""
+                    return f"从版本 v{restored} 恢复; {changed_detail}{suffix}"
+                return changed_detail
         comment = details.get("comment")
         return str(comment) if isinstance(comment, str) and comment else None
 

@@ -99,6 +99,7 @@ function renderWorkspace(overrides: Partial<React.ComponentProps<typeof ReviewWo
     onReturn: vi.fn(),
     onReopen: vi.fn(),
     onExport: vi.fn(),
+    onRestoreVersion: vi.fn(async () => true),
     onResolveIssue: vi.fn(),
     onClassifyIssue: vi.fn(async () => true),
     onReportMissedIssue: vi.fn(async () => true),

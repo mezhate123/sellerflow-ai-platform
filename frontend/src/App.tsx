@@ -11,6 +11,7 @@ import {
   logoutSession,
   reportMissedListingIssue,
   reopenListingTask,
+  restoreListingVersion,
   saveListingDraft,
   resolveListingIssue,
   submitIssueAccuracyFeedback,
@@ -419,6 +420,32 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
   }
 
+  /** 把历史版本恢复为新的待审核草稿, 成功后刷新当前稿和版本时间线. */
+  async function handleRestoreVersion(version: number, reason: string): Promise<boolean> {
+    if (detail === null) {
+      return false;
+    }
+    if (reason.trim().length < 2) {
+      setActionError("恢复历史版本时必须填写至少 2 个字符的原因。");
+      return false;
+    }
+    setBusy("restore");
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await restoreListingVersion(detail.id, version, reason.trim());
+      applyUpdatedDetail(updated);
+      setNotice(`历史版本 v${version} 已恢复为新的 v${updated.current_version}，检查报告已重新计算。`);
+      setRefreshKey((value) => value + 1);
+      return true;
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
   /** 记录审核人对当前版本问题的明确处理结论, 并刷新审批门禁状态. */
   async function handleResolveIssue(
     issueId: string,
@@ -611,6 +638,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
               onReturn={() => void handleReview("return")}
               onReopen={() => void handleReopen()}
               onExport={(format) => void handleExport(format)}
+              onRestoreVersion={handleRestoreVersion}
               onResolveIssue={(issueId, decision, reason) => void handleResolveIssue(issueId, decision, reason)}
               onClassifyIssue={handleClassifyIssue}
               onReportMissedIssue={handleReportMissedIssue}

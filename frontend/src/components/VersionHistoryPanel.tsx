@@ -8,6 +8,7 @@ import type {
   ListingVersionDetail,
   ListingVersionHistoryResponse,
   ListingVersionSummary,
+  TaskStatus,
 } from "../types";
 
 interface VersionHistoryPanelProps {
@@ -17,6 +18,10 @@ interface VersionHistoryPanelProps {
   currentVersion: number;
   /** 版本号与事件数组合令牌, 保存或审核后触发重新读取. */
   refreshToken: string;
+  /** 只有待审核任务允许把历史版本恢复为新草稿. */
+  taskStatus: TaskStatus;
+  /** 提交恢复操作; 成功后组件清空表单, 失败时保留输入和原因. */
+  onRestoreVersion: (version: number, reason: string) => Promise<boolean>;
 }
 
 type DraftComparableField = "title" | "key_points" | "description" | "search_terms" | "attributes";
@@ -52,12 +57,18 @@ function VersionTimelineCard({
   item,
   isBase,
   isTarget,
+  canRestore,
+  currentVersion,
   onTarget,
+  onRestore,
 }: {
   item: ListingVersionSummary;
   isBase: boolean;
   isTarget: boolean;
+  canRestore: boolean;
+  currentVersion: number;
   onTarget: (version: number) => void;
+  onRestore: (version: number) => void;
 }) {
   return (
     <article className={`version-card${isTarget ? " selected" : ""}`}>
@@ -71,12 +82,17 @@ function VersionTimelineCard({
           <button className="text-button" type="button" onClick={() => onTarget(item.version)} disabled={isTarget}>
             {isTarget ? "当前目标" : "设为对照目标"}
           </button>
+          {canRestore && item.version !== currentVersion ? (
+            <button className="text-button restore-version-button" type="button" onClick={() => onRestore(item.version)}>
+              恢复为新稿
+            </button>
+          ) : null}
         </div>
       </div>
       <div className="version-event-list">
         {item.events.map((event) => (
           <div key={event.id} className={`version-event event-${event.event_type}`}>
-            <span><strong>{eventLabel(event.event_type)}</strong> · {event.actor} · {formatDateTime(event.occurred_at)}</span>
+            <span><strong>{event.restored_from_version ? `从 v${event.restored_from_version} 恢复` : eventLabel(event.event_type)}</strong> · {event.actor} · {formatDateTime(event.occurred_at)}</span>
             {event.changed_fields.length > 0 ? <small>修改字段：{event.changed_fields.map(draftFieldLabel).join("、")}</small> : null}
             {event.comment ? <small>{event.comment}</small> : null}
           </div>
@@ -87,7 +103,7 @@ function VersionTimelineCard({
 }
 
 /** 加载版本时间线并默认对照 AI 原稿与当前版本, 支持选择任意基准和目标. */
-export default function VersionHistoryPanel({ taskId, currentVersion, refreshToken }: VersionHistoryPanelProps) {
+export default function VersionHistoryPanel({ taskId, currentVersion, refreshToken, taskStatus, onRestoreVersion }: VersionHistoryPanelProps) {
   const [history, setHistory] = useState<ListingVersionHistoryResponse | null>(null);
   const [baseVersion, setBaseVersion] = useState(1);
   const [targetVersion, setTargetVersion] = useState(currentVersion);
@@ -95,6 +111,27 @@ export default function VersionHistoryPanel({ taskId, currentVersion, refreshTok
   const [targetDetail, setTargetDetail] = useState<ListingVersionDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [restoreVersion, setRestoreVersion] = useState<number | null>(null);
+  const [restoreReason, setRestoreReason] = useState("");
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+
+  /** 确认后把所选版本传给父级 API, 成功时关闭表单并依赖刷新令牌重载时间线. */
+  async function confirmRestore() {
+    if (restoreVersion === null || restoreReason.trim().length < 2 || restoreBusy) {
+      return;
+    }
+    setRestoreBusy(true);
+    setRestoreError(null);
+    const succeeded = await onRestoreVersion(restoreVersion, restoreReason.trim());
+    setRestoreBusy(false);
+    if (succeeded) {
+      setRestoreVersion(null);
+      setRestoreReason("");
+    } else {
+      setRestoreError("恢复失败，请查看页面上方的错误信息后重试或取消。");
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -179,10 +216,44 @@ export default function VersionHistoryPanel({ taskId, currentVersion, refreshTok
             item={item}
             isBase={item.version === baseVersion}
             isTarget={item.version === targetVersion}
+            canRestore={taskStatus === "needs_review" && !restoreBusy}
+            currentVersion={currentVersion}
             onTarget={setTargetVersion}
+            onRestore={(version) => {
+              setRestoreVersion(version);
+              setRestoreReason("");
+              setRestoreError(null);
+            }}
           />
         ))}
       </div>
+
+      {restoreVersion !== null ? (
+        <div className="restore-version-form" role="group" aria-label="恢复历史版本">
+          <div>
+            <strong>把 v{restoreVersion} 恢复为新草稿</strong>
+            <small>将追加为 v{currentVersion + 1} 并重新运行当前检查；旧版本和当前历史不会被覆盖。</small>
+          </div>
+          <label>
+            <span>恢复原因（至少 2 个字符）</span>
+            <textarea
+              value={restoreReason}
+              onChange={(event) => setRestoreReason(event.target.value)}
+              disabled={restoreBusy}
+              maxLength={2000}
+              rows={2}
+              placeholder="例如：后续改写出现偏差，恢复上一轮文案后重新审核。"
+            />
+          </label>
+          {restoreError ? <div className="action-error" role="alert">{restoreError}</div> : null}
+          <div className="restore-version-actions">
+            <button className="ghost-button" type="button" onClick={() => setRestoreVersion(null)} disabled={restoreBusy}>取消</button>
+            <button className="primary-button" type="button" onClick={() => void confirmRestore()} disabled={restoreBusy || restoreReason.trim().length < 2}>
+              {restoreBusy ? "正在恢复…" : "确认恢复为新稿"}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="version-compare-toolbar">
         <label>

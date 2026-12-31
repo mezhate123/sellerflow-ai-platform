@@ -81,6 +81,14 @@ class ReopenRevisionRequest(BaseModel):
     reason: str = Field(min_length=2, max_length=2000)
 
 
+class RestoreVersionRequest(BaseModel):
+    """从历史版本生成新草稿时提交的原因; 来源版本由路径参数确定."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(min_length=2, max_length=2000)
+
+
 class IssueResolutionRequest(BaseModel):
     """审核人处理当前版本一条问题; 操作人由认证会话覆盖, 请求不能伪造."""
 
@@ -166,6 +174,8 @@ class ReviewAuditEvent(BaseModel):
     occurred_at: datetime
     comment: str | None = None
     changed_fields: list[str] = Field(default_factory=list[str])
+    # 人工保存若由历史版本恢复而来, 记录来源版本供时间线和审计解释.
+    restored_from_version: int | None = None
 
 
 class ListingVersionSummary(BaseModel):
