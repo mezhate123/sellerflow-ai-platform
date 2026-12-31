@@ -28,6 +28,9 @@ describe("审核队列组合筛选", () => {
           page={1}
           pageSize={20}
           controls={controls}
+          selectedForExport={new Set()}
+          exporting={false}
+          exportError={null}
           onFilterChange={vi.fn()}
           onControlsChange={(next) => {
             changes(next);
@@ -37,6 +40,9 @@ describe("审核队列组合筛选", () => {
           onSelect={vi.fn()}
           onRefresh={vi.fn()}
           onNewTask={vi.fn()}
+          onToggleExport={vi.fn()}
+          onSelectPageForExport={vi.fn()}
+          onBatchExport={vi.fn()}
         />
       );
     }
@@ -79,17 +85,82 @@ describe("审核队列组合筛选", () => {
         page={0}
         pageSize={20}
         controls={EMPTY_QUEUE_CONTROLS}
+        selectedForExport={new Set()}
+        exporting={false}
+        exportError={null}
         onFilterChange={vi.fn()}
         onControlsChange={vi.fn()}
         onPageChange={onPageChange}
         onSelect={vi.fn()}
         onRefresh={vi.fn()}
         onNewTask={vi.fn()}
+        onToggleExport={vi.fn()}
+        onSelectPageForExport={vi.fn()}
+        onBatchExport={vi.fn()}
       />,
     );
 
     expect(screen.getByRole("button", { name: "上一页" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     expect(onPageChange).toHaveBeenCalledWith(1);
+  });
+
+  it("已通过队列可以选择本页任务并批量导出 CSV 或 JSON", () => {
+    const onToggleExport = vi.fn();
+    const onSelectPageForExport = vi.fn();
+    const onBatchExport = vi.fn();
+    const task = {
+      id: "task-12345678",
+      sku: "APPROVED-1",
+      product_name: "Approved Bottle",
+      target_marketplace: "amazon_us" as const,
+      data_source: "constructed_sample" as const,
+      trial_cohort: null,
+      status: "approved" as const,
+      generator_model: "fake-model",
+      current_version: 1,
+      missing_fields: [],
+      risk_finding_count: 0,
+      reviewer_name: "主管李",
+      reviewed_at: "2026-12-31T00:00:00+00:00",
+      created_at: "2026-12-30T00:00:00+00:00",
+      updated_at: "2026-12-31T00:00:00+00:00",
+    };
+    render(
+      <QueueSidebar
+        filter="approved"
+        tasks={[task]}
+        selectedId="task-12345678"
+        loading={false}
+        error={null}
+        total={1}
+        page={0}
+        pageSize={20}
+        controls={EMPTY_QUEUE_CONTROLS}
+        selectedForExport={new Set([task.id])}
+        exporting={false}
+        exportError={null}
+        onFilterChange={vi.fn()}
+        onControlsChange={vi.fn()}
+        onPageChange={vi.fn()}
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onNewTask={vi.fn()}
+        onToggleExport={onToggleExport}
+        onSelectPageForExport={onSelectPageForExport}
+        onBatchExport={onBatchExport}
+      />,
+    );
+
+    const checkbox = screen.getByRole("checkbox");
+    expect(checkbox).toBeChecked();
+    fireEvent.click(checkbox);
+    expect(onToggleExport).toHaveBeenCalledWith(task.id);
+    fireEvent.click(screen.getByRole("button", { name: "取消本页" }));
+    expect(onSelectPageForExport).toHaveBeenCalledWith([task.id], false);
+    fireEvent.click(screen.getByRole("button", { name: "批量 CSV" }));
+    fireEvent.click(screen.getByRole("button", { name: "批量 JSON" }));
+    expect(onBatchExport).toHaveBeenNthCalledWith(1, "csv");
+    expect(onBatchExport).toHaveBeenNthCalledWith(2, "json");
   });
 });

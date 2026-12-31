@@ -136,6 +136,7 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary?scope=all
 - 通过或退回：`POST /api/v1/listing-drafts/{task_id}/review`，提交 `action`（`approve`/`return`）、`reviewer_name`、`comment`。退回时 `comment` 必填。
 - 重新打开退回任务：`POST /api/v1/listing-drafts/{task_id}/reopen`，提交至少两个字符的 `reason`。只有 `returned` 状态可重开；任务回到待审核队列，当前版本不变，原退回意见仍保留，操作人来自认证会话。
 - 下载已批准定稿：`GET /api/v1/listing-drafts/{task_id}/export?format=json`，将 `format` 改为 `csv` 可下载表格版。只有 `approved` 且当前版本等于定稿版本时成功；文件只含页面内容和必要审核元数据，不含供应商原文或内部历史。CSV 以 UTF-8 BOM 打开并已转义公式起始字符。
+- 批量下载定稿：`POST /api/v1/listing-drafts/batch-export`，提交 `task_ids`（1 至 100 个且不重复）和 `export_format`（`csv` 或 `json`）。工作台在“已通过”队列提供跨页勾选和批量按钮；任一任务不存在或未批准时整批拒绝，不生成缺少商品的半份文件。
 - 规则准确性反馈：`POST /api/v1/listing-drafts/{task_id}/feedback/issues`，填写当前问题的 `issue_id`、`classification`（`confirmed` 或 `false_positive`）和具体说明。它不解除阻断门禁。
 - 疑似漏报：`POST /api/v1/listing-drafts/{task_id}/feedback/missed`，填写问题类别、所在位置、必要的原文片段和理由。已关闭任务也可提交，便于复盘真实决定。
 
@@ -153,7 +154,7 @@ uv run --frozen pyright
 uv run --frozen pytest
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `74 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `75 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。
 
 ### 5.2 前端
 
@@ -164,7 +165,7 @@ npm test
 npm run build
 ```
 
-截至本手册更新时，前端应得到 TypeScript 通过、Vitest `50 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `52 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
 
 ## 6. 数据位置、备份与恢复
 

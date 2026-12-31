@@ -206,6 +206,73 @@ async def test_export_rejects_unapproved_tasks_and_escapes_spreadsheet_formulas(
     assert invalid.status_code == 422
 
 
+async def test_batch_export_preserves_requested_order_and_rejects_partial_batches(
+    client: httpx.AsyncClient,
+) -> None:
+    """多个已批准定稿可生成一个 JSON/CSV; 混入未批准或重复任务时整批拒绝."""
+    first = await create_task(client)
+    second = await create_task(client)
+    pending = await create_task(client)
+    for task in (first, second):
+        approved = await client.post(
+            f"/api/v1/listing-drafts/{task['id']}/review",
+            json={"action": "approve", "reviewer_name": "主管李"},
+        )
+        assert approved.status_code == 200
+
+    requested_ids = [second["id"], first["id"]]
+    json_response = await client.post(
+        "/api/v1/listing-drafts/batch-export",
+        json={"task_ids": requested_ids, "export_format": "json"},
+    )
+    assert json_response.status_code == 200
+    assert "sellerflow-listings-" in json_response.headers["content-disposition"]
+    bundle = json.loads(json_response.content)
+    assert bundle["export_schema_version"] == 1
+    assert bundle["item_count"] == 2
+    assert [item["task_id"] for item in bundle["items"]] == requested_ids
+    assert all(item["approved_version"] == 1 for item in bundle["items"])
+    assert all("source" not in item and "history" not in item for item in bundle["items"])
+
+    csv_response = await client.post(
+        "/api/v1/listing-drafts/batch-export",
+        json={"task_ids": requested_ids, "export_format": "csv"},
+    )
+    assert csv_response.status_code == 200
+    assert csv_response.content.startswith(b"\xef\xbb\xbf")
+    rows = list(csv.reader(io.StringIO(csv_response.content.decode("utf-8-sig"))))
+    assert len(rows) == 3
+    task_id_column = rows[0].index("任务ID")
+    assert [rows[1][task_id_column], rows[2][task_id_column]] == requested_ids
+
+    # 批量文件要么完整成功, 要么整批拒绝, 不能悄悄漏掉未批准任务.
+    includes_pending = await client.post(
+        "/api/v1/listing-drafts/batch-export",
+        json={"task_ids": [first["id"], pending["id"]], "export_format": "csv"},
+    )
+    assert includes_pending.status_code == 409
+    missing = await client.post(
+        "/api/v1/listing-drafts/batch-export",
+        json={"task_ids": [first["id"], "not-found"], "export_format": "json"},
+    )
+    assert missing.status_code == 404
+    duplicate = await client.post(
+        "/api/v1/listing-drafts/batch-export",
+        json={"task_ids": [first["id"], first["id"]], "export_format": "json"},
+    )
+    assert duplicate.status_code == 422
+    empty = await client.post(
+        "/api/v1/listing-drafts/batch-export",
+        json={"task_ids": [], "export_format": "json"},
+    )
+    assert empty.status_code == 422
+    invalid_format = await client.post(
+        "/api/v1/listing-drafts/batch-export",
+        json={"task_ids": [first["id"]], "export_format": "xlsx"},
+    )
+    assert invalid_format.status_code == 422
+
+
 async def test_task_provenance_is_saved_and_real_trial_requires_explicit_cohort(
     client: httpx.AsyncClient,
 ) -> None:

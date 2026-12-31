@@ -4,9 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   batchUpdateInventory,
+  exportApprovedListings,
   getErrorMessage,
   getListingTask,
   listListingTasks,
+  loginSession,
   pauseExecution,
   reconcileExecution,
   saveListingDraft,
@@ -79,6 +81,35 @@ describe("审核工作台 API 客户端", () => {
     await getListingTask("task/with space");
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/listing-drafts/task%2Fwith%20space");
+  });
+
+  it("批量定稿导出提交选择列表、格式和会话 CSRF 令牌", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        user: { id: "u1", username: "admin", display_name: "管理员", role: "admin", active: true, created_at: "2026-12-31T00:00:00+00:00" },
+        csrf_token: "csrf-export-token",
+        expires_at: "2026-12-31T12:00:00+00:00",
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response("csv-content", {
+        status: 200,
+        headers: { "Content-Disposition": 'attachment; filename="sellerflow-listings-test.csv"' },
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await loginSession("admin", "test-password-123");
+    const download = await exportApprovedListings(["task-a", "task-b"], "csv");
+
+    expect(download.filename).toBe("sellerflow-listings-test.csv");
+    expect(await download.blob.text()).toBe("csv-content");
+    const exportCall = fetchMock.mock.calls[1] as [string, RequestInit] | undefined;
+    expect(exportCall?.[0]).toBe("/api/v1/listing-drafts/batch-export");
+    expect(exportCall?.[1].method).toBe("POST");
+    const headers = exportCall?.[1].headers as Headers;
+    expect(headers.get("X-CSRF-Token")).toBe("csrf-export-token");
+    expect(JSON.parse(String(exportCall?.[1].body))).toEqual({
+      task_ids: ["task-a", "task-b"],
+      export_format: "csv",
+    });
   });
 
   it("保存修改使用 PATCH 并提交中文操作人和完整草稿", async () => {

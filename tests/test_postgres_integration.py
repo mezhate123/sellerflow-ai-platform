@@ -181,6 +181,13 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
         assert exported.status_code == 200
         assert exported.json()["listing"]["title"] == "ExampleBrand Bottle"
         assert exported.json()["approved_by"] == "数据库审核员 (pgreviewer)"
+        batch_exported = await reviewer.post(
+            "/api/v1/listing-drafts/batch-export",
+            json={"task_ids": [task["id"]], "export_format": "json"},
+            headers={"X-CSRF-Token": reviewer_csrf},
+        )
+        assert batch_exported.status_code == 200
+        assert batch_exported.json()["item_count"] == 1
         versions = await reviewer.get(f"/api/v1/listing-drafts/{task['id']}/versions")
         assert versions.status_code == 200
         assert [item["version"] for item in versions.json()["versions"]] == [1, 2, 3]

@@ -14,7 +14,12 @@ from sellerflow.listing.errors import (
     InvalidTaskStateError,
     ListingTaskNotFoundError,
 )
-from sellerflow.listing.export import ListingExportFormat, build_listing_export
+from sellerflow.listing.export import (
+    ListingBatchExportRequest,
+    ListingExportFormat,
+    build_listing_batch_export,
+    build_listing_export,
+)
 from sellerflow.listing.models import ListingDataSource, ListingSourceRequest, ProductSource
 from sellerflow.listing.provider import ListingGenerator
 from sellerflow.listing.task_models import (
@@ -113,6 +118,26 @@ def create_listing_draft_router(
             has_risk=has_risk,
             has_missing_fields=has_missing_fields,
             sort=sort,
+        )
+
+    @router.post("/batch-export", summary="批量导出多个已批准内部定稿")
+    def batch_export_listing_tasks(
+        request: ListingBatchExportRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_READ))],
+    ) -> Response:
+        """按请求顺序生成一份 CSV/JSON; 任一任务未批准时整批拒绝, 避免半份交接."""
+        del user
+        try:
+            tasks = [service.get_task(task_id) for task_id in request.task_ids]
+            exported = build_listing_batch_export(tasks, request.export_format)
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        return Response(
+            content=exported.content,
+            media_type=exported.media_type,
+            headers={"Content-Disposition": f'attachment; filename="{exported.filename}"'},
         )
 
     @router.get(

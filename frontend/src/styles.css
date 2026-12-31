@@ -376,6 +376,36 @@ button:disabled {
   color: #64748b;
 }
 
+.batch-export-bar {
+  display: grid;
+  gap: 7px;
+  padding: 9px 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+}
+
+.batch-export-bar > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #334155;
+}
+
+.batch-export-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.batch-export-actions .secondary-button {
+  min-height: 32px;
+  padding: 5px 7px;
+  font-size: 11px;
+}
+
 .queue-pagination {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
@@ -487,6 +517,36 @@ button:disabled {
     border-color 0.16s ease,
     box-shadow 0.16s ease,
     transform 0.16s ease;
+}
+
+.task-card-shell {
+  position: relative;
+}
+
+.task-card-shell.selectable .task-card {
+  padding-left: 39px;
+}
+
+.task-export-check {
+  position: absolute;
+  z-index: 2;
+  top: 15px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  background: #fff;
+  border: 1px solid #93c5fd;
+  border-radius: 5px;
+}
+
+.task-export-check input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
 }
 
 .task-card:hover {
