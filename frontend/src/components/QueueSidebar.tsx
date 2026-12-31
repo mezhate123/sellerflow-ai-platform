@@ -1,14 +1,16 @@
 // 左侧审核队列: 支持状态、文本、来源、风险和缺失组合筛选, 以及排序、分页、刷新和选择任务.
 import { useEffect, useState, type FormEvent } from "react";
 
-import { DATA_SOURCE_LABELS, formatDateTime } from "../format";
+import { DATA_SOURCE_LABELS, formatDateTime, PRIORITY_LABELS } from "../format";
 import type {
   ListingDataSource,
+  ListingTaskPriority,
   ListingTaskSort,
   ListingTaskSummary,
   TaskStatus,
 } from "../types";
 import StatusBadge from "./StatusBadge";
+import TaskPlanBadges from "./TaskPlanBadges";
 
 export type TaskFilter = TaskStatus | "all";
 type BooleanFilter = "any" | "yes" | "no";
@@ -25,6 +27,10 @@ export interface TaskQueueControls {
   /** 队列排序方式. */
   sort: ListingTaskSort;
   assignment: "any" | "mine" | "unassigned";
+  /** 优先级筛选; 空字符串表示全部. */
+  priority: ListingTaskPriority | "";
+  /** 逾期 SLA 筛选. */
+  overdue: "any" | "overdue" | "not_overdue";
 }
 
 export const EMPTY_QUEUE_CONTROLS: TaskQueueControls = {
@@ -34,6 +40,8 @@ export const EMPTY_QUEUE_CONTROLS: TaskQueueControls = {
   missing: "any",
   sort: "updated_desc",
   assignment: "any",
+  priority: "",
+  overdue: "any",
 };
 
 interface QueueSidebarProps {
@@ -128,7 +136,9 @@ export default function QueueSidebar({
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const displayedPage = Math.min(page + 1, totalPages);
   const advancedActive = Boolean(
-    controls.q || controls.dataSource || controls.risk !== "any" || controls.missing !== "any" || controls.sort !== "updated_desc" || controls.assignment !== "any",
+    controls.q || controls.dataSource || controls.risk !== "any" || controls.missing !== "any" ||
+      controls.sort !== "updated_desc" || controls.assignment !== "any" ||
+      controls.priority !== "" || controls.overdue !== "any",
   );
   const exportSelectable = filter === "approved";
   const pageIds = tasks.map((task) => task.id);
@@ -242,6 +252,33 @@ export default function QueueSidebar({
             </select>
           </label>
         </div>
+        <div className="queue-filter-row">
+          <label>
+            <span>优先级</span>
+            <select
+              value={controls.priority}
+              onChange={(event) => changeControl("priority", event.target.value as ListingTaskPriority | "")}
+              disabled={loading}
+            >
+              <option value="">全部优先级</option>
+              {(Object.keys(PRIORITY_LABELS) as ListingTaskPriority[]).map((priority) => (
+                <option key={priority} value={priority}>{PRIORITY_LABELS[priority]}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>截止状态</span>
+            <select
+              value={controls.overdue}
+              onChange={(event) => changeControl("overdue", event.target.value as TaskQueueControls["overdue"])}
+              disabled={loading}
+            >
+              <option value="any">不限逾期</option>
+              <option value="overdue">仅看逾期</option>
+              <option value="not_overdue">仅看未逾期</option>
+            </select>
+          </label>
+        </div>
         <label>
           <span>排序方式</span>
           <select value={controls.sort} onChange={(event) => changeControl("sort", event.target.value as ListingTaskSort)} disabled={loading}>
@@ -249,6 +286,8 @@ export default function QueueSidebar({
             <option value="updated_asc">最早更新优先</option>
             <option value="risk_desc">风险数量最多</option>
             <option value="missing_desc">缺失字段最多</option>
+            <option value="due_asc">截止时间最近优先</option>
+            <option value="priority_desc">优先级从高到低</option>
           </select>
         </label>
       </div>
@@ -334,6 +373,14 @@ export default function QueueSidebar({
                 <StatusBadge status={task.status} />
               </div>
               <strong className="task-card-title">{task.product_name}</strong>
+              <div className="task-card-plan">
+                <TaskPlanBadges
+                  priority={task.priority}
+                  dueAt={task.due_at}
+                  isOverdue={task.is_overdue}
+                  status={task.status}
+                />
+              </div>
               <div className="task-card-meta">
                 <span>版本 v{task.current_version}</span>
                 <span>{formatDateTime(task.updated_at)}</span>

@@ -55,7 +55,7 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 
 返回的任务还包含 `id`、`status`、`current_version`、`original_draft`、`original_review`、`reviewer_name`、`reviewed_at`、`review_comment` 和按时间排序的 `history`。AI 原稿固定保存为版本 1，每次人工保存都会追加新版本，模型输出或保存失败时不会写入半成品任务。
 
-审核队列支持组合查询：`q` 对 SKU 和商品名称做不区分大小写搜索；`data_source` 按真实试用、构造样例、测试或历史未分类筛选；`has_risk=true|false` 按风险文案数量筛选；`has_missing_fields=true|false` 按缺失核心字段筛选；`sort=updated_desc|updated_asc|risk_desc|missing_desc` 控制排序。`total` 始终是组合过滤后的总数，再按 `limit/offset` 分页，SQLite 与 PostgreSQL 使用同一语义。
+审核队列支持组合查询：`q` 对 SKU 和商品名称做不区分大小写搜索；`data_source` 按真实试用、构造样例、测试或历史未分类筛选；`has_risk=true|false` 按风险文案数量筛选；`has_missing_fields=true|false` 按缺失核心字段筛选；`priority=low|normal|high|urgent` 按优先级筛选；`overdue=true|false` 只返回服务端判定为逾期或未逾期的任务；`sort=updated_desc|updated_asc|risk_desc|missing_desc|due_asc|priority_desc` 控制排序。`total` 始终是组合过滤后的总数，再按 `limit/offset` 分页，SQLite 与 PostgreSQL 使用同一语义。
 
 缺少 `DEEPSEEK_API_KEY` 时接口返回 HTTP 503；模型服务失败或输出不合法、依据无法核对时返回 HTTP 502。该接口当前只实现通用完整性与风险用语检查，不替代平台类目资质审核。
 风险规则会扫描标题、卖点、描述、搜索词和结构化属性。`food-grade`、`food-safe`、`BPA-free`、`LFGB-certified` 等食品接触或材质安全宣称会阻断通过，直到草稿删除该措辞或审核人补充可核验依据并记录处理结论；规则依据、构造样例暴露的漏报和维护门槛见 [合规规则目录](docs/listing-compliance-rules.md)。
@@ -72,6 +72,7 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 | `GET /api/v1/listing-drafts/{task_id}/versions/{version}` | 读取指定历史版本的草稿、事实和检查报告用于对照 |
 | `POST /api/v1/listing-drafts/{task_id}/versions/{version}/restore` | 填写原因，把历史版本恢复成新的待审核草稿版本 |
 | `PUT /api/v1/listing-drafts/{task_id}/assignment` | 管理员分配/改派/取消负责人；审核员只能认领或释放自己 |
+| `PATCH /api/v1/listing-drafts/{task_id}/plan` | 调整待审核或已退回任务的优先级与截止时间；显式提交 `due_at: null` 取消截止 |
 | `POST /api/v1/listing-drafts/{task_id}/comments` | 增加跟进备注，解析 `@username` 并记录启用账号快照 |
 | `POST /api/v1/listing-drafts/{task_id}/comments/{comment_id}/resolve` | 标记跟进备注已解决，记录处理人和结论 |
 | `GET /api/v1/listing-drafts/workbench/my-work` | 汇总当前用户的分配任务、未解决 @ 提醒和未分配待审核数量 |
@@ -93,6 +94,10 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 “已通过”队列支持跨页勾选多个定稿，再生成一份批量 CSV（每个商品一行）或 JSON（`item_count` 加 `items`）。后端按请求顺序校验并导出 1 至 100 个任务；混入未批准、不存在或重复编号时整批拒绝，不会悄悄生成缺行的半份交接文件。批量格式复用单任务的白名单与 CSV 公式保护，不增加外部平台动作。资料批量导入支持 JSON 数组、JSON Lines 和 CSV 表格，CSV 可使用引号内逗号/换行；前端每五条分批处理并持续显示进度，可在当前批次结束后停止，后续只重试失败或尚未处理的 SKU，不会重复成功项，并提供 CSV/JSON 模板下载。
 
 待审核和已退回任务支持负责人分配：管理员可从启用中的管理员/审核员里分配、改派或取消；审核员只能认领未分配任务给自己，或释放自己负责的任务，不能抢占他人任务。队列可按“我的待办/未分配/全部负责人”筛选，任务卡与详情显示负责人，分配事件进入操作历史和统一审计。已批准定稿不能改派。
+
+待审核和已退回任务还带有计划信息：`priority` 为 `low`、`normal`（默认）、`high` 或 `urgent`，可选 `due_at` 必须携带时区并统一转换为 UTC ISO 保存；新设置或修改的截止时间必须晚于服务端当前时间。`PATCH /{task_id}/plan` 可只改优先级、设置/移动截止时间或提交 `due_at: null` 取消，已批准定稿返回 409。每次调整写入 `plan_updated` 审核事件及统一审计，保存操作人、时间和旧/新优先级、旧/新截止时间，不改变草稿版本或审核状态。
+
+任务摘要、详情、个人工作台和队列都返回 `priority`、`due_at`、`is_overdue`。`is_overdue` 由服务端按当前 UTC 时间统一计算：仅待审核或已退回且截止时间已过的任务为 true；已批准定稿结束 SLA，不会因历史截止时间继续标记逾期。队列和个人工作台只展示服务端结果，不根据浏览器时钟自行判断。
 
 阻断问题未处理时后端拒绝通过；处理结论必须填写理由并记录当前草稿版本、可信操作人和时间。重新保存草稿时，仍然存在且编号不变的问题继承处理结论，被修改掉的问题自然消失。警告问题不会单独阻断通过，但审核人仍可明确记录接受风险或不适用。
 
@@ -202,7 +207,8 @@ uv run pytest tests/test_postgres_integration.py
 
 `frontend/` 是面向运营人员的 React + TypeScript 内部工作台，提供：
 
-- 待审核、已通过、已退回和全部任务队列，支持 SKU/商品名搜索、组合筛选、排序和分页；
+- 待审核、已通过、已退回和全部任务队列，支持 SKU/商品名搜索、来源/风险/缺失/优先级/逾期组合筛选、截止时间与优先级排序和分页；
+- 任务卡与详情显示优先级、截止时间、逾期状态，详情“任务计划”面板可设置优先级、设置/修改或取消截止时间；
 - 新建商品上架审核任务，可一键填入保温杯样例；
 - 批量粘贴 JSON 数组/JSON Lines 生成多个审核任务，并查看逐条成功失败结果；
 - 商品原文、AI 提取事实和每条事实的原文依据；
@@ -213,7 +219,7 @@ uv run pytest tests/test_postgres_integration.py
 - 在已通过队列跨页选择多个定稿并批量导出 CSV/JSON；
 - 认领自己的审核任务、管理员分配/改派负责人，并按“我的待办”筛选；
 - 在任务内添加跟进备注、@ 启用账号，并标记备注已解决；
-- 在运营总览的个人工作台直接查看分配任务、@ 提醒并打开对应任务；
+- 在运营总览的个人工作台直接查看分配任务、@ 提醒、逾期与紧急数量；分配任务先显示逾期，再按优先级和截止时间排列并可打开对应任务；
 - 查看 AI 原始草稿、当前版本、操作人和完整操作历史；
 - 查看多轮修订时间线，并选择任意两个版本按字段对照；
 - 待审核阶段可填写原因把历史版本恢复为新草稿版本，旧版本和事件保持不可变；

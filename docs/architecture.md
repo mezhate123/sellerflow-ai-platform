@@ -12,8 +12,9 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - DeepSeek 结构化草稿生成；
 - 商品事实原文依据核对和确定性风险检查；
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
+- 审核任务优先级、可选截止时间、服务端 UTC 逾期 SLA、队列筛选排序与个人工作台风险汇总；
 - React + TypeScript 运营审核工作台；
-- 后端 79 个常规测试、前端 60 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 85 个常规测试、前端 67 个测试、PostgreSQL 集成测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -51,8 +52,8 @@ flowchart LR
 | `listing/provider.py` | 封装 DeepSeek `/chat/completions` 调用、JSON 模式、响应解析和模型错误转换 |
 | `listing/review.py` | 核对 evidence 是否存在于原文、文案是否只引用已提取事实，并执行缺失字段和风险表达规则 |
 | `listing/service.py` | 串联模型生成、原文依据核对和确定性检查，模型结果不能绕过本地校验 |
-| `listing/task_models.py` | 定义审核任务状态、人工修改请求、审核请求、摘要、详情和操作事件模型 |
-| `listing/task_service.py` | 编排任务生成、人工修改、风险重算和审核结论提交 |
+| `listing/task_models.py` | 定义审核任务状态、优先级、计划更新请求、人工修改请求、审核请求、摘要、详情和操作事件模型 |
+| `listing/task_service.py` | 编排任务生成、计划调整、人工修改、风险重算和审核结论提交 |
 | `listing/task_store.py` | 通过统一数据库连接保存任务、不可变版本、操作事件、问题处理和试用反馈，并实现事务、列表筛选和读取 |
 | `listing/errors.py` | 定义模型生成和审核任务的业务异常，供接口层统一转换 HTTP 错误 |
 | `listing/export.py` | 只读白名单导出已批准定稿的 JSON/CSV，负责版本校验、BOM、公式转义和安全文件名 |
@@ -93,6 +94,8 @@ flowchart LR
 | `components/StatusBadge.tsx` | 待审核、已通过、已退回状态徽标 |
 | `components/ExecutionCenter.tsx` | 平台执行中心: 提交已批准草稿、暂停/恢复/对账、状态与失败原因、幂等动作和审计时间线 |
 | `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
+| `components/ReviewPlanPanel.tsx` | 任务计划: 设置优先级、截止时间或取消截止, 已批准定稿锁定只读 |
+| `components/TaskPlanBadges.tsx` | 在队列、详情和个人工作台统一显示优先级与截止/逾期状态 |
 | `components/InventoryCenter.tsx` | 库存中心: sandbox 模拟库存汇总、暂停来源、规则说明、筛选清单与执行中心入口 |
 | `components/AuditCenter.tsx` | 独立审计中心: 跨领域筛选、只读事件清单、分页和 CSV 导出 |
 | `components/RuleConfiguration.tsx` | 规则配置: 当前阈值、启停、版本更新与历史 |
@@ -106,9 +109,9 @@ flowchart LR
 
 开发测试未配置 PostgreSQL URL 时使用 `data/sellerflow.db`，可通过 `SELLERFLOW_DATABASE_PATH` 修改；当前本机业务库通过 `SELLERFLOW_DATABASE_URL` 使用 PostgreSQL，两种目标共用同一组领域表定义，PostgreSQL 结构由 Alembic 管理。
 
-- `listing_tasks`：任务主表，保存 SKU、商品名称、站点、原始资料、数据来源、真实试用批次、当前负责人及分配时间/操作人、当前状态、生成模型、当前版本、通过版本、审核人、审核时间、审核意见和创建/更新时间。
+- `listing_tasks`：任务主表，保存 SKU、商品名称、站点、原始资料、数据来源、真实试用批次、当前负责人及分配时间/操作人、当前状态、优先级、可选 UTC 截止时间、生成模型、当前版本、通过版本、审核人、审核时间、审核意见和创建/更新时间。
 - `listing_task_versions`：不可变版本表。版本 1 永远是 AI 原稿；每次人工保存追加新的 `human` 版本；每版保存事实、草稿、检查报告、作者类型、作者和创建时间。
-- `listing_task_events`：操作事件表，记录 `created`、`draft_edited`、`approved`、`returned` 或 `reopened`，以及操作人、版本、时间和附加详情。
+- `listing_task_events`：操作事件表，记录 `created`、`draft_edited`、`approved`、`returned`、`reopened`、`assigned`、`unassigned` 或 `plan_updated`，以及操作人、版本、时间和附加详情。计划事件的 JSON 保留旧/新优先级和截止时间，并生成可读摘要供历史与统一审计展示。
 - `listing_task_issue_resolutions`：保存审核人接受风险或判为不适用的结论，使未处理的阻断问题不能直接通过。
 - `listing_issue_accuracy_feedback`：按任务、版本和问题编号追加有效问题或误报判断；新判断不会覆盖旧证据，指标只采用最后一条。
 - `listing_missed_issue_reports`：记录现有规则未提示的疑似漏报、类别、位置、原文片段和理由，已关闭任务也可补充。
@@ -120,9 +123,11 @@ flowchart LR
 stateDiagram-v2
     [*] --> needs_review: 模型生成且校验通过，保存为 v1
     needs_review --> needs_review: 人工保存修改，追加新版本并重算风险
+    needs_review --> needs_review: 调整优先级或截止时间，记录计划事件
     needs_review --> approved: 审核通过，记录定稿版本和审核人
     needs_review --> returned: 退回修改，必须填写原因
     returned --> needs_review: 审核人填写原因重新打开修订
+    returned --> returned: 可调整优先级或截止时间
     approved --> [*]
 ```
 
@@ -139,6 +144,8 @@ stateDiagram-v2
 - 规则准确性反馈和漏报报告只追加、不修改草稿或审核结论；误报标记不会直接解除阻断门禁，漏报在规则复核前不视为已确认违规。
 - 新任务的来源只能是真实试用、构造样例或测试；真实试用必须有非空批次，另外两类不得带批次。迁移前任务统一为历史未分类，不自动计入真实指标。
 - 只有 `returned` 任务可以重开，重开原因至少两个字符；状态更新和 `reopened` 事件在同一事务完成，避免任务已回到队列却没有审计记录。
+- 优先级只允许 `low/normal/high/urgent`，新任务默认 `normal`；截止时间允许为空，非空输入必须带时区并统一转换为 UTC，新设置或修改值必须晚于服务端当前时间。
+- 计划和对应 `plan_updated` 事件在同一事务提交；已批准任务拒绝调整。`is_overdue` 不作为持久化字段，而由服务端用当前 UTC 时间计算，仅待审核/已退回且截止时间已过的任务为逾期，计算不会修改审核状态。
 
 ## 6. 主要数据流
 
@@ -176,11 +183,17 @@ stateDiagram-v2
 
 ### 6.7 审核队列组合查询
 
-列表接口在状态过滤之外支持 `q` 搜索 SKU/商品名、`data_source`、`has_risk`、`has_missing_fields` 和 `sort`。状态在数据库先用参数绑定缩小范围；由于风险与缺失摘要位于跨数据库的 `review_json`，其余条件在应用层按统一 casefold 和摘要语义过滤，先得到真实总数，再执行稳定排序与 `limit/offset` 分页。工作台只读取每页 20 条，显示过滤后总数、当前页和上一页/下一页，并在条件或状态变化时回到第一页。
+列表接口在状态过滤之外支持 `q` 搜索 SKU/商品名、`data_source`、`has_risk`、`has_missing_fields`、`priority`、`overdue`、负责人分配过滤和 `sort`。状态在数据库先用参数绑定缩小范围；由于风险、缺失摘要位于跨数据库的 `review_json`，逾期又取决于服务端当前 UTC 时间，其余条件在应用层按统一语义过滤，先得到真实总数，再执行稳定排序与 `limit/offset` 分页。`due_asc` 把无截止时间任务排在最后，`priority_desc` 按 urgent、high、normal、low 排列，同组保持最近更新优先。工作台只读取每页 20 条，显示过滤后总数、当前页和上一页/下一页，并在条件或状态变化时回到第一页。
 
 ### 6.8 不可变版本时间线与对照
 
 版本时间线接口读取任务全部 `listing_task_versions`，把操作事件按事件上的版本号归到对应版本；指定版本 GET 接口只读该版本的 facts、draft 和 review。工作台将每个版本显示为 AI 原稿或人工修订卡片，默认对照 v1 与当前版本，也可选择任意两个版本。对照覆盖标题、卖点、描述、搜索词、属性和检查摘要。待审核任务可通过恢复接口把历史页面文案复制成下一版人工稿：后端以当前事实重新核对引用、运行当前规则，并在 `draft_edited` 事件详情记录 `restored_from_version` 与原因。恢复只追加新版本，不覆盖任何旧快照；已批准或已退回任务不能直接恢复。
+
+### 6.9 优先级、截止时间与逾期 SLA
+
+`PATCH /api/v1/listing-drafts/{task_id}/plan` 只接受具备 `listing:edit` 权限的管理员或审核员，操作人来自可信会话。请求可只包含 `priority`、只包含 `due_at`，或在同一事务同时调整两者；显式 `due_at: null` 取消截止。新设置的截止时间必须包含时区且严格晚于服务端当前时间，保存前统一转换为 UTC ISO。已批准定稿、空请求和值没有变化的更新分别返回 409/422/409。
+
+存储层在同一事务内锁定读取任务、验证状态、更新主表并追加 `plan_updated` 事件，事件详情含 `old_priority/new_priority/old_due_at/new_due_at` 和中文摘要，不创建草稿版本。任务摘要、详情、个人工作和队列统一用服务端当前 UTC 时间计算 `is_overdue`。个人工作查询先统计全部已分配活动任务的逾期、紧急数量，再将逾期任务放在最前，其余按优先级降序、截止时间升序排列并限制返回 20 条。
 
 ## 7. 当前 API
 
@@ -189,12 +202,13 @@ stateDiagram-v2
 | `GET /health/live` | 200，进程存活 | - |
 | `GET /health/ready` | 200，当前版本无外部就绪依赖 | - |
 | `POST /api/v1/listing-drafts` | 200，保存后的任务详情 | 422 输入无效；502 模型或依据异常；503 缺模型凭据 |
-| `GET /api/v1/listing-drafts` | 200，按文本、状态、来源、风险、缺失及排序组合查询并分页 | 422 查询参数、来源、排序或状态无效 |
+| `GET /api/v1/listing-drafts` | 200，按文本、状态、来源、风险、缺失、负责人、优先级、逾期及排序组合查询并分页 | 422 查询参数、来源、优先级、排序或状态无效 |
 | `GET /api/v1/listing-drafts/{task_id}` | 200，任务详情与历史 | 404 任务不存在 |
 | `GET /api/v1/listing-drafts/{task_id}/versions` | 200，全部不可变版本及按版本归类的操作事件 | 404 任务不存在 |
 | `GET /api/v1/listing-drafts/{task_id}/versions/{version}` | 200，指定版本的草稿、事实和检查报告 | 404 任务或版本不存在；422 版本号无效 |
 | `POST /api/v1/listing-drafts/{task_id}/versions/{version}/restore` | 200，追加新版本并返回更新后的任务详情 | 404 任务或版本不存在；409 非待审核或来源为当前版本；422 原因/引用无效 |
 | `PUT /api/v1/listing-drafts/{task_id}/assignment` | 200，更新负责人并追加 assigned/unassigned 事件 | 404 任务/账号不存在；403 越权认领；409 已批准或负责人未变化 |
+| `PATCH /api/v1/listing-drafts/{task_id}/plan` | 200，更新优先级/截止时间并追加 plan_updated 事件 | 404；403 无审核编辑权限；409 已批准或值未变化；422 非法/空计划、无时区或过去截止时间 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 200，更新后的任务详情 | 404；409 已关闭；422 草稿或事实引用无效 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 200，通过或退回后的任务详情 | 404；409 重复审核；422 退回原因缺失 |
 | `POST /api/v1/listing-drafts/{task_id}/reopen` | 200，重开后的待审核任务详情 | 404；409 任务不是已退回状态；422 原因无效 |

@@ -7,10 +7,25 @@ export type ListingDataSource =
   | "test"
   | "legacy_unclassified";
 export type TaskStatus = "needs_review" | "approved" | "returned";
+export type ListingTaskPriority = "low" | "normal" | "high" | "urgent";
 export type ReviewAction = "approve" | "return";
 export type ListingExportFormat = "json" | "csv";
-export type ListingTaskSort = "updated_desc" | "updated_asc" | "risk_desc" | "missing_desc";
-export type ReviewEventType = "created" | "draft_edited" | "approved" | "returned" | "reopened" | "assigned" | "unassigned";
+export type ListingTaskSort =
+  | "updated_desc"
+  | "updated_asc"
+  | "risk_desc"
+  | "missing_desc"
+  | "due_asc"
+  | "priority_desc";
+export type ReviewEventType =
+  | "created"
+  | "draft_edited"
+  | "approved"
+  | "returned"
+  | "reopened"
+  | "assigned"
+  | "unassigned"
+  | "plan_updated";
 
 export interface GroundedText {
   /** 草稿文案, 例如英文标题或一条卖点. */
@@ -187,6 +202,10 @@ export interface ReviewAuditEvent {
   restored_from_version?: number | null;
   assignee_user_id?: string | null;
   assignee_name?: string | null;
+  old_priority?: ListingTaskPriority | null;
+  new_priority?: ListingTaskPriority | null;
+  old_due_at?: string | null;
+  new_due_at?: string | null;
 }
 
 export interface ListingTaskSummary {
@@ -200,6 +219,10 @@ export interface ListingTaskSummary {
   assigned_reviewer_name: string | null;
   assigned_at: string | null;
   status: TaskStatus;
+  priority: ListingTaskPriority;
+  due_at: string | null;
+  /** 服务端按当前 UTC 时间计算, 前端不自行判断逾期. */
+  is_overdue: boolean;
   generator_model: string;
   current_version: number;
   missing_fields: string[];
@@ -222,6 +245,10 @@ export interface ListingTaskDetail {
   assigned_at: string | null;
   assigned_by: string | null;
   status: TaskStatus;
+  priority: ListingTaskPriority;
+  due_at: string | null;
+  /** 服务端统一计算; 已批准定稿结束 SLA. */
+  is_overdue: boolean;
   generator_model: string;
   current_version: number;
   approved_version: number | null;
@@ -303,13 +330,37 @@ export interface ListingTaskListOptions {
   has_missing_fields?: boolean;
   sort?: ListingTaskSort;
   assignment?: "any" | "mine" | "unassigned";
+  priority?: ListingTaskPriority;
+  overdue?: boolean;
   limit?: number;
   offset?: number;
 }
 
-export interface PersonalWorkTask { task_id: string; sku: string; product_name: string; status: TaskStatus; current_version: number; updated_at: string; }
+export interface PersonalWorkTask {
+  task_id: string;
+  sku: string;
+  product_name: string;
+  status: TaskStatus;
+  priority: ListingTaskPriority;
+  due_at: string | null;
+  is_overdue: boolean;
+  current_version: number;
+  updated_at: string;
+}
 export interface PersonalWorkMention { task_id: string; sku: string; product_name: string; comment_id: number; author_name: string; body: string; version: number; created_at: string; }
-export interface PersonalWorkSummary { assigned_tasks: PersonalWorkTask[]; unresolved_mentions: PersonalWorkMention[]; unassigned_pending_tasks: number; }
+export interface PersonalWorkSummary {
+  assigned_tasks: PersonalWorkTask[];
+  unresolved_mentions: PersonalWorkMention[];
+  unassigned_pending_tasks: number;
+  overdue_tasks: number;
+  urgent_tasks: number;
+}
+
+export interface TaskPlanUpdateRequest {
+  priority?: ListingTaskPriority;
+  /** 省略表示不改, 显式 null 表示取消截止时间. */
+  due_at?: string | null;
+}
 
 export interface DraftEditRequest {
   editor_name: string;

@@ -19,14 +19,17 @@ import type {
   ListingTaskDetail,
   MissedIssueCategory,
   ReviewIssue,
+  TaskPlanUpdateRequest,
 } from "../types";
 import ReviewFeedbackPanel from "./ReviewFeedbackPanel";
 import ReviewAssignmentPanel from "./ReviewAssignmentPanel";
+import ReviewPlanPanel from "./ReviewPlanPanel";
 import TaskCommentsPanel from "./TaskCommentsPanel";
+import TaskPlanBadges from "./TaskPlanBadges";
 import StatusBadge from "./StatusBadge";
 import VersionHistoryPanel from "./VersionHistoryPanel";
 
-export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "restore" | "resolve" | "feedback" | "assign" | "comment" | null;
+export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "restore" | "resolve" | "feedback" | "assign" | "plan" | "comment" | null;
 
 interface ReviewWorkspaceProps {
   /** 当前任务的完整详情, 包含当前稿、AI 原稿和操作历史. */
@@ -69,6 +72,8 @@ interface ReviewWorkspaceProps {
   onRestoreVersion: (version: number, reason: string) => Promise<boolean>;
   /** 分配、认领或取消负责人. */
   onAssign: (assigneeUserId: string | null, reason: string) => Promise<boolean>;
+  /** 调整优先级、截止时间或取消截止. */
+  onUpdatePlan: (input: TaskPlanUpdateRequest) => Promise<boolean>;
   onAddComment: (body: string) => Promise<boolean>;
   onResolveComment: (commentId: number, note: string) => Promise<boolean>;
   /** 记录当前版本某条问题的接受风险或不适用结论. */
@@ -110,6 +115,7 @@ export default function ReviewWorkspace({
   onExport,
   onRestoreVersion,
   onAssign,
+  onUpdatePlan,
   onAddComment,
   onResolveComment,
   onResolveIssue,
@@ -175,6 +181,12 @@ export default function ReviewWorkspace({
               {detail.trial_cohort ? ` · ${detail.trial_cohort}` : ""}
             </span>
             <StatusBadge status={detail.status} />
+            <TaskPlanBadges
+              priority={detail.priority}
+              dueAt={detail.due_at}
+              isOverdue={detail.is_overdue}
+              status={detail.status}
+            />
             <span>当前版本 v{detail.current_version}</span>
             <span>生成模型 {detail.generator_model}</span>
           </div>
@@ -257,6 +269,8 @@ export default function ReviewWorkspace({
           {actionError}
         </div>
       ) : null}
+
+      <ReviewPlanPanel detail={detail} busy={busy !== null} onUpdatePlan={onUpdatePlan} />
 
       <ReviewAssignmentPanel detail={detail} currentUser={currentUser} busy={busy !== null} onAssign={onAssign} />
 

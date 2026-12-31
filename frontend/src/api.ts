@@ -21,6 +21,7 @@ import type {
   ListingTaskDetail,
   ListingTaskListOptions,
   ListingTaskListResponse,
+  TaskPlanUpdateRequest,
   ListingVersionDetail,
   ListingVersionHistoryResponse,
   ReviewAction,
@@ -173,6 +174,12 @@ export function listListingTasks(
   if (options.assignment && options.assignment !== "any") {
     search.set("assignment", options.assignment);
   }
+  if (options.priority) {
+    search.set("priority", options.priority);
+  }
+  if (options.overdue !== undefined) {
+    search.set("overdue", String(options.overdue));
+  }
   return request<ListingTaskListResponse>(`/api/v1/listing-drafts?${search.toString()}`);
 }
 
@@ -255,6 +262,17 @@ export function assignListingTask(
   return request<ListingTaskDetail>(
     `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/assignment`,
     { method: "PUT", body: JSON.stringify({ assignee_user_id: assigneeUserId, reason }) },
+  );
+}
+
+/** 修改任务优先级或截止时间; 省略字段保持不变, due_at=null 取消截止. */
+export function updateListingPlan(
+  taskId: string,
+  input: TaskPlanUpdateRequest,
+): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/plan`,
+    { method: "PATCH", body: JSON.stringify(input) },
   );
 }
 

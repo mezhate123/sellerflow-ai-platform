@@ -126,18 +126,34 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
         )
         assert created.status_code == 200
         task = created.json()
+        assert task["priority"] == "normal"
+        assert task["due_at"] is None
+        planned = await admin.patch(
+            f"/api/v1/listing-drafts/{task['id']}/plan",
+            json={"priority": "urgent", "due_at": "2099-01-01T08:00:00+08:00"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert planned.status_code == 200
+        assert planned.json()["priority"] == "urgent"
+        assert planned.json()["due_at"] == "2099-01-01T00:00:00Z"
+        assert planned.json()["is_overdue"] is False
+        assert planned.json()["history"][-1]["event_type"] == "plan_updated"
+        assert planned.json()["history"][-1]["actor"] == "数据库管理员 (pgadmin)"
         queue = await admin.get(
             "/api/v1/listing-drafts",
             params={
                 "q": "pg-btl",
                 "data_source": "constructed_sample",
                 "has_missing_fields": "true",
-                "sort": "missing_desc",
+                "priority": "urgent",
+                "overdue": "false",
+                "sort": "due_asc",
             },
         )
         assert queue.status_code == 200
         assert queue.json()["total"] == 1
         assert queue.json()["items"][0]["sku"] == "PG-BTL-001"
+        assert queue.json()["items"][0]["is_overdue"] is False
         edited_draft = dict(task["draft"])
         edited_draft["title"] = {"text": "PostgreSQL Updated Bottle", "source_fields": ["brand"]}
         edited = await admin.patch(
@@ -274,13 +290,13 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
     command.upgrade(config, "head")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("20261231_0007",)
+        assert version == ("20261231_0008",)
         migrated = connection.execute(
-            "SELECT data_source, trial_cohort FROM listing_tasks "
+            "SELECT data_source, trial_cohort, priority, due_at FROM listing_tasks "
             "WHERE id = 'legacy-before-provenance'"
         ).fetchone()
         # 无法追认来源的旧任务必须保持历史未分类, 不能被计为真实试用.
-        assert migrated == ("legacy_unclassified", None)
+        assert migrated == ("legacy_unclassified", None, "normal", None)
     command.downgrade(config, "base")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         remaining = connection.execute(

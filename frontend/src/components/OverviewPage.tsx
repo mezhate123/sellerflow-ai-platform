@@ -5,6 +5,7 @@ import { getErrorMessage, getMyWork, getReviewMetrics, listExecutions, listListi
 import { executionStatusLabel, formatDateTime } from "../format";
 import type { ExecutionDetail, ListingTaskSummary, PersonalWorkSummary, ReviewMetricsSummary, TaskStatus } from "../types";
 import StatusBadge from "./StatusBadge";
+import TaskPlanBadges from "./TaskPlanBadges";
 
 interface OverviewPageProps {
   /** 跳转到审核工作台并指定审核状态筛选. */
@@ -94,10 +95,15 @@ export default function OverviewPage({ onOpenReview, onOpenTask, onOpenExecution
       </section>
 
       <section className="panel personal-work-panel" aria-label="我的工作台">
-        <div className="panel-head"><div><p className="eyebrow">MY WORK</p><h3>分给我的待办与协作提醒</h3></div><span className="panel-count">{myWork?.assigned_tasks.length ?? 0} 条任务 · {myWork?.unresolved_mentions.length ?? 0} 条 @ 提醒</span></div>
+        <div className="panel-head"><div><p className="eyebrow">MY WORK</p><h3>分给我的待办与协作提醒</h3></div><span className="panel-count">{myWork?.assigned_tasks.length ?? 0} 条任务 · {myWork?.overdue_tasks ?? 0} 条逾期 · {myWork?.urgent_tasks ?? 0} 条紧急 · {myWork?.unresolved_mentions.length ?? 0} 条 @ 提醒</span></div>
+        <div className="personal-sla-summary" aria-label="我的任务计划风险">
+          <span className={myWork?.overdue_tasks ? "sla-count overdue" : "sla-count"}>逾期 {myWork?.overdue_tasks ?? 0}</span>
+          <span className={myWork?.urgent_tasks ? "sla-count urgent" : "sla-count"}>紧急 {myWork?.urgent_tasks ?? 0}</span>
+          <small>任务已按逾期、优先级和截止时间由近到远排列。</small>
+        </div>
         <div className="personal-work-grid">
           <div><h4>分配给我的任务</h4>
-            {myWork && myWork.assigned_tasks.length > 0 ? myWork.assigned_tasks.map((item) => <button key={item.task_id} className="personal-work-item" type="button" onClick={() => onOpenTask(item.task_id)}><strong>{item.sku} · {item.product_name}</strong><span><StatusBadge status={item.status} /> v{item.current_version}</span></button>) : <p className="report-note">当前没有分配给你的活动任务。</p>}
+            {myWork && myWork.assigned_tasks.length > 0 ? myWork.assigned_tasks.map((item) => <button key={item.task_id} className={item.is_overdue ? "personal-work-item overdue" : "personal-work-item"} type="button" onClick={() => onOpenTask(item.task_id)}><strong>{item.sku} · {item.product_name}</strong><span><StatusBadge status={item.status} /> v{item.current_version}</span><TaskPlanBadges priority={item.priority} dueAt={item.due_at} isOverdue={item.is_overdue} status={item.status} /></button>) : <p className="report-note">当前没有分配给你的活动任务。</p>}
           </div>
           <div><h4>@ 我的未解决跟进</h4>
             {myWork && myWork.unresolved_mentions.length > 0 ? myWork.unresolved_mentions.map((item) => <button key={item.comment_id} className="personal-work-item" type="button" onClick={() => onOpenTask(item.task_id)}><strong>{item.sku} · {item.author_name}</strong><span>{item.body}</span></button>) : <p className="report-note">当前没有被 @ 的未解决事项。</p>}

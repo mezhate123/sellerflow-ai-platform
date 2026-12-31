@@ -20,6 +20,7 @@ import {
   resolveListingIssue,
   submitIssueAccuracyFeedback,
   submitListingReview,
+  updateListingPlan,
 } from "./api";
 import NewTaskDialog from "./components/NewTaskDialog";
 import BatchTaskDialog from "./components/BatchTaskDialog";
@@ -50,6 +51,7 @@ import type {
   ListingTaskSummary,
   ReviewAction,
   MissedIssueCategory,
+  TaskPlanUpdateRequest,
 } from "./types";
 
 // 每页只读取二十条, 让队列筛选与分页在任务增多后仍保持清晰.
@@ -148,6 +150,12 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
     if (queueControls.assignment !== "any") {
       options.assignment = queueControls.assignment;
+    }
+    if (queueControls.priority) {
+      options.priority = queueControls.priority;
+    }
+    if (queueControls.overdue !== "any") {
+      options.overdue = queueControls.overdue === "overdue";
     }
     void listListingTasks(filter === "all" ? null : filter, options)
       .then((response) => {
@@ -537,6 +545,26 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
     }
   }
 
+  /** 保存任务优先级/截止时间并刷新详情、SLA 筛选结果和个人工作台数据. */
+  async function handleUpdatePlan(input: TaskPlanUpdateRequest): Promise<boolean> {
+    if (detail === null) return false;
+    setBusy("plan");
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await updateListingPlan(detail.id, input);
+      applyUpdatedDetail(updated);
+      setNotice("任务计划已保存，审核状态和草稿版本保持不变。");
+      setRefreshKey((value) => value + 1);
+      return true;
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
   /** 追加任务协作备注并刷新任务详情. */
   async function handleAddComment(body: string): Promise<boolean> {
     if (detail === null) return false;
@@ -759,6 +787,7 @@ function Workbench({ session, onLogout }: WorkbenchProps) {
               onExport={(format) => void handleExport(format)}
               onRestoreVersion={handleRestoreVersion}
               onAssign={handleAssign}
+              onUpdatePlan={handleUpdatePlan}
               onAddComment={handleAddComment}
               onResolveComment={handleResolveComment}
               onResolveIssue={(issueId, decision, reason) => void handleResolveIssue(issueId, decision, reason)}

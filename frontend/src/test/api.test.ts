@@ -14,6 +14,7 @@ import {
   saveListingDraft,
   submitListingReview,
   updateExecutionInventory,
+  updateListingPlan,
 } from "../api";
 import type { ListingDraft } from "../types";
 
@@ -59,6 +60,9 @@ describe("审核工作台 API 客户端", () => {
       has_risk: true,
       has_missing_fields: false,
       sort: "risk_desc",
+      priority: "urgent",
+      overdue: true,
+      assignment: "mine",
       limit: 20,
       offset: 40,
     });
@@ -70,6 +74,9 @@ describe("审核工作台 API 客户端", () => {
     expect(requestedUrl.searchParams.get("has_risk")).toBe("true");
     expect(requestedUrl.searchParams.get("has_missing_fields")).toBe("false");
     expect(requestedUrl.searchParams.get("sort")).toBe("risk_desc");
+    expect(requestedUrl.searchParams.get("priority")).toBe("urgent");
+    expect(requestedUrl.searchParams.get("overdue")).toBe("true");
+    expect(requestedUrl.searchParams.get("assignment")).toBe("mine");
     expect(requestedUrl.searchParams.get("limit")).toBe("20");
     expect(requestedUrl.searchParams.get("offset")).toBe("40");
   });
@@ -125,6 +132,24 @@ describe("审核工作台 API 客户端", () => {
       editor_name: "运营小王",
       draft: DRAFT,
     });
+  });
+
+  it("保存任务计划使用 plan 子路径并允许显式取消截止", async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response("{}", { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await updateListingPlan("task/one", { priority: "urgent", due_at: "2030-01-01T00:00:00.000Z" });
+    await updateListingPlan("task/one", { due_at: null });
+
+    const firstCall = fetchMock.mock.calls[0] as [string, RequestInit];
+    const secondCall = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(firstCall[0]).toBe("/api/v1/listing-drafts/task%2Fone/plan");
+    expect(firstCall[1].method).toBe("PATCH");
+    expect(JSON.parse(String(firstCall[1].body))).toEqual({
+      priority: "urgent",
+      due_at: "2030-01-01T00:00:00.000Z",
+    });
+    expect(JSON.parse(String(secondCall[1].body))).toEqual({ due_at: null });
   });
 
   it("提交审核结论使用 review 子路径并传递审核意见", async () => {

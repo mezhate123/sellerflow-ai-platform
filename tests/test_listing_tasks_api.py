@@ -5,12 +5,14 @@ import io
 import json
 from collections.abc import AsyncIterator
 from copy import deepcopy
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+import sellerflow.listing.task_store as task_store_module
 from sellerflow.listing.errors import AIProviderRequestError
 from sellerflow.listing.models import (
     DraftAttribute,
@@ -778,6 +780,276 @@ async def test_returned_task_can_be_reopened_revised_and_reviewed_again(
         f"/api/v1/listing-drafts/{task_id}/reopen", json={"reason": "定稿后不能重开"}
     )
     assert approved_reopen.status_code == 409
+
+
+async def test_task_plan_updates_priority_due_and_writes_audit_history(
+    client: httpx.AsyncClient,
+) -> None:
+    """新任务默认普通且无截止; 计划可修改/取消, 并记录可信操作人、旧值和新值."""
+    created = await create_task(client)
+    task_id = created["id"]
+    assert created["priority"] == "normal"
+    assert created["due_at"] is None
+    assert created["is_overdue"] is False
+
+    future = (datetime.now(UTC) + timedelta(days=30)).replace(microsecond=0)
+    planned = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan",
+        json={"priority": "urgent", "due_at": future.isoformat()},
+    )
+    assert planned.status_code == 200
+    detail = planned.json()
+    assert detail["status"] == "needs_review"
+    assert detail["current_version"] == 1
+    assert detail["priority"] == "urgent"
+    assert datetime.fromisoformat(detail["due_at"]) == future
+    assert detail["is_overdue"] is False
+    event = detail["history"][-1]
+    assert event["event_type"] == "plan_updated"
+    assert event["actor"] == "本地审核员"
+    assert event["old_priority"] == "normal"
+    assert event["new_priority"] == "urgent"
+    assert event["old_due_at"] is None
+    assert datetime.fromisoformat(event["new_due_at"]) == future
+    assert "优先级: 普通 → 紧急" in event["comment"]
+
+    moved = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan",
+        json={"due_at": (future + timedelta(hours=2)).isoformat()},
+    )
+    assert moved.status_code == 200
+    assert moved.json()["priority"] == "urgent"
+    assert datetime.fromisoformat(moved.json()["due_at"]) == future + timedelta(hours=2)
+
+    cleared = await client.patch(f"/api/v1/listing-drafts/{task_id}/plan", json={"due_at": None})
+    assert cleared.status_code == 200
+    assert cleared.json()["priority"] == "urgent"
+    assert cleared.json()["due_at"] is None
+    assert cleared.json()["history"][-1]["new_due_at"] is None
+
+    audit = await client.get(
+        "/api/v1/audit-events", params={"event_type": "plan_updated", "limit": 100}
+    )
+    assert audit.status_code == 200
+    plan_audits = audit.json()["items"]
+    assert len(plan_audits) == 3
+    assert plan_audits[0]["summary"] == "调整任务优先级与截止时间"
+    assert "未设置" in plan_audits[0]["detail"]
+
+
+async def test_task_plan_rejects_invalid_values_noop_and_closed_tasks(
+    client: httpx.AsyncClient,
+) -> None:
+    """非法优先级、空计划、无时区/过去截止和已批准任务必须失败且不改变计划."""
+    pending = await create_task(client)
+    task_id = pending["id"]
+    future = (datetime.now(UTC) + timedelta(days=2)).replace(microsecond=0)
+
+    invalid_priority = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan", json={"priority": "critical"}
+    )
+    assert invalid_priority.status_code == 422
+    past = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan",
+        json={"due_at": "2000-01-01T00:00:00+00:00"},
+    )
+    assert past.status_code == 422
+    assert "晚于当前时间" in past.json()["detail"]
+    naive = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan",
+        json={"due_at": "2030-01-01T00:00:00"},
+    )
+    assert naive.status_code == 422
+    empty = await client.patch(f"/api/v1/listing-drafts/{task_id}/plan", json={})
+    assert empty.status_code == 422
+    null_priority = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan", json={"priority": None}
+    )
+    assert null_priority.status_code == 422
+    unchanged = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan", json={"priority": "normal"}
+    )
+    assert unchanged.status_code == 409
+    still_default = await client.get(f"/api/v1/listing-drafts/{task_id}")
+    assert still_default.json()["priority"] == "normal"
+    assert still_default.json()["due_at"] is None
+    assert [item["event_type"] for item in still_default.json()["history"]] == ["created"]
+
+    returned = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/review",
+        json={"action": "return", "reviewer_name": "主管李", "comment": "补充资料"},
+    )
+    assert returned.status_code == 200
+    returned_plan = await client.patch(
+        f"/api/v1/listing-drafts/{task_id}/plan",
+        json={"priority": "high", "due_at": future.isoformat()},
+    )
+    assert returned_plan.status_code == 200
+    assert returned_plan.json()["status"] == "returned"
+    assert returned_plan.json()["priority"] == "high"
+
+    approved_task = await create_task(client)
+    approved = await client.post(
+        f"/api/v1/listing-drafts/{approved_task['id']}/review",
+        json={"action": "approve", "reviewer_name": "主管李"},
+    )
+    assert approved.status_code == 200
+    rejected = await client.patch(
+        f"/api/v1/listing-drafts/{approved_task['id']}/plan",
+        json={"priority": "urgent"},
+    )
+    assert rejected.status_code == 409
+    assert "待审核或已退回" in rejected.json()["detail"]
+
+
+async def test_queue_filters_and_sorts_server_calculated_sla(
+    client: httpx.AsyncClient,
+    task_store: ReviewTaskStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """逾期由服务端 UTC 时间计算, 队列支持优先级/逾期筛选及截止时间优先排序."""
+    now = [datetime(2030, 1, 1, 9, 0, tzinfo=UTC)]
+    monkeypatch.setattr(task_store_module, "_utc_now", lambda: now[0])
+
+    tasks: dict[str, dict[str, Any]] = {}
+    for key, sku in (
+        ("a", "SLA-URGENT"),
+        ("b", "SLA-HIGH"),
+        ("c", "SLA-NORMAL"),
+        ("d", "SLA-LOW"),
+        ("e", "SLA-UNDATED"),
+    ):
+        created_response = await client.post(
+            "/api/v1/listing-drafts", json={**SOURCE_PAYLOAD, "sku": sku}
+        )
+        assert created_response.status_code == 200
+        tasks[key] = created_response.json()
+
+    plans = {
+        "a": ("urgent", datetime(2030, 1, 1, 9, 20, tzinfo=UTC)),
+        "b": ("high", datetime(2030, 1, 1, 9, 10, tzinfo=UTC)),
+        "c": ("normal", datetime(2030, 1, 1, 11, 0, tzinfo=UTC)),
+        "d": ("low", datetime(2030, 1, 1, 9, 15, tzinfo=UTC)),
+        "e": ("urgent", None),
+    }
+    for key, (priority, due_at) in plans.items():
+        payload: dict[str, object] = {"priority": priority}
+        if due_at is not None:
+            payload["due_at"] = due_at.isoformat()
+        response = await client.patch(
+            f"/api/v1/listing-drafts/{tasks[key]['id']}/plan", json=payload
+        )
+        assert response.status_code == 200
+
+    before_due = await client.get(f"/api/v1/listing-drafts/{tasks['a']['id']}")
+    assert before_due.json()["is_overdue"] is False
+    now[0] = datetime(2030, 1, 1, 10, 30, tzinfo=UTC)
+
+    overdue = await client.get(
+        "/api/v1/listing-drafts", params={"status": "needs_review", "overdue": "true"}
+    )
+    assert overdue.status_code == 200
+    assert {item["sku"] for item in overdue.json()["items"]} == {
+        "SLA-URGENT",
+        "SLA-HIGH",
+        "SLA-LOW",
+    }
+    assert all(item["is_overdue"] is True for item in overdue.json()["items"])
+    not_overdue = await client.get(
+        "/api/v1/listing-drafts", params={"status": "needs_review", "overdue": "false"}
+    )
+    assert {item["sku"] for item in not_overdue.json()["items"]} == {
+        "SLA-NORMAL",
+        "SLA-UNDATED",
+    }
+    urgent = await client.get(
+        "/api/v1/listing-drafts", params={"status": "needs_review", "priority": "urgent"}
+    )
+    assert {item["sku"] for item in urgent.json()["items"]} == {
+        "SLA-URGENT",
+        "SLA-UNDATED",
+    }
+
+    by_due = await client.get(
+        "/api/v1/listing-drafts", params={"status": "needs_review", "sort": "due_asc"}
+    )
+    assert [item["sku"] for item in by_due.json()["items"]] == [
+        "SLA-HIGH",
+        "SLA-LOW",
+        "SLA-URGENT",
+        "SLA-NORMAL",
+        "SLA-UNDATED",
+    ]
+    by_priority = await client.get(
+        "/api/v1/listing-drafts",
+        params={"status": "needs_review", "sort": "priority_desc"},
+    )
+    priorities = [item["priority"] for item in by_priority.json()["items"]]
+    assert priorities == ["urgent", "urgent", "high", "normal", "low"]
+
+    detail = await client.get(f"/api/v1/listing-drafts/{tasks['a']['id']}")
+    assert detail.json()["status"] == "needs_review"
+    assert detail.json()["is_overdue"] is True
+
+    returned = await client.post(
+        f"/api/v1/listing-drafts/{tasks['c']['id']}/review",
+        json={"action": "return", "reviewer_name": "主管李", "comment": "资料待补充"},
+    )
+    assert returned.status_code == 200
+    now[0] = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
+    returned_detail = await client.get(f"/api/v1/listing-drafts/{tasks['c']['id']}")
+    assert returned_detail.json()["status"] == "returned"
+    assert returned_detail.json()["is_overdue"] is True
+
+    approved = await client.post(
+        f"/api/v1/listing-drafts/{tasks['a']['id']}/review",
+        json={"action": "approve", "reviewer_name": "主管李"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["is_overdue"] is False
+
+
+async def test_personal_work_counts_and_prioritizes_overdue_and_urgent_tasks(
+    client: httpx.AsyncClient,
+    task_store: ReviewTaskStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """个人待办返回优先级、截止时间与逾期待办数, 并先显示逾期再显示紧急任务."""
+    now = [datetime(2030, 1, 1, 9, 0, tzinfo=UTC)]
+    monkeypatch.setattr(task_store_module, "_utc_now", lambda: now[0])
+    urgent = (await create_task(client))["id"]
+    overdue_low = (await create_task(client))["id"]
+    urgent_undated = (await create_task(client))["id"]
+    for task_id, payload in (
+        (
+            urgent,
+            {"priority": "urgent", "due_at": "2030-01-01T09:20:00+00:00"},
+        ),
+        (
+            overdue_low,
+            {"priority": "low", "due_at": "2030-01-01T09:10:00+00:00"},
+        ),
+        (urgent_undated, {"priority": "urgent", "due_at": None}),
+    ):
+        assert (
+            await client.patch(f"/api/v1/listing-drafts/{task_id}/plan", json=payload)
+        ).status_code == 200
+        task_store.assign_task(task_id, "user-reviewer", "审核员", "管理员")
+
+    now[0] = datetime(2030, 1, 1, 9, 30, tzinfo=UTC)
+    work = task_store.get_personal_work("user-reviewer")
+
+    assert work.overdue_tasks == 2
+    assert work.urgent_tasks == 2
+    # 两个逾期任务在前; 逾期且紧急的任务优先级最高, 其后才是未逾期的 urgent.
+    assert [item.task_id for item in work.assigned_tasks] == [
+        urgent,
+        overdue_low,
+        urgent_undated,
+    ]
+    assert work.assigned_tasks[0].is_overdue is True
+    assert work.assigned_tasks[0].priority.value == "urgent"
+    assert work.assigned_tasks[0].due_at == datetime(2030, 1, 1, 9, 20, tzinfo=UTC)
 
 
 async def test_list_supports_status_filter_and_pagination(client: httpx.AsyncClient) -> None:

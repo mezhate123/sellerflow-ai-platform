@@ -5,6 +5,7 @@ import type {
   ExecutionDetail,
   ExecutionStatus,
   ListingDataSource,
+  ListingTaskPriority,
   ReviewEventType,
   TaskStatus,
   InventoryBatchItem,
@@ -17,6 +18,19 @@ export const DATA_SOURCE_LABELS: Record<ListingDataSource, string> = {
   test: "测试",
   legacy_unclassified: "历史未分类",
 };
+
+/** 审核任务优先级的中文名称, 与后端枚举保持稳定映射. */
+export const PRIORITY_LABELS: Record<ListingTaskPriority, string> = {
+  low: "低",
+  normal: "普通",
+  high: "高",
+  urgent: "紧急",
+};
+
+/** 返回任务优先级的中文名称. */
+export function priorityLabel(priority: ListingTaskPriority): string {
+  return PRIORITY_LABELS[priority];
+}
 
 /** 审核任务状态的中文名称. */
 export const STATUS_LABELS: Record<TaskStatus, string> = {
@@ -79,6 +93,7 @@ export function eventLabel(eventType: ReviewEventType): string {
     reopened: "重新打开修订",
     assigned: "分配负责人",
     unassigned: "取消负责人",
+    plan_updated: "调整任务计划",
   };
   return labels[eventType];
 }

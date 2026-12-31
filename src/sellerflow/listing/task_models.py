@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from sellerflow.listing.models import (
     IssueResolution,
@@ -61,7 +61,18 @@ class ListingTaskStatus(StrEnum):
     RETURNED = "returned"
 
 
-TaskSort = Literal["updated_desc", "updated_asc", "risk_desc", "missing_desc"]
+class ListingTaskPriority(StrEnum):
+    """审核任务计划优先级, 数字顺序只用于统一排序和显示."""
+
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+    URGENT = "urgent"
+
+
+TaskSort = Literal[
+    "updated_desc", "updated_asc", "risk_desc", "missing_desc", "due_asc", "priority_desc"
+]
 TaskAssignmentFilter = Literal["any", "mine", "unassigned"]
 
 
@@ -83,6 +94,8 @@ class ReviewEventType(StrEnum):
     REOPENED = "reopened"
     ASSIGNED = "assigned"
     UNASSIGNED = "unassigned"
+    # 优先级或截止时间变化不产生新草稿版本, 但必须单独保留旧值与新值.
+    PLAN_UPDATED = "plan_updated"
 
 
 class DraftEditRequest(BaseModel):
@@ -137,6 +150,33 @@ class TaskAssignmentRequest(BaseModel):
     reason: str = Field(default="", max_length=500)
 
 
+class TaskPlanUpdateRequest(BaseModel):
+    """调整待审核或已退回任务的优先级与截止时间; 显式提交空 due_at 表示取消截止."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    priority: ListingTaskPriority | None = None
+    due_at: datetime | None = None
+
+    @field_validator("due_at")
+    @classmethod
+    def validate_due_timezone(cls, value: datetime | None) -> datetime | None:
+        """截止时间必须携带时区, 防止无时区输入被服务器或浏览器各自猜测."""
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("截止时间必须包含时区")
+        return value
+
+    @model_validator(mode="after")
+    def validate_requested_changes(self) -> Self:
+        """拒绝空请求或显式空优先级; 截止时间则允许显式 null 用于取消."""
+        fields = self.model_fields_set
+        if "priority" in fields and self.priority is None:
+            raise ValueError("优先级不能为空")
+        if not fields.intersection({"priority", "due_at"}):
+            raise ValueError("至少需要调整优先级或截止时间")
+        return self
+
+
 class TaskCommentCreateRequest(BaseModel):
     """新增跟进备注; 正文中的 @username 由服务端解析为启用账号."""
 
@@ -185,6 +225,9 @@ class PersonalWorkTask(BaseModel):
     sku: str
     product_name: str
     status: ListingTaskStatus
+    priority: ListingTaskPriority
+    due_at: datetime | None
+    is_overdue: bool
     current_version: int
     updated_at: datetime
 
@@ -210,6 +253,8 @@ class PersonalWorkSummary(BaseModel):
         default_factory=list[PersonalWorkMention]
     )
     unassigned_pending_tasks: int
+    overdue_tasks: int
+    urgent_tasks: int
 
 
 class IssueResolutionRequest(BaseModel):
@@ -301,6 +346,10 @@ class ReviewAuditEvent(BaseModel):
     restored_from_version: int | None = None
     assignee_user_id: str | None = None
     assignee_name: str | None = None
+    old_priority: ListingTaskPriority | None = None
+    new_priority: ListingTaskPriority | None = None
+    old_due_at: datetime | None = None
+    new_due_at: datetime | None = None
 
 
 class ListingVersionSummary(BaseModel):
@@ -348,6 +397,10 @@ class ListingTaskSummary(BaseModel):
     assigned_reviewer_name: str | None = None
     assigned_at: datetime | None = None
     status: ListingTaskStatus
+    priority: ListingTaskPriority
+    due_at: datetime | None
+    # 由服务端当前 UTC 时间计算; 已批准任务结束 SLA, 不因历史截止时间继续标记逾期.
+    is_overdue: bool
     generator_model: str
     current_version: int
     missing_fields: list[str]
@@ -372,6 +425,9 @@ class ListingTaskDetail(BaseModel):
     assigned_at: datetime | None = None
     assigned_by: str | None = None
     status: ListingTaskStatus
+    priority: ListingTaskPriority
+    due_at: datetime | None
+    is_overdue: bool
     generator_model: str
     current_version: int
     approved_version: int | None
