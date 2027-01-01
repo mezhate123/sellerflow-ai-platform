@@ -21,6 +21,7 @@ from sellerflow.execution.models import (
     ExecutionAuditEvent,
     ExecutionDetail,
     ExecutionListResponse,
+    ExecutionPlatform,
     ExecutionStatus,
 )
 
@@ -577,16 +578,26 @@ class ExecutionStore:
             events=events,
         )
 
-    def list_executions(self, limit: int, offset: int) -> ExecutionListResponse:
-        """分页返回执行任务, 最近更新的任务排在前面."""
+    def list_executions(
+        self,
+        limit: int,
+        offset: int,
+        platform: ExecutionPlatform | None = None,
+        status: ExecutionStatus | None = None,
+    ) -> ExecutionListResponse:
+        """按可选平台与状态筛选后分页返回执行任务, 最近更新的任务排在前面."""
+        where_sql, params = self._execution_filters(platform, status)
         with self._connection() as connection:
             count_row = connection.execute(
-                "SELECT COUNT(*) AS total FROM platform_executions"
+                # where_sql 只由固定列名常量拼接, 所有值均通过参数绑定传入.
+                f"SELECT COUNT(*) AS total FROM platform_executions{where_sql}",  # noqa: S608
+                params,
             ).fetchone()
             rows = connection.execute(
-                "SELECT id FROM platform_executions "
+                # where_sql 只由固定列名常量拼接, 所有值均通过参数绑定传入.
+                f"SELECT id FROM platform_executions{where_sql} "  # noqa: S608
                 "ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
-                (limit, offset),
+                (*params, limit, offset),
             ).fetchall()
         total = int(count_row["total"]) if count_row is not None else 0
         return ExecutionListResponse(
@@ -595,6 +606,24 @@ class ExecutionStore:
             limit=limit,
             offset=offset,
         )
+
+    @staticmethod
+    def _execution_filters(
+        platform: ExecutionPlatform | None,
+        status: ExecutionStatus | None,
+    ) -> tuple[str, tuple[str, ...]]:
+        """构造参数化筛选条件, 列表与总数查询复用同一条件避免口径漂移."""
+        clauses: list[str] = []
+        params: list[str] = []
+        # 所有用户输入都通过占位符绑定, 不拼接进 SQL 片段.
+        if platform is not None:
+            clauses.append("platform = ?")
+            params.append(platform)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_sql, tuple(params)
 
     @staticmethod
     def _fetch_row(connection: sqlite3.Connection, execution_id: str) -> sqlite3.Row:

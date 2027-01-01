@@ -1,6 +1,6 @@
 # SellerFlow AI 运行手册
 
-本手册对应 2026-12-31 的本地试运行版本，适用于 Windows PowerShell。当前系统只在本机提供内部审核工作台；普通入口只使用内存模拟平台，另可通过显式开发入口连接合法授权的 Shopify 开发测试店，该连接器尚未完成真实店铺联调。
+本手册对应 2026-12-31 的本地试运行版本，适用于 Windows PowerShell。当前系统只在本机提供内部审核工作台；普通入口只使用内存模拟平台，另可通过显式入口启用不连接真实网络的本地 Shopify 协议模拟器，或连接合法授权的 Shopify 开发测试店；真实连接器尚未完成店铺联调。
 
 ## 1. 环境要求
 
@@ -248,11 +248,23 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 - 本地备份目录不是生产备份方案；不要提交包含真实商品、审核人姓名或业务数据的数据库文件。
 - 不要手工修改正在被服务使用的 SQLite 表来绕过审核流程。需要修正内容时创建新任务并保留原历史。
 
-## 6.1 平台执行沙箱与 Shopify 开发测试店验证
+## 6.1 平台执行沙箱与 Shopify 协议入口验证
 
 普通入口 `sellerflow.main:app` 只装配 `sandbox` 模拟平台，不读取 `SHOPIFY_*` 配置。先按下面的 sandbox 路径验证本地执行链路，再在工作台把一条审核任务“通过”，然后打开 `http://127.0.0.1:8000/docs`：
 
-浏览器验证路径：打开 `http://127.0.0.1:5173`，在顶部进入“平台执行中心”，选择已批准草稿并点击“提交到模拟平台”。页面会显示 `SANDBOX · 模拟平台`、外部编号和当前状态；处于可售时可暂停，暂停后可恢复，处于待对账时必须点击“读回平台结果并核账”。下方可查看每次幂等动作和审计时间线。
+浏览器验证路径：打开 `http://127.0.0.1:5173`，在顶部进入“平台执行中心”。普通入口的“提交目标平台”默认选择“模拟平台”，Shopify 选项显示“未启用”且不可选；选择已批准草稿并点击“提交到模拟平台”。页面会显示 `SANDBOX · 模拟平台`、外部编号和当前状态；处于可售时可暂停，暂停后可恢复，处于待对账时必须点击“读回平台结果并核账”。下方可查看每次幂等动作和审计时间线。单份提交的幂等键按平台与草稿隔离，切换平台不会复用另一平台的键；同一平台网络失败后继续重试会复用原键。
+
+能力核对接口为 `GET /api/v1/executions/platforms`，只返回 `sandbox` 与 `shopify` 的 `available` 布尔值，不返回店铺域名、令牌、Secret、URL 或适配器配置。普通入口应看到 `sandbox: true`、`shopify: false`。
+
+执行任务查询支持服务端平台与状态筛选，例如：
+
+```text
+GET /api/v1/executions?platform=shopify&status=reconciling&limit=20&offset=0
+```
+
+`platform` 可选 `sandbox` 或 `shopify`，`status` 可选 `submitting`、`active`、`pausing`、`paused`、`resuming`、`reconciling` 或 `failed`；`total` 是过滤后的总数，`limit` 为 1 至 100，`offset` 为 0 至 10,000。非法平台、状态、空筛选值或越界分页返回 422。普通入口即使没有启用 Shopify 连接器，也可用 `platform=shopify` 查询重启前留下的历史 Shopify 执行；未启用连接器只会阻止新的 Shopify 动作，不影响只读历史查询。页面上的“全部平台”“模拟平台执行记录”“Shopify 执行记录”与状态筛选使用同一接口，“失败”“待对账”“已暂停”“可售”用于快捷定位；每页 20 条并显示过滤后的页码。
+
+页面会在提交前核对全部平台、全部状态的执行记录，核对尚未完成或失败时提交按钮保持锁定；这一步可能发出多次每页 100 条的只读查询，用于在分页和筛选之外仍能阻止重复创建平台任务。单份或批量操作成功后，页面会按当前筛选重新查询；若筛选不再匹配，刚操作的记录会从当前页移出。
 
 批量提交路径：在“批量提交已批准定稿到 sandbox”区域勾选多份草稿。候选列表只显示已批准且没有提交中、可售、暂停、处理或待对账执行任务的草稿；明确失败的旧执行允许重新发起。点击“批量提交到模拟平台”后每五份并发处理，逐项显示等待、提交中、成功或失败。需要中止时点击“停止后续批次”，已发出的当前小批次会全部完成，随后只对失败或未处理项显示“重试/继续未完成”；成功项不会再次调用接口。网络未确认项继续时复用原幂等键，后端明确拒绝后的新尝试会使用新键，待对账项必须先在执行任务列表中人工对账。
 
@@ -271,7 +283,23 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 
 模拟平台商品保存在进程内存，重启后端后外部模拟商品消失；数据库中的执行记录和审计仍保留，此时对账会确认“平台不存在”并把任务标记失败。这是 sandbox 的已知限制。
 
-Shopify 开发测试店只能通过显式入口启用：
+### 本地 Shopify 协议模拟（无需真实 Shopify 凭据）
+
+只验证 Shopify 协议映射、幂等、对账和审计闭环时，使用独立的本地模拟入口：
+
+```powershell
+uv run --frozen uvicorn sellerflow.main:create_shopify_simulator_app --factory --reload
+```
+
+该入口不读取进程环境或 `.env` 中的 `SHOPIFY_*`，也不需要真实店铺、访问令牌、Client ID 或 Client Secret；它仍使用真实 `ShopifyPlatformAdapter` 生成 Admin GraphQL 请求，但传输层只访问当前进程内存，不打开真实网络连接。启动后 `GET /api/v1/executions/platforms` 应返回 `shopify: true`；刷新平台执行中心后，可选择“Shopify 开发测试店”提交已批准草稿，并继续执行暂停、恢复、幂等重放和读回对账。该页签只是复用既有平台标识，在本入口下操作的是本地协议模拟器。入口默认开启认证，新数据库首次启动前需按 README 创建本地账号，例如执行 `uv run python -m sellerflow.auth.cli create-user --username simulator-admin --display-name "模拟管理员" --role admin`，密码由隐藏输入读取。
+
+模拟器只保留商品编号、确定性 handle 和状态，不保存草稿正文、商品原文、审核意见、反馈理由、Cookie 或 Authorization；默认不记录请求。内存商品会在后端重启后清空，此时数据库中的执行记录仍在，对账会按平台不存在处理。响应丢失和顶层 GraphQL 错误只能通过测试中的 Python 模拟器实例注入，不提供 HTTP 故障控制入口。本地入口同时装配 `LocalListingGenerator`，只从受支持的结构化商品字段组装英文审核骨架和可核对依据，不调用 DeepSeek、不读取模型或 Shopify 凭据，也不代表真实模型质量；新建草稿仍须人工审核批准后才能提交模拟器。普通入口和真实开发测试店入口仍按原方式读取 DeepSeek 配置。
+
+该入口不是真实 Shopify 测试店联调，也不证明第三方授权、实际限流或生产能力；不要为了本地演练创建真实店铺或填写真实 Shopify 凭据。
+
+### 真实 Shopify 开发测试店入口
+
+需要连接已取得合法授权的真实开发测试店时，才能使用环境配置入口：
 
 ```powershell
 uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reload
@@ -283,6 +311,8 @@ uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reloa
 - Client Credentials：`SHOPIFY_CLIENT_ID` 与 `SHOPIFY_CLIENT_SECRET`。
 
 `SHOPIFY_SHOP` 只接受裸子域或单层 `*.myshopify.com`；`SHOPIFY_TIMEOUT_SECONDS` 可选，默认 30 秒且只接受 0 到 300 的正数。配置不完整、域名非法或两种授权同时出现时，开发入口会在创建应用时失败。普通入口没有装配 Shopify 适配器时，以 `platform: shopify` 提交会返回固定 503，并且不会创建本地执行任务；进程重启后历史 Shopify 执行仍可只读查询，但新动作同样需要重新启用显式入口。
+
+真实开发测试店入口启动后，`GET /api/v1/executions/platforms` 也应返回 `shopify: true`。刷新平台执行中心后，“Shopify 开发测试店”可作为单份提交目标选择，提交请求会显式携带 `platform: shopify`；页面和接口都不提供凭据查看或配置入口。该选择只用于显式装配的真实开发测试店，不代表已完成真实店铺联调或生产能力。批量提交区域继续固定使用 sandbox。
 
 只能使用已取得合法授权、专门用于联调的 Shopify 开发测试店。访问令牌、Client Secret、Cookie、Authorization、数据库 URL 和完整请求体不得写入命令、终端截图、日志、审计、问题单或提交；验证配置时只检查变量是否已设置，不打印变量值。
 
@@ -362,7 +392,7 @@ uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reloa
 | 停用账号重置成功后仍无法登录 | 重置只恢复密码材料并撤销旧会话，不改变启停状态 | 确认账号是否仍为停用；确需恢复使用由管理员按现有流程重新启用，再使用新密码登录 |
 | 前端显示无法连接后端 | FastAPI 未启动、端口不一致或代理目标错误 | 确认后端健康检查，默认代理到 8000；其他端口设置 `VITE_API_PROXY_TARGET` 后重启前端 |
 | 端口已被占用 | 已有后端或 Vite 实例 | 使用已有实例；或换端口并同步修改代理地址。修改后端端口后要设置前端代理变量 |
-| `platform: shopify` 返回 503 | 启动的是普通 `sellerflow.main:app`，或显式进程未装配对应连接器 | 仅在具备合法授权测试店配置时使用 `create_shopify_dev_app` 工厂启动；否则继续使用 sandbox，不要绕过检查 |
+| `platform: shopify` 返回 503 | 启动的是普通 `sellerflow.main:app`，或显式进程未装配对应连接器 | 先查 `GET /api/v1/executions/platforms` 的布尔结果；仅在具备合法授权测试店配置时使用 `create_shopify_dev_app` 工厂启动，否则继续使用 sandbox，不要绕过检查 |
 | 显式 Shopify 入口启动失败 | `SHOPIFY_SHOP` 缺失/非法、凭据缺失或两种授权方式混用 | 检查 `.env` 或环境变量中的店铺名与授权组合，不打印令牌或 Secret；只保留一种授权方式后重启 |
 | Shopify 执行停在 `reconciling` | 超时、断线、5xx、GraphQL/响应异常或商品标识不一致 | 先调用对账接口读回平台状态，不要再次提交；确认商品不存在前不要用新幂等键重试 |
 | Shopify 返回限流或 GraphQL 配额不足 | 平台 429、`Retry-After` 冷却中，或进程内预算尚未恢复 | 等待冷却和配额恢复后再发起人工动作；不要通过自动重试、重启或并发请求绕过，也不要重复提交未确认的写入 |

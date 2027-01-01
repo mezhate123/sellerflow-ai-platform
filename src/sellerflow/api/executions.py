@@ -17,6 +17,9 @@ from sellerflow.execution.models import (
     ExecutionActionRequest,
     ExecutionDetail,
     ExecutionListResponse,
+    ExecutionPlatform,
+    ExecutionPlatformListResponse,
+    ExecutionStatus,
     InventoryBatchRequest,
     InventoryBatchResponse,
     InventoryUpdateRequest,
@@ -24,6 +27,9 @@ from sellerflow.execution.models import (
     SubmitListingRequest,
 )
 from sellerflow.execution.service import PlatformExecutionService
+
+# 限制分页偏移可避免超出 SQLite 整数范围引发 500, 同时与趋势查询的越界语义保持一致.
+MAX_EXECUTION_LIST_OFFSET = 10_000
 
 
 def create_execution_router(service: PlatformExecutionService, access: AccessControl) -> APIRouter:
@@ -66,11 +72,31 @@ def create_execution_router(service: PlatformExecutionService, access: AccessCon
     def list_executions(
         user: Annotated[User, Depends(access.require(Permission.EXECUTION_READ))],
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
-        offset: Annotated[int, Query(ge=0)] = 0,
+        offset: Annotated[int, Query(ge=0, le=MAX_EXECUTION_LIST_OFFSET)] = 0,
+        platform: Annotated[ExecutionPlatform | None, Query()] = None,
+        execution_status: Annotated[ExecutionStatus | None, Query(alias="status")] = None,
     ) -> ExecutionListResponse:
-        """按最近更新时间返回执行任务, 包含外部编号、状态、动作和审计事件."""
+        """按平台与状态筛选后分页返回执行任务, total 为过滤后的总数."""
         del user
-        return service.list_executions(limit=limit, offset=offset)
+        return service.list_executions(
+            limit=limit,
+            offset=offset,
+            platform=platform,
+            status=execution_status,
+        )
+
+    # 平台能力路径必须位于动态 execution_id 路由之前, 否则会被当成任务编号捕获.
+    @router.get(
+        "/platforms",
+        response_model=ExecutionPlatformListResponse,
+        summary="查询当前进程可用的平台连接器",
+    )
+    def list_platform_capabilities(
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_READ))],
+    ) -> ExecutionPlatformListResponse:
+        """只返回平台标识与是否可用; 未认证返回 401, 不暴露任何凭据或配置."""
+        del user
+        return service.platform_capabilities()
 
     @router.get("/{execution_id}", response_model=ExecutionDetail, summary="查看平台执行任务详情")
     def get_execution(

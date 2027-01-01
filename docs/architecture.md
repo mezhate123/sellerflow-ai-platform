@@ -14,7 +14,7 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - 审核任务优先级、可选截止时间、服务端 UTC 逾期 SLA、队列筛选排序与个人工作台风险汇总；
 - 审核 SLA 站内到期提醒、逾期提醒、逾期升级提醒和接收人幂等已读；
-- 平台执行适配器协议、内存 `sandbox`、幂等与对账底座，以及仅供显式开发入口启用的 Shopify Admin GraphQL 测试店连接器；该连接器尚未完成真实授权测试店联调；
+- 平台执行适配器协议、内存 `sandbox`、幂等与对账底座，以及仅供显式开发入口启用的本地 Shopify Admin GraphQL 协议模拟器和真实开发测试店连接器；真实连接器尚未完成授权测试店联调；
 - React + TypeScript 运营审核工作台；
 - 后端 220 个测试通过且 2 项 PostgreSQL 集成测试按配置跳过、前端 114 个测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
@@ -36,6 +36,7 @@ flowchart LR
     API -->|事实、草稿、检查报告| DB[(SQLite 本地数据库)]
     API -->|任务详情、审核结果| Frontend
     Platform[Amazon 等生产平台] -. 尚未接入 .-> API
+    ShopifySim[本地 Shopify 协议模拟器] -. 仅显式模拟入口, 无真实网络 .-> API
     ShopifyDev[授权 Shopify 开发测试店] -. 仅显式开发入口 .-> API
     ERP[ERP/仓库/广告系统] -. 后续尚未接入 .-> API
 ```
@@ -48,12 +49,12 @@ flowchart LR
 
 | 位置 | 职责 |
 | --- | --- |
-| `main.py` | 创建 FastAPI 应用并注入模型、存储和平台适配器；普通 `app` 只装配 sandbox，显式 `create_shopify_dev_app()` 才创建 Shopify 开发测试店连接器 |
+| `main.py` | 创建 FastAPI 应用并注入模型、存储和平台适配器；普通 `app` 只装配 sandbox，显式 `create_shopify_simulator_app()` 创建本地 Shopify 协议模拟器，`create_shopify_dev_app()` 创建真实开发测试店连接器 |
 | `observability.py` | 为每个请求校验或生成 `X-Request-ID`、输出固定白名单字段的 JSON 访问日志，并在 500 响应中复用已验证编号 |
 | `api/listing_drafts.py` | 提供草稿生成、任务查询、人工修改、审核结论、问题处理和试用反馈等 HTTP 入口，并把业务异常映射为 404/409/422/502/503 |
 | `listing/models.py` | 定义商品输入、事实、依据引用、草稿、检查结果和生成响应模型 |
 | `listing/prompts.py` | 构造发给模型的系统提示与商品数据，要求只提取原文事实、输出固定 JSON 并避免无依据宣传 |
-| `listing/provider.py` | 封装 DeepSeek `/chat/completions` 调用、JSON 模式、响应解析和模型错误转换 |
+| `listing/provider.py` | 封装 DeepSeek `/chat/completions` 调用、JSON 模式、响应解析和模型错误转换；另提供不读凭据、不访问网络的 `LocalListingGenerator` 供本地协议模拟闭环使用 |
 | `listing/review.py` | 核对 evidence 是否存在于原文、文案是否只引用已提取事实，并执行缺失字段和风险表达规则 |
 | `listing/service.py` | 串联模型生成、原文依据核对和确定性检查，模型结果不能绕过本地校验 |
 | `listing/task_models.py` | 定义审核任务状态、优先级、计划更新请求、人工修改请求、审核请求、摘要、详情和操作事件模型 |
@@ -70,9 +71,10 @@ flowchart LR
 | `execution/models.py` | 定义执行状态、动作、审计事件、适配器回执和接口请求响应 |
 | `execution/sandbox.py` | 定义平台适配器协议和白名单载荷入口，并实现不连接真实店铺的内存模拟平台 |
 | `execution/shopify.py` | 实现显式启用的 Shopify Admin GraphQL 开发测试店适配器，负责固定域名校验、白名单映射、错误分类、商品状态读回与凭据隔离 |
+| `execution/shopify_simulator.py` | 为真实 Shopify 适配器提供进程内 Admin GraphQL 传输层、合成配置、隔离的故障注入和最小商品状态存储；不读取 `SHOPIFY_*`，也不访问真实网络 |
 | `execution/store.py` | 保存执行任务、唯一幂等动作和不可变审计事件，根据状态与动作历史计算明确失败的可重试类型 |
 | `execution/service.py` | 审核门禁、按平台路由适配器、先写意图后调用、失败分类、暂停恢复、未知结果对账与明确失败动作的受控重试 |
-| `api/executions.py` | 提供提交、列表、详情、暂停、恢复、对账和重试 HTTP 接口 |
+| `api/executions.py` | 提供提交、列表、平台能力查询、详情、暂停、恢复、对账和重试 HTTP 接口 |
 | `inventory_sync/models.py`、`inventory_sync/source.py` | 定义库存源条目、同步运行与逐项结果模型，以及可替换库存源适配器协议；当前不包含真实 ERP/仓库连接器 |
 | `inventory_sync/store.py` | 使用统一数据库连接保存同步运行、逐项结果和不可变事件，执行幂等校验与原子状态收口 |
 | `inventory_sync/service.py` | 编排持久化意图、快照拉取、逐项隔离并复用现有库存规则；未注入适配器时拒绝执行 |
@@ -111,7 +113,7 @@ flowchart LR
 | `components/NewTaskDialog.tsx` | 新建审核任务表单，支持填入样例和生成中状态 |
 | `components/ReviewWorkspace.tsx` | 原文与事实依据、可编辑英文草稿、检查报告、人工审核面板和操作历史 |
 | `components/StatusBadge.tsx` | 待审核、已通过、已退回状态徽标 |
-| `components/ExecutionCenter.tsx` | 平台执行中心: 单份或批量提交已批准草稿、暂停/恢复/对账、明确失败动作的受控重试、状态与失败原因、幂等动作和审计时间线 |
+| `components/ExecutionCenter.tsx` | 平台执行中心: 按后端能力为单份提交选择 sandbox 或已启用的 Shopify 开发测试店，支持服务端筛选分页、异常快捷定位、全量防重复核对、批量 sandbox 提交、暂停/恢复/对账、受控重试和审计时间线 |
 | `components/BatchSandboxSubmitPanel.tsx` | 批量 sandbox 提交: 多选无有效执行的定稿、五份小批次并发、逐项状态、批次边界停止和仅继续失败/未处理项 |
 | `batchExecution.ts` | 批量提交纯规则: 候选过滤、独立幂等键、结果分类、进度统计和可继续项判定 |
 | `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
@@ -269,9 +271,15 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 
 任务谱系复用 `listing_task_events.details_json`，不新增数据库迁移：创建事件记录 `revision_of_task_id`、派生时来源任务的 `revision_of_version`、`revision_kind`（`source_update` 或 `approved_final`）、`changed_fields` 和 `comment`。详情接口把上述字段映射进事件；前端在派生任务顶部展示来源任务摘要与跳转入口。前端在模型生成期间禁用提交按钮以减少重复点击，但接口未引入幂等键，重复提交仍会各自创建独立派生任务，操作时只应点击一次。
 
-### 6.15 Shopify 开发测试店连接器
+### 6.15 Shopify 协议入口：本地模拟与开发测试店
 
-普通入口 `sellerflow.main:app` 不读取任何 `SHOPIFY_*` 配置，只装配 `sandbox`。需要受控联调时，调用方必须显式注入适配器，或通过 `sellerflow.main:create_shopify_dev_app()` 启动开发入口；配置缺失、域名非法或同时提供直连令牌与 Client Credentials 凭据时在应用创建阶段失败。请求 `platform=shopify` 但进程未装配该连接器时返回固定 503，且在写入本地执行意图前终止，不留下虚假执行任务。
+普通入口 `sellerflow.main:app` 不读取任何 `SHOPIFY_*` 配置，只装配 `sandbox`。需要无真实店铺凭据地演练 Shopify 执行闭环时，通过 `sellerflow.main:create_shopify_simulator_app()` 显式启动本地协议模拟器：它使用完全合成的店铺、占位令牌和固定 Admin GraphQL `2026-10` 端点，不读取进程环境中的 `SHOPIFY_*`，并把真实 `ShopifyPlatformAdapter` 的传输层替换为进程内存模拟器；同时注入不读取模型配置、不访问网络的 `LocalListingGenerator`，从受支持的结构化商品字段构造英文审核骨架和可逐字核对的依据，使用户无需 DeepSeek 凭据也能跑通任务创建、人工批准、提交、暂停、恢复和对账。该生成器不代表真实模型质量，草稿仍必须通过统一依据核验和人工审核门禁。需要受控真实联调时，才通过 `create_shopify_dev_app()` 启动开发入口；配置缺失、域名非法或同时提供直连令牌与 Client Credentials 凭据时在应用创建阶段失败。请求 `platform=shopify` 但进程未装配任一适配器时返回固定 503，且在写入本地执行意图前终止，不留下虚假执行任务。
+
+`GET /api/v1/executions/platforms` 需要 `execution:read` 权限，只返回 `sandbox` 与 `shopify` 的平台标识和 `available` 布尔值：`sandbox` 始终可用，`shopify` 仅在当前进程显式注入适配器时为 `true`。响应不包含店铺域名、令牌、Client Secret、URL、适配器类型或配置细节。前端单份提交默认选择 `sandbox`，仅把能力接口报告为可用的平台列为可选；普通入口中的 Shopify 选项显示“未启用”并禁用，页面不提供任何凭据配置输入。单份提交的幂等键按“平台 + 草稿”隔离，切换平台不会复用另一平台的键；同一平台网络失败后继续重试则保留原键。批量提交面板仍固定为 sandbox。
+
+`GET /api/v1/executions` 需要 `execution:read` 权限，支持可选的 `platform=sandbox|shopify`、`status=submitting|active|pausing|paused|resuming|reconciling|failed`、`limit`（1 至 100，默认 20）与 `offset`（0 至 10,000，默认 0）。平台和状态通过参数绑定过滤，列表与 `COUNT(*)` 复用同一条件，因此 `total` 始终是过滤后的总数；结果按 `updated_at` 与编号倒序排列。未知平台或状态、空筛选值和越界分页统一返回 422。分页偏移设置上限可避免超大整数进入 SQLite 后触发未预期错误，同时限制无界偏移扫描。历史 Shopify 执行只依赖数据库记录，连接器当前是否启用不影响只读查询；未启用的连接器只阻止新的 Shopify 动作。
+
+平台执行中心每页请求 20 条服务端筛选结果，提供平台、状态、失败、待对账、已暂停和可售快捷定位，并展示过滤后的总数与页码。请求序号会丢弃较晚返回的旧筛选响应；数据库为空与当前筛选无结果使用不同文案。为避免分页或筛选掩盖已有执行，页面在允许单份或批量提交前会循环读取全部平台、全部状态的执行目录，并检查空页、观察到的总数、无新增和无进展；目录无法完整核对时保持提交锁定。单份、批量、暂停、恢复、对账、重试和库存动作成功后，页面先合并本次操作响应，再刷新当前筛选页与全量目录；服务端记录更新时间不旧于本地操作结果时才清除待合并项，防止较慢的旧响应把界面状态回滚。
 
 适配器只接受 `ApprovedListingPayload` 白名单：SKU、标题、卖点、描述、搜索词和结构化属性。商品原文、事实与 evidence、`source_fields`、审核意见、反馈理由、内部任务信息、Cookie、Authorization 和数据库 URL 都不会发往 Shopify。创建商品时使用确定性 handle `sellerflow-{execution_id}`，将白名单中的标题、转义后的描述 HTML 和状态发送到固定 HTTPS 端点；SKU、搜索词和属性写入单个 JSON metafield。暂停和恢复映射为商品 `DRAFT` 与 `ACTIVE` 状态更新；`ACTIVE` 只代表 Shopify 商品状态，不代表已发布到全部销售渠道。
 
@@ -280,6 +288,8 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 适配器只在当前进程内维护 Shopify GraphQL 配额预算，从 `extensions.cost.throttleStatus` 读取官方最大值、当前值和恢复速率，并按已观察到的最高实际或请求成本在出站前保守预扣，同时防止并发乱序响应中的旧快照覆盖新余额。429/503 响应携带的 `Retry-After` 支持秒数与 HTTP 日期，冷却时间最长 300 秒；冷却中或预算不足时返回固定明确拒绝，不自动重试，也不把外部等待值写入响应、CSV、审计或日志。该预算不是多实例共享的全局限流器。
 
 第三方错误正文不会进入异常详情、响应或审计；审计只记录固定业务文案和确认后的外部编号。由于尚未使用合法授权的真实 Shopify 测试店完成网络联调，该连接器只通过 `httpx.MockTransport` 验证协议、失败分类、脱敏和对账，不代表生产能力。
+
+本地协议模拟器只实现平台执行当前使用的四个 GraphQL 操作：`productCreate`、`productUpdate`、`productByIdentifier` 和 `SellerFlowProductById`。它只保存商品编号、确定性 handle 和状态，不保存标题、描述、metafield 正文或请求头；默认也不保留请求对象。响应丢失与顶层 GraphQL 错误只能由 Python 对象显式注入，不暴露 HTTP 控制接口，用于验证未知结果进入 `reconciling` 后按 handle 或外部编号读回对账、且不重复发送写命令。模拟店铺仅存在于当前进程内存，重启即清空；合成令牌和域名不会出现在接口响应、CSV、审计或日志中。模拟器证明协议、状态机、幂等、对账和脱敏，不代表真实 Shopify 授权、限流或网络联调；只有本地模拟入口注入 `LocalListingGenerator`，普通入口与真实开发测试店入口仍使用 DeepSeek 模型配置。
 
 ### 6.16 库存源同步运行闭环
 
@@ -329,7 +339,9 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 | `GET /api/v1/review-sla/notifications` | 200，按稳定顺序分页返回当前用户自己的提醒及全局未读数 | 401 未认证；422 `unread_only/limit/offset` 无效 |
 | `POST /api/v1/review-sla/notifications/{notification_id}/read` | 200，接收人幂等标记已读并返回提醒记录 | 401 未认证；403 角色权限不足或 CSRF 无效；404 提醒不存在或不属于当前用户 |
 | `POST /api/v1/executions/listings` | 200，提交后的执行任务；`platform` 支持 `sandbox` 和 `shopify`，默认 `sandbox` | 404 审核任务不存在；409 未批准、幂等键冲突或跨平台复用；422 请求无效；503 目标平台连接器未配置 |
-| `GET /api/v1/executions`、`GET /api/v1/executions/{id}` | 200，执行列表或详情 | 404 执行任务不存在 |
+| `GET /api/v1/executions` | 200，按可选平台与状态筛选后的执行分页列表，`total` 为过滤后总数 | 401 未认证；403 缺少 `execution:read`；422 平台、状态、分页参数无效 |
+| `GET /api/v1/executions/{id}` | 200，执行详情 | 404 执行任务不存在 |
+| `GET /api/v1/executions/platforms` | 200，仅返回 sandbox 与 shopify 的平台标识和当前可用状态 | 401 未认证；403 缺少 `execution:read` |
 | `POST /api/v1/executions/{id}/pause`、`/resume`、`/reconcile` | 200，更新后的执行状态、动作和审计事件 | 404；409 当前状态不允许或幂等键冲突 |
 | `POST /api/v1/executions/{id}/retry` | 200，追加新动作、原因和审计后的执行详情 | 404；409 没有明确失败动作、已有替代执行或幂等键冲突；422 请求或原因无效 |
 | `POST /api/v1/executions/{id}/inventory` | 200，更新库存并按规则暂停或恢复 | 404；409 中间状态或幂等键冲突；422 数量无效 |
@@ -354,13 +366,14 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 - 库存同步接口校验来源和幂等键字符边界，启用认证时覆盖客户端操作人；适配器异常与规则执行异常只写入固定中文失败说明，不持久化原始异常、凭据或完整快照。统一审计只展示同步事件固定摘要，不暴露来源标识或幂等键。
 - 库存规则预演只读取脱敏执行快照并返回固定枚举、编号和中文说明，不保存请求体或逐项输入。未知字段在 422 中既不回显字段名也不回显字段值，避免把误填的数据库 URL、Authorization 或密钥带入响应。
 - SQLite 只适用于单机试运行，不提供生产级并发、备份和审计留存保证。
-- 审核通过只形成内部定稿，不会自动提交平台。普通入口只装配内存模拟平台；Shopify 开发测试店连接器只能由显式开发入口或依赖注入启用，尚未完成真实测试店联调，不属于生产能力。
-- Shopify 开发测试店配置只由显式入口从 `SHOPIFY_*` 环境变量或本地 `.env` 读取。访问令牌和 Client Secret 使用进程内秘密值保存，不写入数据库、响应、CSV、审计或日志；外部请求只携带已批准草稿白名单。
+- 审核通过只形成内部定稿，不会自动提交平台。普通入口只装配内存模拟平台；本地 Shopify 协议模拟器与真实开发测试店连接器都只能由显式入口或依赖注入启用，后者尚未完成真实测试店联调，两者都不属于生产能力。
+- Shopify 开发测试店配置只由显式入口从 `SHOPIFY_*` 环境变量或本地 `.env` 读取。访问令牌和 Client Secret 使用进程内秘密值保存，不写入数据库、能力接口响应、CSV、审计或日志；能力接口仅返回平台标识和布尔值，外部请求只携带已批准草稿白名单。
+- 本地 Shopify 协议模拟器使用固定合成配置且不打开真实网络连接，必须显式调用独立应用工厂才会装配；它不把占位令牌、域名、请求正文或故障控制暴露给接口、CSV、审计或日志。
 - 平台超时、断线或响应不一致时进入 `reconciling`，必须显式读回对账，不会自动重试外部写入；401 只在后续人工动作时重新获取 Client Credentials 令牌，429/配额不足也只在冷却或预算恢复后由新动作重新发起。
 
 ## 9. 后续演进点
 
 - **M1 继续完善**：根据真实试用中记录的误报、有效问题和漏报逐条调整完整性及合规规则；类目规则必须有目标平台官方要求和真实样本支撑，再用新样本回归。
 - **M1-10 生产硬化**：已接入本机 PostgreSQL 与数据迁移；仍需版本化 DDL 迁移、连接池、自动备份恢复、多租户、HTTPS 和部署。
-- **M2 平台执行**：已建立适配器协议、模拟平台、执行状态、幂等命令、对账与审计，并提供显式 Shopify 开发测试店连接器；仍需合法测试店真实联调、生产平台授权与发布范围控制、前端平台选择和限流监控等生产化能力。
+- **M2 平台执行**：已建立适配器协议、模拟平台、执行状态、幂等命令、对账与审计，并提供显式本地 Shopify 协议模拟器、真实开发测试店连接器、能力查询和前端平台选择；仍需合法测试店真实联调、生产平台授权与发布范围控制、限流监控和生产部署能力。
 - **M3 自动上下架**：已在 sandbox 实现库存为 0 自动暂停、补货仅恢复规则暂停商品、人工暂停保护，并具备库存源适配器协议、同步运行持久化、幂等重放、逐项隔离、统一审计和候选规则只读批量预演；默认未配置适配器时返回 503。M3-05 仍未完成，真实 ERP/仓库连接器、账号授权、生产规则配置和真实平台自动执行均待后续提供资料并实现。

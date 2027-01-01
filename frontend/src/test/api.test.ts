@@ -8,6 +8,8 @@ import {
   exportApprovedListings,
   getErrorMessage,
   getListingTask,
+  listExecutions,
+  listExecutionPlatforms,
   listListingTasks,
   loginSession,
   pauseExecution,
@@ -15,6 +17,7 @@ import {
   resetAuthUserPassword,
   retryExecution,
   saveListingDraft,
+  submitListingToPlatform,
   submitListingReview,
   updateExecutionInventory,
   updateListingPlan,
@@ -291,6 +294,74 @@ describe("审核工作台 API 客户端", () => {
       idempotency_key: "stock-zero",
       actor: "ERP同步",
     });
+  });
+
+  it("查询平台能力并默认提交 sandbox，也可显式提交 shopify", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        items: [
+          { platform: "sandbox", available: true },
+          { platform: "shopify", available: true },
+        ],
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const capabilities = await listExecutionPlatforms();
+    await submitListingToPlatform("task-1", "submit-default-key", "运营小王");
+    await submitListingToPlatform("task-1", "submit-shopify-key", "运营小王", "shopify");
+
+    expect(capabilities.items).toEqual([
+      { platform: "sandbox", available: true },
+      { platform: "shopify", available: true },
+    ]);
+    const capabilityCall = fetchMock.mock.calls[0] as [string, RequestInit];
+    const sandboxCall = fetchMock.mock.calls[1] as [string, RequestInit];
+    const shopifyCall = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(capabilityCall[0]).toBe("/api/v1/executions/platforms");
+    expect(sandboxCall[0]).toBe("/api/v1/executions/listings");
+    expect(sandboxCall[1].method).toBe("POST");
+    expect(JSON.parse(String(sandboxCall[1].body))).toEqual({
+      listing_task_id: "task-1",
+      platform: "sandbox",
+      idempotency_key: "submit-default-key",
+      actor: "运营小王",
+    });
+    expect(JSON.parse(String(shopifyCall[1].body))).toEqual({
+      listing_task_id: "task-1",
+      platform: "shopify",
+      idempotency_key: "submit-shopify-key",
+      actor: "运营小王",
+    });
+  });
+
+  it("执行任务列表支持筛选分页并兼容旧的位置参数调用", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ items: [], total: 0, limit: 20, offset: 0 }), { status: 200 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await listExecutions({ limit: 20, offset: 40, platform: "shopify", status: "reconciling" });
+    await listExecutions(100, 100);
+    await listExecutions({ platform: "sandbox" });
+
+    const filteredUrl = new URL(String(fetchMock.mock.calls[0]?.[0]), "http://localhost");
+    expect(filteredUrl.pathname).toBe("/api/v1/executions");
+    expect(filteredUrl.searchParams.get("limit")).toBe("20");
+    expect(filteredUrl.searchParams.get("offset")).toBe("40");
+    expect(filteredUrl.searchParams.get("platform")).toBe("shopify");
+    expect(filteredUrl.searchParams.get("status")).toBe("reconciling");
+
+    const legacyUrl = new URL(String(fetchMock.mock.calls[1]?.[0]), "http://localhost");
+    expect(legacyUrl.searchParams.get("limit")).toBe("100");
+    expect(legacyUrl.searchParams.get("offset")).toBe("100");
+    expect(legacyUrl.searchParams.has("platform")).toBe(false);
+    expect(legacyUrl.searchParams.has("status")).toBe(false);
+
+    const unselectedUrl = new URL(String(fetchMock.mock.calls[2]?.[0]), "http://localhost");
+    expect(unselectedUrl.searchParams.get("platform")).toBe("sandbox");
+    expect(unselectedUrl.searchParams.has("status")).toBe(false);
   });
 
   it("批量库存接口提交 SKU 清单、批次幂等键与操作人", async () => {

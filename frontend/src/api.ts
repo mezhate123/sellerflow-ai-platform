@@ -11,6 +11,9 @@ import type {
   ExecutionActionRequest,
   ExecutionDetail,
   ExecutionListResponse,
+  ExecutionPlatform,
+  ExecutionPlatformListResponse,
+  ExecutionStatus,
   InventoryBatchItem,
   InventoryBatchResponse,
   InventoryRuleHistory,
@@ -400,21 +403,59 @@ export function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "操作失败, 请稍后重试";
 }
 
-/** 查询平台执行任务列表, 当前均为受控 sandbox 执行记录. */
-export function listExecutions(limit = 50, offset = 0): Promise<ExecutionListResponse> {
-  const search = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+/** 执行任务列表的可选筛选与分页条件; 省略筛选时不向后端发送空参数. */
+export interface ExecutionListOptions {
+  limit?: number;
+  offset?: number;
+  platform?: ExecutionPlatform;
+  status?: ExecutionStatus;
+}
+
+/** 查询平台执行任务列表, 同时兼容旧的 limit/offset 位置参数调用. */
+export function listExecutions(limit?: number, offset?: number): Promise<ExecutionListResponse>;
+export function listExecutions(options?: ExecutionListOptions): Promise<ExecutionListResponse>;
+export function listExecutions(
+  limitOrOptions: number | ExecutionListOptions = 50,
+  offset = 0,
+): Promise<ExecutionListResponse> {
+  let limit = 50;
+  let pageOffset = 0;
+  let platform: ExecutionPlatform | undefined;
+  let status: ExecutionStatus | undefined;
+  if (typeof limitOrOptions === "number") {
+    limit = limitOrOptions;
+    pageOffset = offset;
+  } else {
+    limit = limitOrOptions.limit ?? 50;
+    pageOffset = limitOrOptions.offset ?? 0;
+    platform = limitOrOptions.platform;
+    status = limitOrOptions.status;
+  }
+  const search = new URLSearchParams({ limit: String(limit), offset: String(pageOffset) });
+  if (platform) {
+    search.set("platform", platform);
+  }
+  if (status) {
+    search.set("status", status);
+  }
   return request<ExecutionListResponse>(`/api/v1/executions?${search.toString()}`);
 }
 
-/** 将已批准草稿提交到模拟平台, 幂等键用于安全重试. */
+/** 查询当前进程已装配的平台能力, 仅返回平台标识和是否可用. */
+export function listExecutionPlatforms(): Promise<ExecutionPlatformListResponse> {
+  return request<ExecutionPlatformListResponse>("/api/v1/executions/platforms");
+}
+
+/** 将已批准草稿提交到指定平台, 幂等键用于安全重试; 默认保持 sandbox 兼容. */
 export function submitListingToPlatform(
   listingTaskId: string,
   idempotencyKey: string,
   actor: string,
+  platform: ExecutionPlatform = "sandbox",
 ): Promise<ExecutionDetail> {
   const body: SubmitListingRequest = {
     listing_task_id: listingTaskId,
-    platform: "sandbox",
+    platform,
     idempotency_key: idempotencyKey,
     actor,
   };
