@@ -24,6 +24,8 @@ from sellerflow.execution.models import (
     InventoryBatchResponse,
     InventoryUpdateRequest,
     RetryExecutionRequest,
+    SeasonalScheduleApplyRequest,
+    SeasonalScheduleResponse,
     SubmitListingRequest,
 )
 from sellerflow.execution.service import PlatformExecutionService
@@ -67,6 +69,19 @@ def create_execution_router(service: PlatformExecutionService, access: AccessCon
         """按 SKU 清单逐项评估; 未知或归属不唯一的 SKU 跳过并返回原因."""
         trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
         return await service.batch_update_inventory(trusted_request)
+
+    @router.post(
+        "/seasonal/apply",
+        response_model=SeasonalScheduleResponse,
+        summary="手动应用季节性暂停或恢复窗口",
+    )
+    async def apply_seasonal_schedule(
+        request: SeasonalScheduleApplyRequest,
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_WRITE))],
+    ) -> SeasonalScheduleResponse:
+        """按 UTC 阶段逐项处理; 不启动后台调度器, 缺失任务和单项失败不阻断整批."""
+        trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
+        return await service.apply_seasonal_schedule(trusted_request)
 
     @router.get("", response_model=ExecutionListResponse, summary="查询平台执行任务列表")
     def list_executions(

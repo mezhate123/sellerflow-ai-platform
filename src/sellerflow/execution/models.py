@@ -1,10 +1,11 @@
-"""平台执行命令、状态、动作、审计事件和接口响应模型."""
+"""平台执行命令、状态、动作、审计事件、季节计划和接口响应模型."""
 
-from datetime import datetime
+import re
+from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ExecutionPlatform = Literal["sandbox", "shopify"]
 
@@ -37,6 +38,25 @@ class ExecutionActionStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     UNKNOWN = "unknown"
+
+
+class SeasonalSchedulePhase(StrEnum):
+    """服务端当前 UTC 时间相对季节计划窗口所处阶段."""
+
+    BEFORE_START = "before_start"
+    IN_PAUSE = "in_pause"
+    AFTER_END = "after_end"
+
+
+class SeasonalScheduleDecision(StrEnum):
+    """季节计划对单条执行任务的确定性处理结论."""
+
+    PAUSED = "paused"
+    RESUMED = "resumed"
+    UNCHANGED = "unchanged"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+    RECONCILING = "reconciling"
 
 
 class SubmitListingRequest(BaseModel):
@@ -133,6 +153,65 @@ class InventoryBatchResponse(BaseModel):
 
     actor: str
     results: list[InventoryBatchResult]
+
+
+class SeasonalScheduleApplyRequest(BaseModel):
+    """手动应用一个季节暂停/恢复窗口到指定执行任务."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    schedule_key: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._:-]+$")
+    starts_at: datetime
+    ends_at: datetime
+    execution_ids: list[str] = Field(min_length=1, max_length=100)
+    actor: str = Field(min_length=1, max_length=100)
+
+    @field_validator("starts_at", "ends_at")
+    @classmethod
+    def validate_schedule_timezone(cls, value: datetime) -> datetime:
+        """窗口时间必须带时区并统一为 UTC, 避免主机时区改变暂停边界."""
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("季节计划时间必须包含时区")
+        return value.astimezone(UTC)
+
+    @field_validator("execution_ids")
+    @classmethod
+    def validate_execution_ids(cls, value: list[str]) -> list[str]:
+        """执行编号仅接受安全字符且不得重复, 防止审计记录被注入或重复处理."""
+        pattern = r"^[A-Za-z0-9._:-]{1,100}$"
+        normalized = [item.strip() for item in value]
+        if any(not item or re.fullmatch(pattern, item) is None for item in normalized):
+            raise ValueError("执行编号只能包含 1 至 100 位字母、数字及 ._:-")
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("季节计划不能包含重复执行编号")
+        return normalized
+
+    @model_validator(mode="after")
+    def validate_schedule_window(self) -> Self:
+        """暂停窗口必须严格递增, 空窗口会被拒绝而不是按边界随意归类."""
+        if self.starts_at >= self.ends_at:
+            raise ValueError("季节计划结束时间必须晚于开始时间")
+        return self
+
+
+class SeasonalScheduleResult(BaseModel):
+    """一条执行任务在季节计划中的应用结论."""
+
+    execution_id: str
+    execution_status: ExecutionStatus | None = None
+    decision: SeasonalScheduleDecision
+    message: str
+
+
+class SeasonalScheduleResponse(BaseModel):
+    """一次季节计划应用的当前阶段与逐项安全结果."""
+
+    schedule_key: str
+    phase: SeasonalSchedulePhase
+    starts_at: datetime
+    ends_at: datetime
+    actor: str
+    results: list[SeasonalScheduleResult]
 
 
 class ExecutionAuditEvent(BaseModel):
