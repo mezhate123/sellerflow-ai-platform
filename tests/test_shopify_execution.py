@@ -489,6 +489,80 @@ async def test_default_platform_is_sandbox_and_shopify_routing_is_isolated(
     assert cross_platform_conflict.json()["detail"] == "提交幂等键已用于其他平台"
 
 
+async def test_platform_capabilities_default_to_sandbox_only(tmp_path: Path) -> None:
+    """普通入口不读取 Shopify 配置, 能力接口只能报告 sandbox 可用."""
+    app = build_app(tmp_path)
+
+    response = await request(app, "GET", "/api/v1/executions/platforms")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "items": [
+            {"platform": "sandbox", "available": True},
+            {"platform": "shopify", "available": False},
+        ]
+    }
+
+
+async def test_platform_capabilities_report_explicit_adapter_without_leaking_config(
+    tmp_path: Path,
+) -> None:
+    """显式注入 Shopify 适配器后只报告可用, 响应不含店铺、令牌或配置细节."""
+    fake = FakeShopify()
+    app = build_app(tmp_path, shopify=client_credentials_shopify_adapter(fake.transport()))
+
+    response = await request(app, "GET", "/api/v1/executions/platforms")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "items": [
+            {"platform": "sandbox", "available": True},
+            {"platform": "shopify", "available": True},
+        ]
+    }
+    serialized = json.dumps(response.json(), ensure_ascii=False)
+    for secret in (
+        DIRECT_TOKEN,
+        CACHED_TOKEN,
+        CLIENT_ID,
+        CLIENT_SECRET,
+        SHOP_DOMAIN,
+        GRAPHQL_URL,
+        TOKEN_URL,
+        SENSITIVE_DB_URL,
+        SENSITIVE_COOKIE,
+        SENSITIVE_AUTH,
+    ):
+        assert secret not in serialized
+    assert fake.requests == []
+
+
+async def test_platform_capabilities_require_authenticated_read_permission(
+    tmp_path: Path,
+) -> None:
+    """匿名读取能力接口返回固定 401; 已登录只读角色仍可按 execution:read 查询."""
+    database = tmp_path / "platform-capabilities-auth.db"
+    build_app(tmp_path, database=database, auth_enabled=True)
+    auth = AuthStore(database)
+    auth.create_user("capability-auditor", "能力审计", "correct-horse-battery", Role.AUDITOR)
+    app = build_app(tmp_path, database=database, auth_enabled=True)
+
+    anonymous = await request(app, "GET", "/api/v1/executions/platforms")
+    auditor, _csrf = await login_client(app, "capability-auditor")
+    try:
+        accepted = await auditor.get("/api/v1/executions/platforms")
+    finally:
+        await auditor.aclose()
+
+    assert anonymous.status_code == 401
+    assert anonymous.json() == {"detail": "请先登录"}
+    assert accepted.status_code == 200
+    assert accepted.json()["items"] == [
+        {"platform": "sandbox", "available": True},
+        {"platform": "shopify", "available": False},
+    ]
+
+
 async def test_unconfigured_shopify_returns_503_without_creating_execution(
     tmp_path: Path,
 ) -> None:
@@ -554,6 +628,72 @@ async def test_restart_without_shopify_adapter_returns_503_before_new_action(
     assert detail.status_code == 200
     assert detail.json()["status"] == "active"
     assert len(detail.json()["actions"]) == 1
+    assert len(fake.graphql_requests) == 1
+
+
+async def test_shopify_history_is_queryable_by_platform_filter_without_connector(
+    tmp_path: Path,
+) -> None:
+    """重启后无 Shopify 连接器仍可按平台筛选历史执行, 响应不泄露凭据或原文."""
+    database = tmp_path / "shopify-history-filter.db"
+    fake = FakeShopify()
+    configured = build_app(
+        tmp_path,
+        shopify=direct_shopify_adapter(fake.transport()),
+        database=database,
+    )
+    shopify_task, _ = await approved_task(
+        configured, feedback_note=f"误报理由: {SENSITIVE_FEEDBACK}"
+    )
+    submitted = await request(
+        configured,
+        "POST",
+        "/api/v1/executions/listings",
+        {
+            "listing_task_id": shopify_task,
+            "platform": "shopify",
+            "idempotency_key": "shopify-history-filter",
+            "actor": "运营",
+        },
+    )
+    assert submitted.status_code == 200
+    execution_id = str(submitted.json()["id"])
+
+    sandbox_task, _ = await approved_task(configured)
+    sandbox_submit = await request(
+        configured,
+        "POST",
+        "/api/v1/executions/listings",
+        {
+            "listing_task_id": sandbox_task,
+            "idempotency_key": "sandbox-history-filter",
+            "actor": "运营",
+        },
+    )
+    assert sandbox_submit.status_code == 200
+
+    restarted = build_app(tmp_path, database=database)
+    filtered = await request(
+        restarted,
+        "GET",
+        "/api/v1/executions",
+        params={"platform": "shopify", "status": "active", "limit": 20, "offset": 0},
+    )
+    capabilities = await request(restarted, "GET", "/api/v1/executions/platforms")
+
+    assert filtered.status_code == 200
+    payload = filtered.json()
+    assert payload["total"] == 1
+    assert payload["items"][0]["id"] == execution_id
+    assert payload["items"][0]["platform"] == "shopify"
+    assert capabilities.status_code == 200
+    assert capabilities.json() == {
+        "items": [
+            {"platform": "sandbox", "available": True},
+            {"platform": "shopify", "available": False},
+        ]
+    }
+    _assert_no_sensitive_text(json.dumps(filtered.json(), ensure_ascii=False))
     assert len(fake.graphql_requests) == 1
 
 

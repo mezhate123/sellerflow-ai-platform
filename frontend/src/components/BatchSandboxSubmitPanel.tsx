@@ -17,10 +17,14 @@ import type { ExecutionDetail, ListingTaskSummary } from "../types";
 interface BatchSandboxSubmitPanelProps {
   /** 已批准且当前没有有效执行任务的草稿, 由执行中心统一过滤. */
   availableTasks: ListingTaskSummary[];
+  /** 全量有效执行已核对完成前禁止发起或继续批量提交, 避免重复创建平台任务. */
+  catalogReady?: boolean;
   /** 登录会话解析出的可信操作人显示值, 同一批提交期间保持不变. */
   operator: string;
   /** 后端成功返回一份执行结果时同步给执行中心列表. */
   onExecutionChanged: (execution: ExecutionDetail) => void;
+  /** 批次结束后通知父级重新查询当前筛选页和全量执行任务. */
+  onBatchCompleted?: () => Promise<void> | void;
   /** 通知父级批量运行状态, 用于禁用单份提交和刷新, 避免交叉重复操作. */
   onRunningChange: (running: boolean) => void;
 }
@@ -35,8 +39,10 @@ const STATUS_LABELS: Record<BatchExecutionItemStatus, string> = {
 /** 展示候选定稿、批次进度、停止入口和仅继续失败/未处理项的入口. */
 export default function BatchSandboxSubmitPanel({
   availableTasks,
+  catalogReady = true,
   operator,
   onExecutionChanged,
+  onBatchCompleted,
   onRunningChange,
 }: BatchSandboxSubmitPanelProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -189,11 +195,16 @@ export default function BatchSandboxSubmitPanel({
     try {
       await runItems(baseItems, actor);
     } finally {
-      runningRef.current = false;
-      stopRequestedRef.current = false;
-      setRunning(false);
-      setStopping(false);
-      onRunningChange(false);
+      try {
+        // 先等待父级刷新服务端事实, 刷新完成前继续保持运行互斥, 防止重复提交.
+        await onBatchCompleted?.();
+      } finally {
+        runningRef.current = false;
+        stopRequestedRef.current = false;
+        setRunning(false);
+        setStopping(false);
+        onRunningChange(false);
+      }
     }
   }
 
@@ -255,7 +266,7 @@ export default function BatchSandboxSubmitPanel({
                 type="checkbox"
                 checked={allSelected}
                 onChange={toggleAll}
-                disabled={running}
+                disabled={running || !catalogReady}
                 aria-label="全选可提交草稿"
               />
               <span>全选（已选 {selectedAvailableCount} / {availableTasks.length}）</span>
@@ -269,7 +280,7 @@ export default function BatchSandboxSubmitPanel({
                   type="checkbox"
                   checked={selectedIds.has(task.id)}
                   onChange={() => toggleTask(task.id)}
-                  disabled={running}
+                  disabled={running || !catalogReady}
                   aria-label={`选择 ${task.sku}`}
                 />
                 <span><strong>{task.sku}</strong><small>{task.product_name}</small></span>
@@ -286,9 +297,13 @@ export default function BatchSandboxSubmitPanel({
           className="primary-button"
           type="button"
           onClick={() => void startBatch()}
-          disabled={running || selectedAvailableCount === 0 || !operator.trim()}
+          disabled={running || !catalogReady || selectedAvailableCount === 0 || !operator.trim()}
         >
-          {running ? `正在批量提交…` : `批量提交到模拟平台（${selectedAvailableCount}）`}
+          {running
+            ? "正在批量提交…"
+            : !catalogReady
+              ? "正在核对已有执行任务…"
+              : `批量提交到模拟平台（${selectedAvailableCount}）`}
         </button>
         {running ? (
           <button className="return-button" type="button" onClick={requestStop} disabled={stopping}>
@@ -296,7 +311,7 @@ export default function BatchSandboxSubmitPanel({
           </button>
         ) : null}
         {!running && continuationItems.length > 0 ? (
-          <button className="secondary-button" type="button" onClick={() => void continuePending()} disabled={!operator.trim()}>
+          <button className="secondary-button" type="button" onClick={() => void continuePending()} disabled={!catalogReady || !operator.trim()}>
             重试/继续未完成 {continuationItems.length} 份
           </button>
         ) : null}

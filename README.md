@@ -120,17 +120,25 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 
 ## 平台执行与 Shopify 开发测试店
 
-审核通过后，当前版本默认把内部定稿提交到受控的内存模拟平台，练习真实执行链路。另提供显式启用的 Shopify Admin GraphQL 开发测试店连接器，供持有合法授权时在本机做受控联调；该连接器尚未与真实授权测试店完成联调，不属于生产集成。核心保证是先持久化本地意图再调用适配器、幂等键防重复、写后确认、未知结果先对账，以及完整审计事件。
+审核通过后，当前版本默认把内部定稿提交到受控的内存模拟平台，练习真实执行链路。另提供两种显式启用的 Shopify 入口：无需真实店铺凭据的本地 Admin GraphQL 协议模拟器，以及供持有合法授权时在本机做受控联调的真实开发测试店连接器；后者尚未与真实授权测试店完成联调，两者都不属于生产集成。核心保证是先持久化本地意图再调用适配器、幂等键防重复、写后确认、未知结果先对账，以及完整审计事件。
 
 执行接口位于 `/api/v1/executions`：`POST /listings` 提交已批准草稿，`GET` 查询列表，`GET /{id}` 查看详情，`POST /{id}/pause`、`/resume` 和 `/reconcile` 分别暂停、恢复与对账，`POST /{id}/retry` 在确认无副作用后重试明确失败的动作。请求必须携带 `idempotency_key` 和 `actor`；重试还必须填写至少 2 个字符的原因。`platform` 接受 `sandbox` 或 `shopify`，默认仍为 `sandbox`；选择未装配的 `shopify` 时返回固定 503，且不会先创建本地执行任务。模拟平台状态仅保存在进程内存，服务重启后不保留外部商品；执行任务与审计仍保存在数据库。
 
-普通入口 `sellerflow.main:app` 不读取 `SHOPIFY_` 配置，只装配 sandbox。Shopify 只能通过显式注入适配器，或启动开发入口 `sellerflow.main:create_shopify_dev_app` 来启用：
+普通入口 `sellerflow.main:app` 不读取 `SHOPIFY_` 配置，只装配 sandbox。没有真实 Shopify 凭据时，推荐显式启动本地协议模拟入口：
+
+```powershell
+uv run --frozen uvicorn sellerflow.main:create_shopify_simulator_app --factory --reload
+```
+
+该入口不读取任何 `SHOPIFY_*` 配置，也不打开真实 Shopify 网络连接；它仍使用真实 `ShopifyPlatformAdapter` 生成协议请求，只把出站传输层替换为进程内存模拟器，因此可以完整演练提交、幂等重放、暂停、恢复、未知结果对账、审计和 CSV 导出。供应商原文、审核意见和反馈理由不会写入模拟器；模拟器只保留商品编号、确定性 handle 和状态。内存店铺在进程重启后清空，故障注入也不提供 HTTP 控制接口。本地入口同时装配 `LocalListingGenerator`，只从商品名称和受支持的结构化字段构造英文审核骨架，不调用 DeepSeek、不读取模型或 Shopify 凭据，也不代表真实模型质量；生成结果仍必须经过统一依据核验和人工审核，批准后才能提交到内存模拟器。首次使用认证数据库时，按“认证与本地单机运行”先创建本地账号。普通 `sellerflow.main:app` 与真实开发测试店入口的模型配置行为不变。
+
+需要连接已取得合法授权的真实 Shopify 开发测试店时，改用环境配置入口：
 
 ```powershell
 uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reload
 ```
 
-显式入口从 `SHOPIFY_SHOP` 和 `SHOPIFY_ADMIN_ACCESS_TOKEN`，或互斥的 `SHOPIFY_CLIENT_ID` / `SHOPIFY_CLIENT_SECRET` 读取授权；`SHOPIFY_TIMEOUT_SECONDS` 可调整超时。店铺只接受裸子域或单层 `*.myshopify.com`，接口固定为 HTTPS 和 `2026-10` Admin API。不要把真实令牌、Secret、Cookie、Authorization 或数据库 URL 写入命令、日志、截图、审计或提交记录。
+真实开发测试店入口从 `SHOPIFY_SHOP` 和 `SHOPIFY_ADMIN_ACCESS_TOKEN`，或互斥的 `SHOPIFY_CLIENT_ID` / `SHOPIFY_CLIENT_SECRET` 读取授权；`SHOPIFY_TIMEOUT_SECONDS` 可调整超时。店铺只接受裸子域或单层 `*.myshopify.com`，接口固定为 HTTPS 和 `2026-10` Admin API。不要把真实令牌、Secret、Cookie、Authorization 或数据库 URL 写入命令、日志、截图、审计或提交记录。
 
 外部请求只发送已批准草稿的白名单字段：SKU、标题、卖点、描述、搜索词和属性；商品原文、事实依据、审核意见、反馈理由和完整请求体不会传出。Shopify 创建使用确定性 handle `sellerflow-{execution_id}`，暂停与恢复通过商品状态更新实现；`ACTIVE` 只表示 Shopify 商品状态，不代表所有销售渠道均已发布。超时、断线、5xx、无效响应、顶层 GraphQL 错误以及商品编号或 handle 不一致都按未知结果处理，必须先读回对账，不会自动重放写入。连接器还会在进程内按 Shopify 返回的 GraphQL 成本恢复速率保守检查预算，并将 `Retry-After` 限制在最长 300 秒的本地冷却；冷却或配额不足时直接返回固定明确失败，不自动重试。第三方错误正文、访问令牌和客户端 Secret 使用固定安全文案隔离。
 

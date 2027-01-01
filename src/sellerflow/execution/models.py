@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+ExecutionPlatform = Literal["sandbox", "shopify"]
+
 
 class ExecutionStatus(StrEnum):
     """平台商品执行生命周期状态."""
@@ -43,7 +45,7 @@ class SubmitListingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     listing_task_id: str = Field(min_length=1, max_length=100)
-    platform: Literal["sandbox", "shopify"] = "sandbox"
+    platform: ExecutionPlatform = "sandbox"
     idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
     actor: str = Field(min_length=1, max_length=100)
 
@@ -185,6 +187,19 @@ class ExecutionListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class ExecutionPlatformCapability(BaseModel):
+    """单个平台当前进程是否显式装配了可用连接器, 不包含任何连接配置."""
+
+    platform: ExecutionPlatform
+    available: bool
+
+
+class ExecutionPlatformListResponse(BaseModel):
+    """平台能力查询响应, 只暴露平台标识和可用状态."""
+
+    items: list[ExecutionPlatformCapability]
 
 
 class PlatformReceipt(BaseModel):

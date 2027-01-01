@@ -6,6 +6,7 @@ import type { ExecutionDetail } from "../types";
 
 const apiMocks = vi.hoisted(() => ({
   listExecutions: vi.fn(),
+  listExecutionPlatforms: vi.fn(),
   listListingTasks: vi.fn(),
   retryExecution: vi.fn(),
 }));
@@ -84,6 +85,12 @@ beforeEach(() => {
     limit: 20,
     offset: 0,
   });
+  apiMocks.listExecutionPlatforms.mockResolvedValue({
+    items: [
+      { platform: "sandbox", available: true },
+      { platform: "shopify", available: false },
+    ],
+  });
   apiMocks.listListingTasks.mockResolvedValue({ items: [], total: 0, limit: 50, offset: 0 });
   apiMocks.retryExecution.mockResolvedValue(RETRIED);
 });
@@ -137,6 +144,33 @@ describe("执行中心失败动作重试", () => {
     const firstKey = apiMocks.retryExecution.mock.calls[0]?.[1];
     const secondKey = apiMocks.retryExecution.mock.calls[1]?.[1];
     expect(secondKey).toBe(firstKey);
+  });
+
+  /** 实际切换到另一条失败任务时必须清空上一条任务的重试理由. */
+  it("切换执行任务时清空重试理由", async () => {
+    const second: ExecutionDetail = {
+      ...BASE,
+      id: "execution-retry-2",
+      sku: "BTL-RETRY-02",
+    };
+    apiMocks.listExecutions.mockResolvedValue({
+      items: [BASE, second],
+      total: 2,
+      limit: 20,
+      offset: 0,
+    });
+    render(<ExecutionCenter operator="运营小王" onOperatorChange={vi.fn()} />);
+
+    expect(await screen.findByRole("heading", { name: "重试失败的提交动作" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/重试原因/), {
+      target: { value: "确认第一条任务无副作用" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /BTL-RETRY-02/ }));
+
+    expect(
+      await screen.findByRole("heading", { name: "BTL-RETRY-02 · 执行失败" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/重试原因/)).toHaveValue("");
   });
 
   it("暂停再次被明确拒绝时继续显示重试入口并保留原因", async () => {

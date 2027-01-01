@@ -864,7 +864,7 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
         <nav className="primary-nav" aria-label="主导航">
           <button type="button" className={view === "overview" ? "active" : ""} onClick={() => setView("overview")}>运营总览</button>
           <button type="button" className={view === "review" ? "active" : ""} onClick={() => setView("review")}>审核工作台</button>
-          <button type="button" className={view === "executions" ? "active" : ""} onClick={() => setView("executions")}>平台执行中心 <span>SANDBOX</span></button>
+          <button type="button" className={view === "executions" ? "active" : ""} onClick={() => setView("executions")}>平台执行中心 <span>PLATFORM</span></button>
           <button type="button" className={view === "inventory" ? "active" : ""} onClick={() => setView("inventory")}>库存中心</button>
           <button type="button" className={view === "audit" ? "active" : ""} onClick={() => setView("audit")}>审计中心</button>
           <button type="button" className={view === "feedback" ? "active" : ""} onClick={() => setView("feedback")}>规则反馈</button>
