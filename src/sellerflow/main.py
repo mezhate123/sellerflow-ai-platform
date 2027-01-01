@@ -134,5 +134,16 @@ def create_shopify_dev_app() -> FastAPI:
     return create_app(shopify_adapter=ShopifyPlatformAdapter.from_environment())
 
 
+def create_shopify_simulator_app() -> FastAPI:
+    """显式启用本地 Shopify 协议模拟入口, 不读取任何真实 Shopify 配置.
+
+    该入口复用真实 ShopifyPlatformAdapter 与协议请求, 只把出站传输层替换为
+    进程内存模拟器, 便于在无真实店铺凭据时跑通提交、暂停、恢复和对账闭环.
+    """
+    from sellerflow.execution.shopify_simulator import create_shopify_simulator_adapter
+
+    return create_app(shopify_adapter=create_shopify_simulator_adapter())
+
+
 # uvicorn 通过 sellerflow.main:app 加载这个模块级应用实例; HTTPS 部署必须开启 Secure Cookie.
 app = create_app(cookie_secure=os.getenv("SELLERFLOW_COOKIE_SECURE", "false").lower() == "true")

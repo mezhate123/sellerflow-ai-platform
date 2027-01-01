@@ -1,6 +1,6 @@
 # SellerFlow AI 运行手册
 
-本手册对应 2026-12-31 的本地试运行版本，适用于 Windows PowerShell。当前系统只在本机提供内部审核工作台；普通入口只使用内存模拟平台，另可通过显式开发入口连接合法授权的 Shopify 开发测试店，该连接器尚未完成真实店铺联调。
+本手册对应 2026-12-31 的本地试运行版本，适用于 Windows PowerShell。当前系统只在本机提供内部审核工作台；普通入口只使用内存模拟平台，另可通过显式入口启用不连接真实网络的本地 Shopify 协议模拟器，或连接合法授权的 Shopify 开发测试店；真实连接器尚未完成店铺联调。
 
 ## 1. 环境要求
 
@@ -248,7 +248,7 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 - 本地备份目录不是生产备份方案；不要提交包含真实商品、审核人姓名或业务数据的数据库文件。
 - 不要手工修改正在被服务使用的 SQLite 表来绕过审核流程。需要修正内容时创建新任务并保留原历史。
 
-## 6.1 平台执行沙箱与 Shopify 开发测试店验证
+## 6.1 平台执行沙箱与 Shopify 协议入口验证
 
 普通入口 `sellerflow.main:app` 只装配 `sandbox` 模拟平台，不读取 `SHOPIFY_*` 配置。先按下面的 sandbox 路径验证本地执行链路，再在工作台把一条审核任务“通过”，然后打开 `http://127.0.0.1:8000/docs`：
 
@@ -283,7 +283,23 @@ GET /api/v1/executions?platform=shopify&status=reconciling&limit=20&offset=0
 
 模拟平台商品保存在进程内存，重启后端后外部模拟商品消失；数据库中的执行记录和审计仍保留，此时对账会确认“平台不存在”并把任务标记失败。这是 sandbox 的已知限制。
 
-Shopify 开发测试店只能通过显式入口启用：
+### 本地 Shopify 协议模拟（无需真实 Shopify 凭据）
+
+只验证 Shopify 协议映射、幂等、对账和审计闭环时，使用独立的本地模拟入口：
+
+```powershell
+uv run --frozen uvicorn sellerflow.main:create_shopify_simulator_app --factory --reload
+```
+
+该入口不读取进程环境或 `.env` 中的 `SHOPIFY_*`，也不需要真实店铺、访问令牌、Client ID 或 Client Secret；它仍使用真实 `ShopifyPlatformAdapter` 生成 Admin GraphQL 请求，但传输层只访问当前进程内存，不打开真实网络连接。启动后 `GET /api/v1/executions/platforms` 应返回 `shopify: true`；刷新平台执行中心后，可选择“Shopify 开发测试店”提交已批准草稿，并继续执行暂停、恢复、幂等重放和读回对账。该页签只是复用既有平台标识，在本入口下操作的是本地协议模拟器。
+
+模拟器只保留商品编号、确定性 handle 和状态，不保存草稿正文、商品原文、审核意见、反馈理由、Cookie 或 Authorization；默认不记录请求。内存商品会在后端重启后清空，此时数据库中的执行记录仍在，对账会按平台不存在处理。响应丢失和顶层 GraphQL 错误只能通过测试中的 Python 模拟器实例注入，不提供 HTTP 故障控制入口。新生成审核草稿仍沿用普通 DeepSeek 配置；没有模型凭据时，可复用数据库中已有的已批准任务验证 Shopify 执行链路。
+
+该入口不是真实 Shopify 测试店联调，也不证明第三方授权、实际限流或生产能力；不要为了本地演练创建真实店铺或填写真实 Shopify 凭据。
+
+### 真实 Shopify 开发测试店入口
+
+需要连接已取得合法授权的真实开发测试店时，才能使用环境配置入口：
 
 ```powershell
 uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reload
@@ -296,7 +312,7 @@ uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reloa
 
 `SHOPIFY_SHOP` 只接受裸子域或单层 `*.myshopify.com`；`SHOPIFY_TIMEOUT_SECONDS` 可选，默认 30 秒且只接受 0 到 300 的正数。配置不完整、域名非法或两种授权同时出现时，开发入口会在创建应用时失败。普通入口没有装配 Shopify 适配器时，以 `platform: shopify` 提交会返回固定 503，并且不会创建本地执行任务；进程重启后历史 Shopify 执行仍可只读查询，但新动作同样需要重新启用显式入口。
 
-显式入口启动后，`GET /api/v1/executions/platforms` 应返回 `shopify: true`。刷新平台执行中心后，“Shopify 开发测试店”可作为单份提交目标选择，提交请求会显式携带 `platform: shopify`；页面和接口都不提供凭据查看或配置入口。该选择只用于显式装配的 Shopify 开发测试店，不代表已完成真实店铺联调或生产能力。批量提交区域继续固定使用 sandbox。
+真实开发测试店入口启动后，`GET /api/v1/executions/platforms` 也应返回 `shopify: true`。刷新平台执行中心后，“Shopify 开发测试店”可作为单份提交目标选择，提交请求会显式携带 `platform: shopify`；页面和接口都不提供凭据查看或配置入口。该选择只用于显式装配的真实开发测试店，不代表已完成真实店铺联调或生产能力。批量提交区域继续固定使用 sandbox。
 
 只能使用已取得合法授权、专门用于联调的 Shopify 开发测试店。访问令牌、Client Secret、Cookie、Authorization、数据库 URL 和完整请求体不得写入命令、终端截图、日志、审计、问题单或提交；验证配置时只检查变量是否已设置，不打印变量值。
 
