@@ -23,6 +23,7 @@ from sellerflow.execution.models import (
     ExecutionListResponse,
     ExecutionPlatform,
     ExecutionStatus,
+    InventoryHealthRecord,
 )
 
 _SCHEMA = """
@@ -606,6 +607,97 @@ class ExecutionStore:
             limit=limit,
             offset=offset,
         )
+
+    def list_inventory_health_records(self) -> list[InventoryHealthRecord]:
+        """只读返回库存健康计算所需的最小执行投影, 不创建或迁移任何表结构."""
+        with database_connection(self._database_target, read_only=True) as connection:
+            if not self._execution_table_exists(connection):
+                return []
+            columns = self._execution_columns(connection)
+            # 旧 SQLite 执行表可能尚未包含库存字段; 查询时给出安全默认值, 禁止借机执行迁移.
+            has_inventory = "inventory_quantity" in columns
+            has_pause_source = "paused_by_inventory" in columns
+            # 仅从四种固定 SQL 中选择, 不把数据库元数据拼入查询文本.
+            if has_inventory and has_pause_source:
+                rows = connection.execute(
+                    """
+                    SELECT id, listing_task_id, listing_version, sku, platform, external_id,
+                           status, inventory_quantity, paused_by_inventory, updated_at
+                    FROM platform_executions
+                    ORDER BY updated_at DESC, id DESC
+                    """
+                ).fetchall()
+            elif has_inventory:
+                rows = connection.execute(
+                    """
+                    SELECT id, listing_task_id, listing_version, sku, platform, external_id,
+                           status, inventory_quantity, 0 AS paused_by_inventory, updated_at
+                    FROM platform_executions
+                    ORDER BY updated_at DESC, id DESC
+                    """
+                ).fetchall()
+            elif has_pause_source:
+                rows = connection.execute(
+                    """
+                    SELECT id, listing_task_id, listing_version, sku, platform, external_id,
+                           status, NULL AS inventory_quantity, paused_by_inventory, updated_at
+                    FROM platform_executions
+                    ORDER BY updated_at DESC, id DESC
+                    """
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT id, listing_task_id, listing_version, sku, platform, external_id,
+                           status, NULL AS inventory_quantity,
+                           0 AS paused_by_inventory, updated_at
+                    FROM platform_executions
+                    ORDER BY updated_at DESC, id DESC
+                    """
+                ).fetchall()
+        return [
+            InventoryHealthRecord(
+                id=str(row["id"]),
+                listing_task_id=str(row["listing_task_id"]),
+                listing_version=int(row["listing_version"]),
+                sku=str(row["sku"]),
+                platform=str(row["platform"]),
+                external_id=str(row["external_id"]) if row["external_id"] is not None else None,
+                status=ExecutionStatus(str(row["status"])),
+                inventory_quantity=(
+                    int(row["inventory_quantity"])
+                    if row["inventory_quantity"] is not None
+                    else None
+                ),
+                paused_by_inventory=bool(row["paused_by_inventory"]),
+                updated_at=datetime.fromisoformat(str(row["updated_at"])),
+            )
+            for row in rows
+        ]
+
+    def _execution_table_exists(self, connection: sqlite3.Connection) -> bool:
+        """只读确认执行主表存在; PostgreSQL 不依赖 SQLite 专有 PRAGMA."""
+        if is_postgres_target(self._database_target):
+            row = connection.execute(
+                "SELECT to_regclass('public.platform_executions') AS table_name"
+            ).fetchone()
+            return row is not None and row["table_name"] is not None
+        row = connection.execute(
+            "SELECT 1 AS found FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'platform_executions'"
+        ).fetchone()
+        return row is not None
+
+    def _execution_columns(self, connection: sqlite3.Connection) -> set[str]:
+        """只读取得执行主表列名, 用于兼容尚未迁移库存字段的历史库."""
+        if is_postgres_target(self._database_target):
+            rows = connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = 'platform_executions'"
+            ).fetchall()
+            return {str(row["column_name"]) for row in rows}
+        rows = connection.execute("PRAGMA table_info(platform_executions)").fetchall()
+        return {str(row["name"]) for row in rows}
 
     @staticmethod
     def _execution_filters(

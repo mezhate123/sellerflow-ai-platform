@@ -10,6 +10,7 @@ from sellerflow import __version__
 from sellerflow.api.audit_events import create_audit_router
 from sellerflow.api.auth import create_auth_router, create_user_admin_router
 from sellerflow.api.executions import create_execution_router
+from sellerflow.api.inventory_health import create_inventory_health_router
 from sellerflow.api.inventory_rule_preview import create_inventory_rule_preview_router
 from sellerflow.api.inventory_rules import create_inventory_rule_router
 from sellerflow.api.inventory_sync import create_inventory_sync_router
@@ -100,6 +101,7 @@ def create_app(
         shopify_adapter=shopify_adapter,
     )
     application.include_router(create_execution_router(execution_service, access))
+    application.include_router(create_inventory_health_router(execution_service, access))
     application.include_router(create_inventory_rule_router(rule_store, access))
     # 预演只读取执行快照并模拟候选参数, 不写入规则版本、库存观察或执行动作。
     application.include_router(

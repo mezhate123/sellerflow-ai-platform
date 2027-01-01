@@ -214,6 +214,76 @@ class SeasonalScheduleResponse(BaseModel):
     results: list[SeasonalScheduleResult]
 
 
+class InventoryHealthIssue(StrEnum):
+    """库存健康清单中的确定性问题标签."""
+
+    ZERO_STOCK = "zero_stock"
+    LOW_STOCK = "low_stock"
+    UNREPORTED_INVENTORY = "unreported_inventory"
+    INVENTORY_RULE_PAUSED = "inventory_rule_paused"
+    MANUAL_PAUSED = "manual_paused"
+
+
+class InventoryHealthRecord(BaseModel):
+    """健康查询从执行表读取的最小只读投影.
+
+    只包含计算问题标签和展示待办项所需字段, 不读取操作人、幂等键、
+    错误信息、动作或审计事件, 避免敏感内部资料进入健康响应.
+    """
+
+    id: str
+    listing_task_id: str
+    listing_version: int
+    sku: str
+    platform: str
+    external_id: str | None
+    status: ExecutionStatus
+    inventory_quantity: int | None
+    paused_by_inventory: bool
+    updated_at: datetime
+
+
+class InventoryHealthSummary(BaseModel):
+    """库存健康汇总; 不受问题筛选和分页参数影响."""
+
+    total_executions: int
+    reported_inventory: int
+    unreported_inventory: int
+    zero_stock: int
+    active_stock_total: int
+    at_or_below_threshold: int
+    inventory_rule_paused: int
+    manual_paused: int
+
+
+class InventoryHealthItem(BaseModel):
+    """补货待办视图中的单个执行任务, 字段严格限制为公开白名单."""
+
+    id: str
+    listing_task_id: str
+    listing_version: int
+    sku: str
+    platform: str
+    external_id: str | None
+    status: ExecutionStatus
+    inventory_quantity: int | None
+    paused_by_inventory: bool
+    updated_at: datetime
+    issues: list[InventoryHealthIssue]
+
+
+class InventoryHealthResponse(BaseModel):
+    """库存健康接口响应, 同时提供生效规则、全量摘要与筛选后的待办分页."""
+
+    rule_enabled: bool
+    threshold: int
+    summary: InventoryHealthSummary
+    items: list[InventoryHealthItem]
+    total: int
+    limit: int
+    offset: int
+
+
 class ExecutionAuditEvent(BaseModel):
     """平台执行过程中追加的不可变审计事件."""
 

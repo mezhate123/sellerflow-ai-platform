@@ -207,6 +207,25 @@ Invoke-RestMethod -Method Post `
 
 重复标记同一提醒不会覆盖首次 `read_at`；提醒不存在或不属于当前用户时统一返回 404，不泄露其他接收人的归属。提醒和统一审计只保存固定模板中的 SKU、UTC 截止时间和提醒阶段，不得写入商品名称、商品原文、提示词正文、完整请求体、密钥或完整请求头。
 
+### 4.7 库存健康与补货待办只读查询
+
+库存中心页面通过 `GET /api/v1/inventory-health` 读取当前 sandbox 规则基线、全量摘要和补货待办。手工验证：
+
+```powershell
+$health = Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/inventory-health?limit=20&offset=0'
+$health | Select-Object rule_enabled, threshold, total, limit, offset
+$health.summary
+Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/inventory-health?issue_filter=zero_stock&limit=20&offset=0'
+```
+
+`issue_filter` 只接受 `zero_stock`、`low_stock`、`unreported_inventory`、`inventory_rule_paused`、`manual_paused`；不传时返回全部记录。`limit` 为 1 至 100，默认 20；`offset` 不得为负。清单按 `updated_at DESC, id DESC` 排序，`total` 是当前问题筛选结果总数。
+
+`summary` 始终统计全部执行任务，不随问题筛选或分页改变：`total_executions` 是执行任务总数；`reported_inventory` 和 `unreported_inventory` 分别统计库存已上报和未上报；`zero_stock` 统计库存等于 0；`active_stock_total` 只累加可售且已上报的库存；`at_or_below_threshold` 统计库存不高于当前阈值的全部已上报记录；`inventory_rule_paused` 和 `manual_paused` 分别统计处于暂停状态且暂停来源为库存规则或非库存规则的任务。
+
+问题标签可以叠加：库存为空标 `unreported_inventory`；库存为 0 标 `zero_stock`；库存不高于当前阈值标 `low_stock`，规则停用后仍保留该标签；已暂停且 `paused_by_inventory=true` 标 `inventory_rule_paused`，其余已暂停任务标 `manual_paused`。规则表不存在或尚无版本时，接口只在响应中使用 `rule_enabled=true`、`threshold=0` 作为只读默认值。旧 SQLite 执行表缺少 `inventory_quantity` 时按未上报处理，缺少 `paused_by_inventory` 时按 `false` 处理。
+
+该接口只用只读连接读取数据，不调用真实 ERP/仓库或平台写入，不修改执行任务和规则版本。读取空数据库不会创建 `platform_executions`、`inventory_rule_versions` 或其他表，也不会补写默认规则版本。响应只含健康计算和页面展示所需的公开字段，不返回操作人、幂等键、错误正文、动作、审计事件或数据库配置。
+
 ## 5. 自动化检查与构建
 
 ### 5.1 后端
@@ -219,7 +238,7 @@ uv run --no-sync pyright
 uv run --no-sync pytest -q
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `294 passed, 2 skipped`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0013`、库存同步幂等闭环、密码重置与会话/锁定处理、完整业务以及降级/再升级。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `309 passed, 2 skipped`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0013`、库存同步幂等闭环、密码重置与会话/锁定处理、完整业务以及降级/再升级。
 
 ### 5.2 前端
 
@@ -230,7 +249,7 @@ npm test -- --run
 npm run build
 ```
 
-截至本手册更新时，前端应得到 TypeScript 通过、Vitest `150 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `151 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
 
 ## 6. 数据位置、备份与恢复
 
@@ -368,7 +387,7 @@ uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reloa
 
 这些验证只证明协议、持久化、幂等和脱敏边界，不代表真实 ERP/仓库已经接入。M3-05、真实账号授权、接口字段映射和生产库存同步仍需在取得真实系统资料后单独实现和验证。
 
-## 6.3 季节性暂停/恢复规则验证
+## 6.4 季节性暂停/恢复规则验证
 
 季节窗口接口只提供手动触发，不会在开始或结束时间自动运行；当前没有后台调度器、定时队列或自动补偿任务。联调时先通过现有流程准备至少一条 `active` 和一条 `paused` sandbox 执行任务，再用带时区的 UTC 窗口手动调用 `POST /api/v1/executions/seasonal/apply`。示例中的执行编号必须替换为本机真实返回值：
 
@@ -397,6 +416,18 @@ Invoke-RestMethod -Method Post `
 6. 平台明确拒绝或未配置连接器时返回固定中文说明；响应、动作记录和统一审计不得出现原始异常、Authorization、Cookie、数据库 URL、DeepSeek 密钥或商品原文。
 7. 平台结果未知时返回 `reconciling`，必须对原执行编号调用 `POST /api/v1/executions/{id}/reconcile`，不得用新动作或重复调用季节接口盲目重试。若未知暂停经对账后仍是 `UNKNOWN` 动作，季末会保守跳过自动恢复，需人工确认来源后再处理。
 8. 该端到端验证只使用 sandbox 或测试显式注入的适配器，不新增数据库迁移，也不连接真实店铺或 ERP；不得把手工调用的成功结果描述成生产定时调度已经上线。
+## 6.5 库存健康只读视图验证
+
+专项自动化检查：
+
+```powershell
+cd C:\Users\mezhate\Documents\ChatGPT\sellerflow-ai-platform
+uv run --no-sync pytest tests/test_inventory_health.py -q
+```
+
+测试覆盖正常摘要与排序分页、严格字段白名单、规则缺失默认值、规则停用后的低库存标签、五类问题筛选、非法参数、未认证和角色权限、空库不建表、空规则表不补写，以及旧 SQLite 缺列只读降级。浏览器验证时打开“库存中心”，确认规则启停与阈值、六项摘要、问题标签、暂停来源和服务端分页均正常；切换筛选应回到第一页，接口失败后刷新应恢复，空数据库与“筛选无结果”应显示不同提示。
+
+需要确认无副作用时，使用全新的临时 SQLite 文件启动独立后端，先调用库存健康接口，再检查该文件只保留应用初始化已有的表；健康接口本身不得新增 `platform_executions`、`inventory_rule_versions` 或默认规则记录。不要手工修改业务表来制造测试状态。
 
 ## 7. 常见故障处理
 
@@ -428,6 +459,10 @@ Invoke-RestMethod -Method Post `
 | 季节计划应用返回 422 | 计划编号为空、超长或含非法字符，执行编号为空/重复/超 100 项，时间无时区或结束不晚于开始 | 计划编号只用 1 至 64 位字母数字及 `._:-`；执行编号保持唯一且最多 100 项；提交带时区且严格递增的窗口 |
 | 季节计划逐项返回 `failed` | 平台明确拒绝、连接器未配置、当前状态不允许或动作键冲突 | 查看详情中的固定中文说明并核对商品状态；不要期待重复调用自动重试，修复后按明确失败动作及人工确认流程处理 |
 | 季节计划逐项返回 `reconciling` | 平台响应超时、断线或其他未知结果 | 使用原执行编号调用 `/api/v1/executions/{id}/reconcile` 读回状态，不重新提交或换动作键；未知暂停经对账后可能出于安全考虑不自动恢复 |
+| 库存健康返回 422 | `issue_filter` 不在五类枚举内，或 `limit/offset` 越界 | 使用 `zero_stock`、`low_stock`、`unreported_inventory`、`inventory_rule_paused`、`manual_paused`；`limit` 取 1 至 100，`offset` 不小于 0 |
+| 库存健康显示规则已启用且阈值为 0，但规则配置页似乎未设置 | 规则表不存在或尚无版本，只读查询使用产品默认展示值 | 查看健康接口不会创建或补写规则；需要使用规则配置入口显式保存版本后再刷新 |
+| 旧 SQLite 的库存健康清单大量显示“未上报”或非规则暂停 | 旧表缺少库存或规则暂停列，只读查询进行了兼容降级 | 这是只读保护，不应手工改表规避；通过正常版本化结构升级并在执行中心重新上报库存后核对 |
+| 库存健康清单为空但摘要显示已有执行任务 | 当前问题筛选没有匹配项，或分页偏移已超过筛选结果总数 | 切换“全部”并回到第一页；数据库非空时页面会明确显示“当前筛选条件下没有待办记录” |
 | 本人改密返回 400 | 当前密码校验失败 | 确认本人当前密码后重新填写；失败不会撤销现有会话，也不要把密码发到聊天或日志 |
 | 本人改密或管理员重置返回 422 | 新密码不足 12 位、全为空白、与当前密码相同，或管理员未填写有效原因 | 输入新的非空密码并确认两项长度/值符合提示；管理员原因至少两个字符。前端失败时会保留可修正输入 |
 | 管理员重置返回 409，提示验证当前密码 | 管理员选择了自己的账号 | 关闭账号管理并使用右上角“修改密码”，重置入口不提供绕过当前密码的路径 |
@@ -452,6 +487,7 @@ Invoke-RestMethod -Method Post `
 - 日志、截图和问题单中不得出现完整 API Key、`.env` 内容、完整个人敏感信息。
 - 库存同步适配器异常和规则执行异常只写入固定中文失败说明，不记录底层异常、外部响应正文或完整库存快照；受控重试的 `reason` 只校验而不持久化，统一审计不展示来源标识、幂等键或原因。排查时关联运行编号与响应头 `X-Request-ID`，不要把真实库存清单或连接串粘贴到问题单。
 - 季节窗口的明确拒绝、未配置连接器和动作冲突同样只写入固定中文说明，不记录适配器原始异常、外部响应正文、Authorization、Cookie 或数据库 URL。未知结果只记录待对账提示，排查时按执行编号和响应头 `X-Request-ID` 关联记录。
+- 库存健康响应和访问日志同样遵守最小暴露边界：响应只返回执行编号、草稿版本、SKU、平台状态、库存、暂停标记、外部编号、更新时间和问题标签；访问日志不记录查询串。不要为排查而另写包含操作人、幂等键、错误正文、完整请求体、Cookie、Authorization 或数据库 URL 的调试日志。
 - 如果模型或 Shopify 密钥被误发到聊天、截图或仓库，应立即到对应平台撤销并生成新密钥，更新本地 `.env`/环境变量，再重启后端；旧密钥作废。
 - 如果真实 ERP/仓库连接器凭据被误发到聊天、截图或仓库，应立即在对应系统撤销并生成新凭据，更新本地 `.env`/环境变量，再重启后端；旧凭据作废。
 - `.env`、`data/`、`artifacts/`、`frontend/node_modules/` 和 `frontend/dist/` 已被 Git 忽略，提交前仍应使用 `git status` 确认没有误加入数据库或密钥。
@@ -464,7 +500,7 @@ Invoke-RestMethod -Method Post `
 - 受管 PostgreSQL、版本化 DDL 迁移、自动备份和恢复演练；
 - 前端生产构建的静态托管、HTTPS、访问控制和与 API 的正式地址配置；
 - 集中日志采集、链路追踪、指标与告警；当前已具备单行 JSON 访问日志和固定白名单脱敏，但仍不足以替代生产观测体系；
-- 真实 ERP/仓库库存源连接器、授权管理、字段映射和 M3-05 生产库存同步；当前只有适配器协议、持久化运行闭环和 sandbox 规则验证，默认未配置适配器时返回 503；
+- 真实 ERP/仓库库存源连接器、授权管理、字段映射和 M3-05 生产库存同步；当前只有适配器协议、持久化运行闭环、sandbox 库存健康只读视图和规则验证，默认未配置适配器时返回 503；
 - 季节窗口的后台调度器、分布式锁、可靠触发、错过窗口补偿和运行告警；当前只有手动调用的 UTC 窗口规则和逐项审计结果，不能视为无人值守的定时上下架服务；
 - GitHub 私有仓库套餐升级或改为公开仓库后启用服务端分支保护；当前已通过 PR 流程和 CI 约束协作；
 - 发布、回滚、密钥轮换和故障应急流程。

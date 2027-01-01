@@ -16,6 +16,7 @@ const apiMocks = vi.hoisted(() => ({
   saveListingDraft: vi.fn(),
   submitListingReview: vi.fn(),
   listExecutions: vi.fn(),
+  getInventoryHealth: vi.fn(),
   getAuthSession: vi.fn(),
   logoutSession: vi.fn(),
   getReviewMetrics: vi.fn(),
@@ -166,6 +167,24 @@ beforeEach(() => {
     created_at: DETAIL.created_at, facts: DETAIL.facts, draft: DETAIL.draft, review: DETAIL.review,
   });
   apiMocks.listExecutions.mockResolvedValue({ items: [], total: 0, limit: 100, offset: 0 });
+  apiMocks.getInventoryHealth.mockResolvedValue({
+    rule_enabled: true,
+    threshold: 0,
+    summary: {
+      total_executions: 0,
+      reported_inventory: 0,
+      unreported_inventory: 0,
+      zero_stock: 0,
+      active_stock_total: 0,
+      at_or_below_threshold: 0,
+      inventory_rule_paused: 0,
+      manual_paused: 0,
+    },
+    items: [],
+    total: 0,
+    limit: 20,
+    offset: 0,
+  });
   apiMocks.getReviewMetrics.mockResolvedValue({
     generated_at: "2026-12-30T08:00:00+00:00", scope: "real_trial",
     recorded_tasks_by_source: {

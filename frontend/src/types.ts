@@ -546,6 +546,59 @@ export interface InventoryBatchResponse {
   results: InventoryBatchResult[];
 }
 
+/** 库存健康清单中的确定性问题标签, 与后端枚举保持稳定映射. */
+export type InventoryHealthIssue =
+  | "zero_stock"
+  | "low_stock"
+  | "unreported_inventory"
+  | "inventory_rule_paused"
+  | "manual_paused";
+
+/** 全量库存健康摘要, 不随问题筛选或分页改变. */
+export interface InventoryHealthSummary {
+  total_executions: number;
+  reported_inventory: number;
+  unreported_inventory: number;
+  zero_stock: number;
+  active_stock_total: number;
+  at_or_below_threshold: number;
+  inventory_rule_paused: number;
+  manual_paused: number;
+}
+
+/** 补货待办列表项, 仅包含后端公开白名单字段. */
+export interface InventoryHealthItem {
+  id: string;
+  listing_task_id: string;
+  listing_version: number;
+  sku: string;
+  platform: string;
+  external_id: string | null;
+  status: ExecutionStatus;
+  inventory_quantity: number | null;
+  paused_by_inventory: boolean;
+  updated_at: string;
+  issues: InventoryHealthIssue[];
+}
+
+/** 库存健康接口响应, 同时包含规则基线、全量摘要与筛选后的当前页. */
+export interface InventoryHealthResponse {
+  rule_enabled: boolean;
+  threshold: number;
+  summary: InventoryHealthSummary;
+  items: InventoryHealthItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** 库存健康查询参数; 省略问题标签表示查看全部执行记录. */
+export interface InventoryHealthQuery {
+  issue_filter?: InventoryHealthIssue;
+  limit?: number;
+  offset?: number;
+}
+
 // 独立审计中心使用的跨领域事件字段, 与后端 /api/v1/audit-events 保持一致.
 export type AuditDomain = "review" | "execution" | "inventory" | "rules" | "auth";
 

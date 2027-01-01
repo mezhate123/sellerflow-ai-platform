@@ -16,6 +16,8 @@ import type {
   ExecutionStatus,
   InventoryBatchItem,
   InventoryBatchResponse,
+  InventoryHealthQuery,
+  InventoryHealthResponse,
   InventoryRuleHistory,
   InventoryRuleUpdateRequest,
   ListingDraft,
@@ -451,6 +453,20 @@ export function listExecutions(
 /** 查询当前进程已装配的平台能力, 仅返回平台标识和是否可用. */
 export function listExecutionPlatforms(): Promise<ExecutionPlatformListResponse> {
   return request<ExecutionPlatformListResponse>("/api/v1/executions/platforms");
+}
+
+/** 查询库存健康全量摘要和当前问题分页, 避免前端逐页汇总执行记录. */
+export function getInventoryHealth(
+  query: InventoryHealthQuery = {},
+): Promise<InventoryHealthResponse> {
+  const search = new URLSearchParams({
+    limit: String(query.limit ?? 20),
+    offset: String(query.offset ?? 0),
+  });
+  if (query.issue_filter) {
+    search.set("issue_filter", query.issue_filter);
+  }
+  return request<InventoryHealthResponse>(`/api/v1/inventory-health?${search.toString()}`);
 }
 
 /** 将已批准草稿提交到指定平台, 幂等键用于安全重试; 默认保持 sandbox 兼容. */
