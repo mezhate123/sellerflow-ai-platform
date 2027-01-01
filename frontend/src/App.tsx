@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   createListingTask,
   createListingRevision,
+  createListingSourceRevision,
   assignListingTask,
   addListingComment,
   exportApprovedListings,
@@ -651,6 +652,48 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
     } finally { setBusy(null); }
   }
 
+  /** 用更新后的商品资料派生新任务, 自动切换到待审核队列并打开新任务. */
+  async function handleCreateSourceRevision(input: {
+    reason: string;
+    productName: string;
+    sourceText: string;
+    newSku: string | null;
+  }): Promise<boolean> {
+    if (detail === null) return false;
+    setBusy("source-revision");
+    setActionError(null);
+    try {
+      const derived = await createListingSourceRevision(detail.id, {
+        reason: input.reason,
+        product_name: input.productName,
+        source_text: input.sourceText,
+        new_sku: input.newSku,
+      });
+      setFilter("needs_review");
+      setQueueControls(EMPTY_QUEUE_CONTROLS);
+      setActiveSavedViewId(null);
+      setQueuePage(0);
+      setSelectedId(derived.id);
+      applyUpdatedDetail(derived);
+      setNotice(`已用更新后的商品资料派生新任务 ${derived.sku}，当前版本 v1。`);
+      setRefreshKey((value) => value + 1);
+      return true;
+    } catch (caught) {
+      setActionError(getErrorMessage(caught));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** 从派生任务跳回来源任务; 有未保存草稿时先确认, 不改变当前队列筛选. */
+  function handleOpenRelatedTask(taskId: string) {
+    if (!taskId || taskId === selectedId || !confirmDiscardDirty()) return;
+    setNotice(null);
+    setActionError(null);
+    setSelectedId(taskId);
+  }
+
   /** 更新任务负责人并刷新详情和“我的待办”队列. */
   async function handleAssign(assigneeUserId: string | null, reason: string): Promise<boolean> {
     if (detail === null) return false;
@@ -926,6 +969,8 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
               onAddComment={handleAddComment}
               onResolveComment={handleResolveComment}
               onCreateRevision={handleCreateRevision}
+              onCreateSourceRevision={handleCreateSourceRevision}
+              onOpenTask={handleOpenRelatedTask}
               onResolveIssue={(issueId, decision, reason) => void handleResolveIssue(issueId, decision, reason)}
               onClassifyIssue={handleClassifyIssue}
               onReportMissedIssue={handleReportMissedIssue}

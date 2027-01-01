@@ -12,7 +12,7 @@ from psycopg_pool import ConnectionPool
 
 DatabaseTarget = Path | str
 # 就绪检查必须与 Alembic 最新 head 同步, 否则迁移完成后服务仍会拒绝流量.
-REQUIRED_SCHEMA_REVISION = "20261231_0011"
+REQUIRED_SCHEMA_REVISION = "20261231_0012"
 _POSTGRES_POOLS: dict[tuple[str, bool], Any] = {}
 
 

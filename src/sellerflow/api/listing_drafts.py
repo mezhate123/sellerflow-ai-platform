@@ -53,6 +53,7 @@ from sellerflow.listing.task_models import (
     TaskPlanUpdateRequest,
     TaskRevisionRequest,
     TaskSort,
+    TaskSourceRevisionRequest,
 )
 from sellerflow.listing.task_service import ListingTaskService
 from sellerflow.listing.task_store import ReviewTaskStore, TaskAssignmentPermissionError
@@ -471,6 +472,34 @@ def create_listing_draft_router(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
             ) from exc
+
+    @router.post(
+        "/{task_id}/source-revisions",
+        response_model=ListingTaskDetail,
+        summary="用更新后的商品资料派生新的待审核任务",
+    )
+    async def create_listing_source_revision(
+        task_id: str,
+        request: TaskSourceRevisionRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_EDIT))],
+    ) -> ListingTaskDetail:
+        """用修正后的名称和原文重新生成待审核任务, 原任务及其历史保持不变."""
+        try:
+            return await service.create_source_revision_task(
+                task_id, request, actor_for(user, "当前编辑人")
+            )
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidDraftEditError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+        except AIProviderNotConfiguredError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+            ) from exc
+        except (AIProviderRequestError, InvalidAIResponseError) as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
     @router.get("/{task_id}/export", summary="下载已批准的内部定稿用于交接")
     def export_listing_task(

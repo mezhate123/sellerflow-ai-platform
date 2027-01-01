@@ -8,8 +8,11 @@ from sellerflow.execution.errors import (
     IdempotencyConflictError,
     InvalidExecutionStateError,
     PlatformDefinitiveError,
+    PlatformNotConfiguredError,
 )
 from sellerflow.execution.models import (
+    ApprovedListingAttribute,
+    ApprovedListingPayload,
     ExecutionActionRecord,
     ExecutionActionRequest,
     ExecutionActionStatus,
@@ -26,7 +29,7 @@ from sellerflow.execution.models import (
 )
 from sellerflow.execution.sandbox import PlatformAdapter
 from sellerflow.execution.store import ExecutionStore
-from sellerflow.listing.task_models import ListingTaskStatus
+from sellerflow.listing.task_models import ListingTaskDetail, ListingTaskStatus
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.rules.models import InventoryRuleConfig
 from sellerflow.rules.store import InventoryRuleStore
@@ -41,10 +44,12 @@ class PlatformExecutionService:
         execution_store: ExecutionStore,
         adapter: PlatformAdapter,
         rule_store: InventoryRuleStore | None = None,
+        shopify_adapter: PlatformAdapter | None = None,
     ) -> None:
         self._tasks = task_store
         self._store = execution_store
         self._adapter = adapter
+        self._shopify_adapter = shopify_adapter
         self._rules = (
             rule_store
             if rule_store is not None
@@ -62,7 +67,7 @@ class PlatformExecutionService:
     async def update_inventory(
         self, execution_id: str, request: InventoryUpdateRequest
     ) -> ExecutionDetail:
-        """接收库存事实并按确定性规则自动暂停或恢复 sandbox 商品."""
+        """接收库存事实并按确定性规则自动暂停或恢复已执行商品."""
         rule = self._rules.get_current()
         return await self._update_inventory_with_rule(execution_id, request, rule)
 
@@ -232,11 +237,17 @@ class PlatformExecutionService:
         if existing is not None:
             if existing.listing_task_id != request.listing_task_id:
                 raise IdempotencyConflictError("提交幂等键已用于其他审核任务")
+            if existing.platform != request.platform:
+                raise IdempotencyConflictError("提交幂等键已用于其他平台")
             return existing
 
+        # 未配置目标连接器时必须在写入本地执行意图前失败, 不能留下假执行任务.
+        adapter = self._adapter_for(request.platform)
         task = self._tasks.get_task(request.listing_task_id)
         if task.status != ListingTaskStatus.APPROVED or task.approved_version is None:
             raise InvalidExecutionStateError("只有审核通过并形成内部定稿的任务才能提交到平台")
+        # 在落盘执行意图前完成白名单裁剪和校验, 参数错误不能留下虚假的外部执行记录.
+        approved_payload = self._approved_payload(task)
 
         execution_id, action_id = self._store.create_execution(
             listing_task_id=task.id,
@@ -248,10 +259,9 @@ class PlatformExecutionService:
         )
         try:
             # 外部调用只有参数准备完成且本地意图已经提交后才发生.
-            receipt = await self._adapter.submit_listing(
+            receipt = await adapter.submit_listing(
                 operation_key=execution_id,
-                sku=task.sku,
-                title=task.draft.title.text,
+                draft=approved_payload,
             )
         except PlatformDefinitiveError as exc:
             return self._store.finish_action(
@@ -279,11 +289,11 @@ class PlatformExecutionService:
         return self._store.finish_action(
             execution_id=execution_id,
             action_id=action_id,
-            status=ExecutionStatus.ACTIVE,
+            status=self._execution_status(receipt.state),
             action_status=ExecutionActionStatus.SUCCEEDED,
             event_type="submission_confirmed",
             actor=request.actor,
-            detail=f"平台已确认 active, 外部编号 {receipt.external_id}",
+            detail=f"平台已确认 {receipt.state}, 外部编号 {receipt.external_id}",
             external_id=receipt.external_id,
         )
 
@@ -309,6 +319,7 @@ class PlatformExecutionService:
         if detail.status == ExecutionStatus.PAUSED:
             return detail
         external_id = self._require_external_id(detail)
+        adapter = self._adapter_for(detail.platform)
         event_type = "retry_requested" if retry_of is not None else "pause_requested"
         request_detail = (
             f"重试失败的暂停动作 {retry_of[:8]}: {retry_reason}"
@@ -326,7 +337,7 @@ class PlatformExecutionService:
             detail=request_detail,
         )
         try:
-            receipt = await self._adapter.pause_listing(external_id)
+            receipt = await adapter.pause_listing(external_id)
         except PlatformDefinitiveError as exc:
             return self._store.finish_action(
                 execution_id=execution_id,
@@ -381,6 +392,7 @@ class PlatformExecutionService:
         if detail.status == ExecutionStatus.ACTIVE:
             return detail
         external_id = self._require_external_id(detail)
+        adapter = self._adapter_for(detail.platform)
         event_type = "retry_requested" if retry_of is not None else "resume_requested"
         request_detail = (
             f"重试失败的恢复动作 {retry_of[:8]}: {retry_reason}"
@@ -398,7 +410,7 @@ class PlatformExecutionService:
             detail=request_detail,
         )
         try:
-            receipt = await self._adapter.resume_listing(external_id)
+            receipt = await adapter.resume_listing(external_id)
         except PlatformDefinitiveError as exc:
             return self._store.finish_action(
                 execution_id=execution_id,
@@ -512,6 +524,9 @@ class PlatformExecutionService:
         ):
             raise InvalidExecutionStateError("原定稿已不再处于可提交的批准版本")
 
+        adapter = self._adapter_for(detail.platform)
+        # 先校验并构造白名单载荷, 避免校验失败时留下悬空动作或误入未知对账.
+        approved_payload = self._approved_payload(task)
         action_id = self._store.begin_action(
             execution_id=detail.id,
             action_type=ExecutionActionType.SUBMIT,
@@ -523,10 +538,9 @@ class PlatformExecutionService:
             detail=f"重试失败的提交动作 {retried.id[:8]}: {request.reason}",
         )
         try:
-            receipt = await self._adapter.submit_listing(
+            receipt = await adapter.submit_listing(
                 operation_key=detail.id,
-                sku=detail.sku,
-                title=task.draft.title.text,
+                draft=approved_payload,
             )
         except PlatformDefinitiveError as exc:
             return self._store.finish_action(
@@ -553,11 +567,11 @@ class PlatformExecutionService:
         return self._store.finish_action(
             execution_id=detail.id,
             action_id=action_id,
-            status=ExecutionStatus.ACTIVE,
+            status=self._execution_status(receipt.state),
             action_status=ExecutionActionStatus.SUCCEEDED,
             event_type="submission_confirmed",
             actor=request.actor,
-            detail=f"重试提交成功, 平台已确认 active, 外部编号 {receipt.external_id}",
+            detail=f"重试提交成功, 平台已确认 {receipt.state}, 外部编号 {receipt.external_id}",
             external_id=receipt.external_id,
         )
 
@@ -579,6 +593,7 @@ class PlatformExecutionService:
             raise InvalidExecutionStateError(
                 f"执行任务当前状态为 {detail.status.value}, 不需要对账"
             )
+        adapter = self._adapter_for(detail.platform)
         action_id = self._store.begin_action(
             execution_id=execution_id,
             action_type=ExecutionActionType.RECONCILE,
@@ -590,7 +605,7 @@ class PlatformExecutionService:
             detail="开始向平台读回真实状态",
         )
         try:
-            observation = await self._adapter.get_listing_state(
+            observation = await adapter.get_listing_state(
                 operation_key=execution_id,
                 external_id=detail.external_id,
             )
@@ -632,6 +647,36 @@ class PlatformExecutionService:
             self._store.mark_paused_by_inventory(execution_id, False)
             return self._store.get_execution(execution_id)
         return reconciled
+
+    def _adapter_for(self, platform: str) -> PlatformAdapter:
+        """按已持久化平台选择连接器, 未显式装配时返回固定 503 业务错误."""
+        if platform == "sandbox":
+            return self._adapter
+        if platform == "shopify":
+            if self._shopify_adapter is None:
+                raise PlatformNotConfiguredError("Shopify 开发测试店连接器未配置")
+            return self._shopify_adapter
+        raise PlatformNotConfiguredError("目标平台未配置可用连接器")
+
+    @staticmethod
+    def _approved_payload(task: ListingTaskDetail) -> ApprovedListingPayload:
+        """从已批准草稿复制最小白名单字段, 排除原文、事实依据和审核内部信息."""
+        return ApprovedListingPayload(
+            sku=task.sku,
+            title=task.draft.title.text,
+            key_points=[item.text for item in task.draft.key_points],
+            description=task.draft.description.text,
+            search_terms=list(task.draft.search_terms),
+            attributes=[
+                ApprovedListingAttribute(name=item.name, value=item.value)
+                for item in task.draft.attributes
+            ],
+        )
+
+    @staticmethod
+    def _execution_status(state: str) -> ExecutionStatus:
+        """把适配器确认状态映射为执行任务主状态."""
+        return ExecutionStatus.ACTIVE if state == "active" else ExecutionStatus.PAUSED
 
     def _idempotent_result(
         self,

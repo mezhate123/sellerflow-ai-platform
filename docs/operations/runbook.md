@@ -1,6 +1,6 @@
 # SellerFlow AI 运行手册
 
-本手册对应 2026-12-31 的本地试运行版本，适用于 Windows PowerShell。当前系统只在本机提供内部审核工作台，不连接真实电商平台。
+本手册对应 2026-12-31 的本地试运行版本，适用于 Windows PowerShell。当前系统只在本机提供内部审核工作台；普通入口只使用内存模拟平台，另可通过显式开发入口连接合法授权的 Shopify 开发测试店，该连接器尚未完成真实店铺联调。
 
 ## 1. 环境要求
 
@@ -135,6 +135,16 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary?scope=all
 
 默认调用只统计 `real_trial`，没有真实任务时返回零样本；响应中的 `recorded_tasks_by_source` 仍显示数据库全部来源数量。`internal` 只见构造样例和测试，`all` 包含历史未分类。不要把内部范围误报率写成真实运营效果。
 
+审核质量趋势与 CSV 导出：
+
+```powershell
+$trend = Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/trends?scope=real_trial&bucket=week&from=2027-01-01T00:00:00Z&to=2027-02-01T00:00:00Z&limit=100&offset=0'
+$trend | Select-Object scope, bucket, range_start, range_end, total_buckets, has_samples, sample_status
+Invoke-WebRequest 'http://127.0.0.1:8000/api/v1/review-metrics/trends/export?scope=real_trial&bucket=day&from=2027-01-01T00:00:00Z&to=2027-02-01T00:00:00Z' -OutFile 'sellerflow-review-quality-trends.csv'
+```
+
+`from` 含边界、`to` 不含边界，无时区时间按 UTC 解释；`scope` 默认为 `real_trial`，`bucket` 默认为 `day`。日桶从 UTC 00:00 开始，周桶从周一 00:00 UTC 开始。查询跨度最多 730 天，分页 `limit` 为 1 至 100、`offset` 为 0 至 10,000；分页不改变顶层范围样本状态。导出始终返回完整范围，最多 366 桶，超出时返回 422 并要求缩小范围。无样本桶显示 `sample_status=no_samples`，平均周期、平均改动字段数和误报率为 `null`，CSV 中对应为空单元格。导出文件带 UTF-8 BOM 和中文表头，公式前缀已防护；响应、CSV 和错误信息不包含商品原文、提示词、完整反馈理由或凭据。当前统一审计没有通用追加入口，查询与导出不会产生新的审计记录。
+
 ### 4.4 人工审核操作
 
 - 查看任务：`GET /api/v1/listing-drafts/{task_id}`；
@@ -147,6 +157,7 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary?scope=all
 - 重新打开退回任务：`POST /api/v1/listing-drafts/{task_id}/reopen`，提交至少两个字符的 `reason`。只有 `returned` 状态可重开；任务回到待审核队列，当前版本不变，原退回意见仍保留，操作人来自认证会话。
 - 下载已批准定稿：`GET /api/v1/listing-drafts/{task_id}/export?format=json`，将 `format` 改为 `csv` 可下载表格版。只有 `approved` 且当前版本等于定稿版本时成功；文件只含页面内容和必要审核元数据，不含供应商原文或内部历史。CSV 以 UTF-8 BOM 打开并已转义公式起始字符。
 - 批量下载定稿：`POST /api/v1/listing-drafts/batch-export`，提交 `task_ids`（1 至 100 个且不重复）和 `export_format`（`csv` 或 `json`）。工作台在“已通过”队列提供跨页勾选和批量按钮；任一任务不存在或未批准时整批拒绝，不生成缺少商品的半份文件。
+- 商品资料更新派生：在任意状态任务详情点击“用更新商品资料派生任务”，至少修改商品名称或商品原文中的一项，填写至少两个字符的原因，可选填写新 SKU；也可调用 `POST /api/v1/listing-drafts/{task_id}/source-revisions`。服务端继承目标站点、数据来源和试用批次，重新生成并保存新的待审核任务，原任务完全不变；新任务详情顶部显示来源任务与版本并可跳回。名称和原文都未变化、超长或非法输入返回 422；模型失败返回 502/503 且不创建任务。生成期间按钮会禁用，若页面提示失败需先修正再提交；接口没有幂等键，不要并发重复提交同一份资料。
 - 规则准确性反馈：`POST /api/v1/listing-drafts/{task_id}/feedback/issues`，填写当前问题的 `issue_id`、`classification`（`confirmed` 或 `false_positive`）和具体说明。它不解除阻断门禁。
 - 疑似漏报：`POST /api/v1/listing-drafts/{task_id}/feedback/missed`，填写问题类别、所在位置、必要的原文片段和理由。已关闭任务也可提交，便于复盘真实决定。
 
@@ -158,6 +169,41 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary?scope=all
 - 管理员重置：打开“账号管理”的“管理员重置密码”，选择其他本地账号并填写新密码和至少两个字符的原因，或点击账号行的“重置密码”。`POST /api/v1/auth/users/{user_id}/reset-password` 会撤销目标全部会话并清除目标失败锁定；目标角色和启停状态不变，停用账号重置后仍不能登录。
 - 管理员不能通过重置入口修改自己，也不能借改密绕过当前密码校验；管理员本人使用右上角“修改密码”。最后一名启用管理员仍受停用/降级保护。
 - `password_changed` 与 `password_reset` 进入统一认证审计且只记录可信操作人、目标账号、原因及会话/锁定处理说明；不要在任何原因或截图中填写密码、哈希或会话令牌。
+
+### 4.6 审核 SLA 站内提醒
+
+管理员登录并取得当前会话的 CSRF 令牌后，可手工触发一次幂等扫描：
+
+```powershell
+$body = @{ upcoming_minutes = 1440; escalation_minutes = 1440 } | ConvertTo-Json
+Invoke-RestMethod -Method Post `
+  -Uri 'http://127.0.0.1:8000/api/v1/review-sla/scan' `
+  -Headers @{ 'X-CSRF-Token' = $csrf } `
+  -ContentType 'application/json; charset=utf-8' `
+  -Body $body
+```
+
+`upcoming_minutes` 默认 1440，允许 1 至 10080；`escalation_minutes` 默认 1440，允许 1 至 43200。扫描只处理 `needs_review` 和 `returned` 且存在截止时间的任务：服务端当前 UTC 时间落在 `[due_at, due_at + upcoming_minutes]` 时生成 `upcoming`；`due_at` 已过但逾期不足升级阈值时生成 `overdue`；逾期时间大于等于升级阈值时生成 `escalated`。恰好到期仍归即将到期，恰好达到升级阈值即升级，每个任务一次扫描最多命中一个阶段。
+
+普通提醒优先发给任务负责人，前提是负责人账号仍启用且角色为管理员或审核员；负责人缺失、停用或角色不符时发给全部启用管理员。升级提醒合并合规负责人与全部启用管理员并去重；没有任何可用管理员时回退扫描操作人。未启用认证的本地模式直接发给扫描操作人。
+
+重复调用扫描保持幂等，幂等键来自任务编号、提醒类型、截止时间和接收人编号的 SHA-256；修改任务截止时间后，新截止时间会形成新提醒周期，旧提醒仍保留。扫描只追加站内提醒，不改变审核状态、负责人、优先级、截止时间或草稿版本；它也不会发送邮件、短信或调用外部平台。
+
+当前用户查询自己的提醒，只支持分页和未读过滤：
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-sla/notifications?unread_only=true&limit=20&offset=0'
+```
+
+响应中的 `items` 只包含当前登录用户的提醒，`total` 是当前过滤结果总数，`unread_count` 是当前用户全部未读数，`limit` 允许 1 至 100，`offset` 不得为负。接收人通过以下接口幂等标记已读：
+
+```powershell
+Invoke-RestMethod -Method Post `
+  -Uri 'http://127.0.0.1:8000/api/v1/review-sla/notifications/1/read' `
+  -Headers @{ 'X-CSRF-Token' = $csrf }
+```
+
+重复标记同一提醒不会覆盖首次 `read_at`；提醒不存在或不属于当前用户时统一返回 404，不泄露其他接收人的归属。提醒和统一审计只保存固定模板中的 SKU、UTC 截止时间和提醒阶段，不得写入商品名称、商品原文、提示词正文、完整请求体、密钥或完整请求头。
 
 ## 5. 自动化检查与构建
 
@@ -171,7 +217,7 @@ uv run --no-sync pyright
 uv run --no-sync pytest -q
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `143 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0011`、库存同步幂等闭环、密码重置与会话/锁定处理、完整业务以及降级/再升级。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `220 passed, 2 skipped`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0012`、库存同步幂等闭环、密码重置与会话/锁定处理、完整业务以及降级/再升级。
 
 ### 5.2 前端
 
@@ -182,14 +228,15 @@ npm test -- --run
 npm run build
 ```
 
-截至本手册更新时，前端应得到 TypeScript 通过、Vitest `93 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `110 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
 
 ## 6. 数据位置、备份与恢复
 
 - 未配置 `SELLERFLOW_DATABASE_URL` 时使用兜底数据库 `data/sellerflow.db`，整个 `data/` 目录已被 Git 忽略；配置 PostgreSQL 后审核反馈与其他领域数据写入同一数据库，并须先执行新的 Alembic migration。
 - Alembic `20261231_0008` 为 `listing_tasks` 增加 `priority`（默认 `normal`）与可空 `due_at`，并扩展 `plan_updated` 事件类型。按当前开发期约定，旧任务直接使用普通优先级和无截止时间，不进行复杂历史回填；部署新代码前执行 `uv run alembic upgrade head`。
 - Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化用户名字段与索引。旧限流摘要由用户名和来源不可逆生成, 无法归属到目标账号, 因此升级时会清空这类 15 分钟短期锁定记录；账号、角色、会话和认证审计不被删除。
-- Alembic `20261231_0011` 增加 `inventory_sync_runs`、`inventory_sync_items` 和 `inventory_sync_events` 三张同步运行表及索引，不修改既有库存观察、规则版本或平台执行记录。升级后 `/health/ready` 才接受当前 schema 版本；部署前先停止写入并执行 `uv run alembic upgrade head`。
+- Alembic `20261231_0011` 新增独立追加表 `review_sla_notifications` 及接收人/任务索引。迁移不回填、不改写任务、版本、事件或认证数据；降级只删除该提醒表，既有审核数据不受影响。部署新代码前执行 `uv run alembic upgrade head`，服务就绪检查要求数据库位于该 head。
+- Alembic `20261231_0012` 增加 `inventory_sync_runs`、`inventory_sync_items` 和 `inventory_sync_events` 三张同步运行表及索引，不修改既有库存观察、规则版本或平台执行记录。升级后 `/health/ready` 才接受当前 `20261231_0012` schema 版本；部署前先停止写入并执行 `uv run alembic upgrade head`。
 - 备份前先停止后端，确保没有写入。建议用带日期的文件名：
 
 ```powershell
@@ -201,9 +248,9 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 - 本地备份目录不是生产备份方案；不要提交包含真实商品、审核人姓名或业务数据的数据库文件。
 - 不要手工修改正在被服务使用的 SQLite 表来绕过审核流程。需要修正内容时创建新任务并保留原历史。
 
-## 6.1 平台执行沙箱验证
+## 6.1 平台执行沙箱与 Shopify 开发测试店验证
 
-当前只装配 `sandbox` 模拟平台，不接收真实店铺凭据。先在工作台把一条审核任务“通过”，然后打开 `http://127.0.0.1:8000/docs`：
+普通入口 `sellerflow.main:app` 只装配 `sandbox` 模拟平台，不读取 `SHOPIFY_*` 配置。先按下面的 sandbox 路径验证本地执行链路，再在工作台把一条审核任务“通过”，然后打开 `http://127.0.0.1:8000/docs`：
 
 浏览器验证路径：打开 `http://127.0.0.1:5173`，在顶部进入“平台执行中心”，选择已批准草稿并点击“提交到模拟平台”。页面会显示 `SANDBOX · 模拟平台`、外部编号和当前状态；处于可售时可暂停，暂停后可恢复，处于待对账时必须点击“读回平台结果并核账”。下方可查看每次幂等动作和审计时间线。
 
@@ -222,7 +269,28 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 
 批量演练：展开“批量导入 ERP / 仓库库存清单”，每行输入 `SKU,数量`（例如 `BTL-EXEC-001,0`）并导入。页面会逐项显示自动暂停、自动恢复、无需动作或已跳过及原因；未知 SKU 和有多个有效执行任务的 SKU 不会被操作。
 
-模拟平台商品保存在进程内存，重启后端后外部模拟商品消失；SQLite 中的执行记录和审计仍保留，此时对账会确认“平台不存在”并把任务标记失败。这是 sandbox 的已知限制，真实平台连接器尚未实现。
+模拟平台商品保存在进程内存，重启后端后外部模拟商品消失；数据库中的执行记录和审计仍保留，此时对账会确认“平台不存在”并把任务标记失败。这是 sandbox 的已知限制。
+
+Shopify 开发测试店只能通过显式入口启用：
+
+```powershell
+uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reload
+```
+
+启用前在本地 `.env` 或当前进程环境中配置 `SHOPIFY_SHOP`，并从以下两种授权方式中只选一种：
+
+- 直连：`SHOPIFY_ADMIN_ACCESS_TOKEN`；
+- Client Credentials：`SHOPIFY_CLIENT_ID` 与 `SHOPIFY_CLIENT_SECRET`。
+
+`SHOPIFY_SHOP` 只接受裸子域或单层 `*.myshopify.com`；`SHOPIFY_TIMEOUT_SECONDS` 可选，默认 30 秒且只接受 0 到 300 的正数。配置不完整、域名非法或两种授权同时出现时，开发入口会在创建应用时失败。普通入口没有装配 Shopify 适配器时，以 `platform: shopify` 提交会返回固定 503，并且不会创建本地执行任务；进程重启后历史 Shopify 执行仍可只读查询，但新动作同样需要重新启用显式入口。
+
+只能使用已取得合法授权、专门用于联调的 Shopify 开发测试店。访问令牌、Client Secret、Cookie、Authorization、数据库 URL 和完整请求体不得写入命令、终端截图、日志、审计、问题单或提交；验证配置时只检查变量是否已设置，不打印变量值。
+
+该连接器固定请求 HTTPS Admin GraphQL `2026-10`，只发送已批准草稿的 SKU、标题、卖点、描述、搜索词和结构化属性，不发送商品原文、事实依据、审核意见、反馈理由或内部字段。创建使用确定性 handle `sellerflow-{execution_id}`；暂停和恢复通过商品 `DRAFT`/`ACTIVE` 状态更新。商品为 `ACTIVE` 只表示 Shopify 商品状态，不表示已发布到全部销售渠道。
+
+响应未知时执行任务进入 `reconciling`，必须使用原执行编号调用 `/reconcile` 读回，不得重新提交。Client Credentials 短期令牌只在进程内缓存；写请求遇到 401 时只清除缓存，不会自动重放，需由运营确认后发起下一次人工动作。第三方错误正文会被替换为固定中文提示。
+
+连接器会在当前进程内记录 Shopify 返回的 GraphQL 配额成本，并在下一次出站前按恢复速率保守检查余额；429/503 响应中的 `Retry-After` 会转为最长 300 秒的本地冷却。冷却或预算不足时接口返回固定“限流/配额不足”明确失败，不自动重试，也不会把等待时间或第三方原文写入响应、CSV、审计和日志。重启进程会清空这些内存状态，多实例之间不共享预算，因此仍以 Shopify 实际限流响应为准。
 
 ## 6.2 库存同步运行基础设施验证
 
@@ -252,6 +320,11 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 | 修改返回 422，提示引用了不存在的事实 | 人工稿引用了未提取字段 | 使用已有事实引用；不要只手填一个不存在的 `source_fields` |
 | 计划更新返回 422 | 优先级不在枚举内、请求为空、截止时间无时区或不晚于服务端当前时间 | 使用 `low/normal/high/urgent`；截止时间从带时区的 API 时间输入提交，或在工作台用本地时间控件重新选择未来时间 |
 | 计划更新返回 409 | 任务已批准，或提交的优先级与截止时间没有变化 | 已批准定稿不可再改计划；先刷新任务详情，再只提交实际变化的字段 |
+| 资料更新派生返回 422 | 商品名称和原文都与来源任务相同、字段超长或原因不足两个字符 | 至少修改名称或原文中的一项，并填写明确原因；只换 SKU 不足以派生 |
+| 资料更新派生返回 502/503 | 模型服务异常、模型输出无法通过依据核对，或本机缺少模型凭据 | 失败不会创建半成品任务；先处理模型连接或配置，再保留表单内容重新提交 |
+| SLA 扫描返回 403 | 当前账号不是管理员，或写请求缺少有效 CSRF 令牌 | 使用启用管理员会话并携带 CSRF；不要通过脚本绕过权限 |
+| SLA 触发已读返回 404 | 提醒编号不存在，或该提醒属于其他接收人 | 只处理当前账号通知列表返回的编号，不要探测或猜测其他用户编号 |
+| SLA 扫描或列表返回 422 | 扫描阈值越界/含未知字段，或 `unread_only/limit/offset` 非法 | 将到期窗口限制在 1 至 10080 分钟、升级阈值限制在 1 至 43200 分钟；`limit` 取 1 至 100，`offset` 不小于 0 |
 | 库存同步 POST 返回 503 | 默认应用未注入库存源适配器 | 当前没有真实 ERP/仓库连接器或启用它的环境变量；不要伪造配置或凭据。等待后续真实连接器实现，自动化测试通过依赖注入验证 |
 | 库存同步返回 409 | 同一幂等键被用于不同来源或可信操作人 | 为新来源或操作人生成新幂等键；同来源、同操作人重试继续复用原键，避免重复拉取和重复应用 |
 | 库存同步运行显示 `partial_failed` 或 `failed` | 快照超量、适配器失败、条目非法、重复 SKU 或规则异常 | 先查看运行详情的逐项固定说明并修复库存源数据；修复后使用新幂等键重新发起，重放旧键不会重新拉取或重跑规则 |
@@ -262,6 +335,10 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 | 停用账号重置成功后仍无法登录 | 重置只恢复密码材料并撤销旧会话，不改变启停状态 | 确认账号是否仍为停用；确需恢复使用由管理员按现有流程重新启用，再使用新密码登录 |
 | 前端显示无法连接后端 | FastAPI 未启动、端口不一致或代理目标错误 | 确认后端健康检查，默认代理到 8000；其他端口设置 `VITE_API_PROXY_TARGET` 后重启前端 |
 | 端口已被占用 | 已有后端或 Vite 实例 | 使用已有实例；或换端口并同步修改代理地址。修改后端端口后要设置前端代理变量 |
+| `platform: shopify` 返回 503 | 启动的是普通 `sellerflow.main:app`，或显式进程未装配对应连接器 | 仅在具备合法授权测试店配置时使用 `create_shopify_dev_app` 工厂启动；否则继续使用 sandbox，不要绕过检查 |
+| 显式 Shopify 入口启动失败 | `SHOPIFY_SHOP` 缺失/非法、凭据缺失或两种授权方式混用 | 检查 `.env` 或环境变量中的店铺名与授权组合，不打印令牌或 Secret；只保留一种授权方式后重启 |
+| Shopify 执行停在 `reconciling` | 超时、断线、5xx、GraphQL/响应异常或商品标识不一致 | 先调用对账接口读回平台状态，不要再次提交；确认商品不存在前不要用新幂等键重试 |
+| Shopify 返回限流或 GraphQL 配额不足 | 平台 429、`Retry-After` 冷却中，或进程内预算尚未恢复 | 等待冷却和配额恢复后再发起人工动作；不要通过自动重试、重启或并发请求绕过，也不要重复提交未确认的写入 |
 | 数据库暂时被锁 | 多个后端写同一 SQLite 文件或备份时未停服务 | 本地试运行只保留一个后端实例，备份前停止服务，稍后重试 |
 | 前端页面能开但接口 404/502 | Vite 代理目标端口没有启动对应后端，或访问了错误端口 | 检查 5173 的代理目标及目标后端 `/health/live` |
 | 测试提示缺少依赖 | 未同步锁定依赖或未安装 npm 包 | 后端执行 `uv sync --frozen`，前端在 `frontend/` 执行 `npm install` |
@@ -270,11 +347,13 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 
 - 后端通过 `structlog` 向标准输出打印单行 JSON 访问日志，当前仍在 Uvicorn 与 Vite 终端窗口查看；尚未接入集中日志采集、检索、告警和链路追踪。
 - 每个 HTTP 请求都会校验或生成 `X-Request-ID` 并写入响应头。外部编号仅接受 1 至 64 位 ASCII 字母、数字及 `._:-`；缺失、重复、超长或包含其他字符时由服务端重新生成，避免日志注入或伪造编号。
-- 访问日志只记录固定白名单字段：`timestamp`、`level`、`event`、`request_id`、`method`、`path`、`status_code` 和 `duration_ms`。查询串、请求头和请求体不会进入访问日志；`Authorization`、`Cookie`、CSRF、数据库 URL、DeepSeek 密钥、商品原文、提示词正文和完整请求体必须保持排除。
+- 访问日志只记录固定白名单字段：`timestamp`、`level`、`event`、`request_id`、`method`、`path`、`status_code` 和 `duration_ms`。查询串、请求头和请求体不会进入访问日志；`Authorization`、`Cookie`、CSRF、数据库 URL、DeepSeek/Shopify 密钥、商品原文、提示词正文和完整请求体必须保持排除。
+- SLA 站内提醒和统一审计只展示固定模板生成的 SKU、UTC 截止时间与提醒阶段；不要把商品名称、商品原文、提示词正文、密钥或完整请求体写入通知、审计说明或故障记录。
 - 404/405/500/503 以及未处理异常同样记录访问日志并携带请求编号，原有状态码和响应正文保持不变。排查问题应先用响应头 `X-Request-ID` 关联日志，不要把密钥、商品原文或完整请求体粘贴到问题单。
 - 日志、截图和问题单中不得出现完整 API Key、`.env` 内容、完整个人敏感信息。
 - 库存同步适配器异常和规则执行异常只写入固定中文失败说明，不记录底层异常、外部响应正文或完整库存快照；统一审计不展示来源标识和幂等键。排查时关联运行编号与响应头 `X-Request-ID`，不要把真实库存清单或连接串粘贴到问题单。
-- 如果密钥被误发到聊天、截图或仓库，应立即到模型平台撤销并生成新密钥，更新本地 `.env`/环境变量，再重启后端；旧密钥作废。
+- 如果模型或 Shopify 密钥被误发到聊天、截图或仓库，应立即到对应平台撤销并生成新密钥，更新本地 `.env`/环境变量，再重启后端；旧密钥作废。
+- 如果真实 ERP/仓库连接器凭据被误发到聊天、截图或仓库，应立即在对应系统撤销并生成新凭据，更新本地 `.env`/环境变量，再重启后端；旧凭据作废。
 - `.env`、`data/`、`artifacts/`、`frontend/node_modules/` 和 `frontend/dist/` 已被 Git 忽略，提交前仍应使用 `git status` 确认没有误加入数据库或密钥。
 
 ## 9. 当前部署限制与生产前检查
@@ -289,7 +368,7 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 - GitHub 私有仓库套餐升级或改为公开仓库后启用服务端分支保护；当前已通过 PR 流程和 CI 约束协作；
 - 发布、回滚、密钥轮换和故障应急流程。
 
-真实平台写入与真实 ERP/仓库库存同步尚未接入，当前版本不得配置任何真实店铺、ERP 或仓库凭据，也不得绕过人工审核直接执行外部动作。
+Shopify 连接器只允许在显式开发入口中用于合法授权的开发测试店，普通入口和生产部署不得自动读取店铺凭据。真实平台的生产授权、销售渠道发布控制、重试监控、密钥轮换和运维能力尚未完成，不能把本地 mock 验证当成真实店铺上线证据。真实 ERP/仓库库存同步尚未接入，当前版本不得配置真实 ERP 或仓库凭据，也不得绕过人工审核直接执行外部动作。
 
 ## 10. PostgreSQL 本机运维
 

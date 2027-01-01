@@ -23,6 +23,7 @@ SNAPSHOT_TABLES = (
     "listing_tasks",
     "listing_task_versions",
     "listing_task_events",
+    "review_sla_notifications",
     "platform_executions",
     "execution_actions",
     "execution_events",

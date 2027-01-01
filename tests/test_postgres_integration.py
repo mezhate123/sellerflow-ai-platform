@@ -105,6 +105,7 @@ def reset_database(url: str) -> None:
         "execution_actions",
         "platform_executions",
         "listing_rule_feedback_dispositions",
+        "review_sla_notifications",
         "listing_task_events",
         "listing_task_versions",
         "listing_tasks",
@@ -399,7 +400,7 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
     command.upgrade(config, "head")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("20261231_0011",)
+        assert version == ("20261231_0012",)
         login_attempt_columns = {
             str(row[0])
             for row in connection.execute(

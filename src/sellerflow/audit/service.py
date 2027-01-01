@@ -8,6 +8,7 @@ from sellerflow.auth.store import AuthStore
 from sellerflow.database import database_identity
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.inventory_sync.store import InventorySyncStore
+from sellerflow.listing.review_sla_store import ReviewSlaStore
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.rules.store import InventoryRuleStore
 
@@ -47,6 +48,7 @@ class AuditService:
         if database_identity(self._inventory_sync_store.database_target) != expected_identity:
             raise ValueError("库存同步与审计查询必须使用同一个数据库")
         self._auth_store = AuthStore(review_store.database_target)
+        self._sla_store = ReviewSlaStore(review_store.database_target)
         self._store = store if store is not None else AuditStore(review_store.database_target)
 
     def list_events(self, query: AuditEventQuery) -> AuditEventListResponse:
@@ -56,6 +58,7 @@ class AuditService:
         self._rule_store.ensure_schema()
         self._inventory_sync_store.ensure_schema()
         self._auth_store.ensure_schema()
+        self._sla_store.ensure_schema()
         return self._store.list_events(query)
 
     def export_csv(self, query: AuditEventQuery) -> bytes:
