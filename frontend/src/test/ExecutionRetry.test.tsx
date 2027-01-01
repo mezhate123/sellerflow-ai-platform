@@ -111,6 +111,8 @@ describe("执行中心失败动作重试", () => {
     fireEvent.change(screen.getByLabelText(/重试原因/), {
       target: { value: "已确认平台未创建商品并修复校验条件" },
     });
+    // 输入原因后等待 React 完成可用状态更新, 避免在按钮仍禁用时点击导致漏掉重试调用.
+    await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
 
     await waitFor(() => {
