@@ -223,6 +223,14 @@ stateDiagram-v2
 
 Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `username` 与索引, 使改密时能按目标账号精确清除跨来源锁定。升级前旧记录的摘要无法反推账号, 因此迁移清空这段短暂限流状态, 保留全部账号、角色、会话历史与认证审计。
 
+### 6.13 商品资料更新派生与任务谱系
+
+`POST /api/v1/listing-drafts/{task_id}/source-revisions` 允许从任意状态的现有任务（待审核、已退回或已批准）使用修正或补充后的商品资料派生新任务。请求必须提供至少两个字符的 `reason`、完整 `product_name` 和 `source_text`，可选 `new_sku`；服务端继承来源任务的 `target_marketplace`、`data_source` 与 `trial_cohort`，客户端不能借派生入口改写来源归属。商品名称和原文都与来源任务一致时返回 422，任务不存在返回 404。
+
+派生动作重新调用模型并执行当前依据核对与确定性规则检查，只有生成成功后才在一个事务内创建新的待审核任务、AI 版本 1 和创建事件；模型不可用仍返回 503、模型或依据失败返回 502，且不会写入半成品任务。新任务继续保持 `needs_review` 与版本 1，来源任务的状态、版本、原文、评论、反馈和审核结论均保持不变。
+
+任务谱系复用 `listing_task_events.details_json`，不新增数据库迁移：创建事件记录 `revision_of_task_id`、派生时来源任务的 `revision_of_version`、`revision_kind`（`source_update` 或 `approved_final`）、`changed_fields` 和 `comment`。详情接口把上述字段映射进事件；前端在派生任务顶部展示来源任务摘要与跳转入口。前端在模型生成期间禁用提交按钮以减少重复点击，但接口未引入幂等键，重复提交仍会各自创建独立派生任务，操作时只应点击一次。
+
 ## 7. 当前 API
 
 | 方法与路径 | 成功结果 | 常见错误 |
@@ -238,6 +246,7 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 | `GET /api/v1/listing-drafts/{task_id}/versions/{version}` | 200，指定版本的草稿、事实和检查报告 | 404 任务或版本不存在；422 版本号无效 |
 | `POST /api/v1/listing-drafts/{task_id}/versions/{version}/restore` | 200，追加新版本并返回更新后的任务详情 | 404 任务或版本不存在；409 非待审核或来源为当前版本；422 原因/引用无效 |
 | `POST /api/v1/listing-drafts/{task_id}/revisions` | 200，从已批准定稿创建新的待审核修订任务 | 404 任务不存在；409 未批准或版本不一致；422 原因无效 |
+| `POST /api/v1/listing-drafts/{task_id}/source-revisions` | 200，用更新后的商品资料重新生成并派生待审核任务，写入来源谱系 | 404 任务不存在；422 名称和原文未变化或输入无效；502 模型失败或输出无法核验；503 缺模型凭据 |
 | `PUT /api/v1/listing-drafts/{task_id}/assignment` | 200，更新负责人并追加 assigned/unassigned 事件 | 404 任务/账号不存在；403 越权认领；409 已批准或负责人未变化 |
 | `PATCH /api/v1/listing-drafts/{task_id}/plan` | 200，更新优先级/截止时间并追加 plan_updated 事件 | 404；403 无审核编辑权限；409 已批准或值未变化；422 非法/空计划、无时区或过去截止时间 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 200，更新后的任务详情 | 404；409 已关闭；422 草稿或事实引用无效 |

@@ -22,6 +22,7 @@ import type {
   ListingTaskListOptions,
   ListingTaskListResponse,
   TaskPlanUpdateRequest,
+  TaskSourceRevisionRequest,
   ListingVersionDetail,
   ListingVersionHistoryResponse,
   ReviewAction,
@@ -230,6 +231,17 @@ export function createListingRevision(
   return request<ListingTaskDetail>(
     `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/revisions`,
     { method: "POST", body: JSON.stringify({ reason, new_sku: newSku }) },
+  );
+}
+
+/** 用修正或补充后的商品资料派生新的待审核任务, 原任务和来源资料保持不变. */
+export function createListingSourceRevision(
+  taskId: string,
+  input: TaskSourceRevisionRequest,
+): Promise<ListingTaskDetail> {
+  return request<ListingTaskDetail>(
+    `/api/v1/listing-drafts/${encodeURIComponent(taskId)}/source-revisions`,
+    { method: "POST", body: JSON.stringify(input) },
   );
 }
 

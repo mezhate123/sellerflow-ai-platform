@@ -34,6 +34,7 @@ from sellerflow.listing.task_models import (
     TaskPlanUpdateRequest,
     TaskRevisionRequest,
     TaskSort,
+    TaskSourceRevisionRequest,
 )
 from sellerflow.listing.task_store import ReviewTaskStore
 
@@ -212,6 +213,52 @@ class ListingTaskService:
             creation_details={
                 "revision_of_task_id": task_id,
                 "revision_of_version": current.approved_version,
+                "revision_kind": "approved_final",
+                "comment": request.reason,
+            },
+        )
+
+    async def create_source_revision_task(
+        self, task_id: str, request: TaskSourceRevisionRequest, actor: str
+    ) -> ListingTaskDetail:
+        """用修正或补充后的商品资料派生新任务, 重新调用模型并保留来源谱系."""
+        current = self._store.get_task(task_id)
+        # 商品名称和原文都未变化时拒绝, 防止只换 SKU 或无意义地重复生成任务.
+        if (
+            request.product_name == current.product_name
+            and request.source_text == current.source.source_text
+        ):
+            raise InvalidDraftEditError(
+                "商品名称和原始资料内容都与来源任务一致, 请至少修改一项后再创建派生任务"
+            )
+        sku = request.new_sku or current.sku
+        # 目标站点、数据来源和真实试用批次由服务端继承, 客户端不能借派生任务篡改来源.
+        source = ProductSource(
+            sku=sku,
+            product_name=request.product_name,
+            source_text=request.source_text,
+            target_marketplace=current.target_marketplace,
+            data_source=current.data_source,
+            trial_cohort=current.trial_cohort,
+        )
+        # 先完成模型生成与确定性检查, 失败时不会写入任何新任务或来源链接.
+        generated = await self._generation.create_draft(source)
+        changed_fields: list[str] = []
+        if request.product_name != current.product_name:
+            changed_fields.append("product_name")
+        if request.source_text != current.source.source_text:
+            changed_fields.append("source_text")
+        if sku != current.sku:
+            changed_fields.append("sku")
+        return self._store.create_task(
+            source,
+            generated,
+            created_by=actor,
+            creation_details={
+                "revision_of_task_id": task_id,
+                "revision_of_version": current.current_version,
+                "revision_kind": "source_update",
+                "changed_fields": changed_fields,
                 "comment": request.reason,
             },
         )
