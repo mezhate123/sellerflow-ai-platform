@@ -56,6 +56,42 @@ class InventorySyncRunRequest(BaseModel):
         return value
 
 
+class InventorySyncRetryRequest(BaseModel):
+    """为已失败运行创建一条新同步运行的受控重试请求."""
+
+    # 重试只能继承原运行来源, 不接受客户端重新指定, 防止借重试改写来源语义.
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+    )
+    actor: str = Field(min_length=1, max_length=100)
+    # 原因用于确认操作意图但不落库, 避免自由文本把敏感资料带入审计或响应.
+    reason: str = Field(min_length=2, max_length=500)
+
+    @field_validator("actor")
+    @classmethod
+    def reject_actor_control_characters(cls, value: str) -> str:
+        """拒绝操作人中的控制字符, 防止认证关闭的兼容路径污染文本与审计存储."""
+        if not value.strip():
+            raise ValueError("操作人不能为空或仅包含空白")
+        if any(ord(character) < 32 or ord(character) == 127 for character in value):
+            raise ValueError("操作人不能包含控制字符")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        """要求重试原因包含至少两个非空白字符, 并拒绝控制字符."""
+        if len(value.strip()) < 2:
+            raise ValueError("重试原因至少需要两个非空白字符")
+        if any(ord(character) < 32 or ord(character) == 127 for character in value):
+            raise ValueError("重试原因不能包含控制字符")
+        return value
+
+
 class InventorySyncRunStatus(StrEnum):
     """一次库存同步运行的最终或处理中状态."""
 
@@ -92,6 +128,7 @@ class InventorySyncRunSummary(BaseModel):
     """库存同步运行列表项和详情共享的摘要信息."""
 
     id: str
+    retry_of_run_id: str | None = None
     source: str
     idempotency_key: str
     actor: str

@@ -10,8 +10,10 @@ from sellerflow.inventory_sync.errors import (
     InventorySourceUnavailableError,
     InventorySyncIdempotencyConflictError,
     InventorySyncNotFoundError,
+    InventorySyncNotRetryableError,
 )
 from sellerflow.inventory_sync.models import (
+    InventorySyncRetryRequest,
     InventorySyncRunDetail,
     InventorySyncRunListResponse,
     InventorySyncRunRequest,
@@ -47,6 +49,41 @@ def create_inventory_sync_router(
         except InventorySyncIdempotencyConflictError as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+
+    @router.post(
+        "/runs/{run_id}/retry",
+        response_model=InventorySyncRunDetail,
+        summary="重试失败或部分失败的库存同步运行",
+    )
+    async def retry_run(
+        run_id: str,
+        request: InventorySyncRetryRequest,
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_WRITE))],
+    ) -> InventorySyncRunDetail:
+        """创建带来源谱系的新运行, 不修改原失败记录或复用它的事件."""
+        trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
+        try:
+            return await service.retry_failed_run(run_id, trusted_request)
+        except InventorySyncNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+        except InventorySyncNotRetryableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+        except InventorySyncIdempotencyConflictError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+        except InventorySourceUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=str(exc),
             ) from exc
 

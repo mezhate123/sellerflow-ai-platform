@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from sellerflow.execution.service import PlatformExecutionService
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.inventory_sync.models import InventorySourceItem
 from sellerflow.inventory_sync.source import InventorySourceAdapter
+from sellerflow.inventory_sync.store import InventorySyncStore
 from sellerflow.listing.models import (
     DraftAttribute,
     GeneratedListingContent,
@@ -194,6 +196,20 @@ def sync_payload(
         "idempotency_key": idempotency_key,
         "source": source,
         "actor": actor,
+    }
+
+
+def retry_payload(
+    idempotency_key: str,
+    *,
+    actor: str = "库存运营",
+    reason: str = "库存快照源数据已修复",
+) -> dict[str, str]:
+    """构造合法的受控重试请求, 测试可按需覆盖单字段验证输入边界."""
+    return {
+        "idempotency_key": idempotency_key,
+        "actor": actor,
+        "reason": reason,
     }
 
 
@@ -386,7 +402,7 @@ async def test_same_key_with_different_source_or_actor_returns_conflict(
     )
 
     assert source_conflict.status_code == 409
-    assert "其他库存同步来源或操作人" in source_conflict.json()["detail"]
+    assert "其他库存同步请求、来源或操作人" in source_conflict.json()["detail"]
     assert actor_conflict.status_code == 409
     assert len(inventory.calls) == 1
 
@@ -843,3 +859,651 @@ async def test_unified_audit_filters_sync_events_without_source_or_key(
     assert search_key.json()["total"] == 0
     assert exported.status_code == 200
     assert "库存同步运行" in exported.content.decode("utf-8-sig")
+
+
+async def test_failed_run_retry_creates_linked_run_and_replays_without_second_call(
+    tmp_path: Path,
+) -> None:
+    """失败运行重试会新建谱系运行, 原记录不变, 同键重放不重复访问适配器."""
+    database = tmp_path / "retry-success.db"
+    inventory = SequenceInventoryAdapter(
+        [
+            [InventorySourceItem(sku="", quantity=1)],
+            [],
+        ]
+    )
+    app = build_app(database, inventory)
+
+    original = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("retry-original-failed", actor="库存运营"),
+    )
+    original_id = str(original.json()["id"])
+    retried = await request(
+        app,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{original_id}/retry",
+        retry_payload("retry-success-key", actor="库存运营"),
+    )
+    replayed = await request(
+        app,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{original_id}/retry",
+        retry_payload("retry-success-key", actor="库存运营"),
+    )
+    original_after = await request(
+        app,
+        "GET",
+        f"/api/v1/inventory-sync/runs/{original_id}",
+    )
+    listed = await request(app, "GET", "/api/v1/inventory-sync/runs")
+
+    assert original.status_code == 200
+    assert original.json()["status"] == "failed"
+    assert original.json()["retry_of_run_id"] is None
+    assert retried.status_code == 200
+    assert retried.json()["status"] == "completed"
+    assert retried.json()["id"] != original_id
+    assert retried.json()["retry_of_run_id"] == original_id
+    assert replayed.status_code == 200
+    assert replayed.json()["id"] == retried.json()["id"]
+    assert len(inventory.calls) == 2
+    assert inventory.calls[0] == original_id
+    assert inventory.calls[1] == retried.json()["id"]
+    assert original_after.json()["status"] == "failed"
+    assert original_after.json()["retry_of_run_id"] is None
+    assert original_after.json()["failed_count"] == 1
+    assert listed.json()["total"] == 2
+    assert {item["retry_of_run_id"] for item in listed.json()["items"]} == {
+        None,
+        original_id,
+    }
+
+
+async def test_partial_failed_run_is_retryable(tmp_path: Path) -> None:
+    """部分失败属于终态失败, 允许创建新运行并重新拉取完整快照."""
+    inventory = SequenceInventoryAdapter(
+        [
+            [
+                InventorySourceItem(sku="M3-RETRY-UNKNOWN", quantity=1),
+                InventorySourceItem(sku="", quantity=2),
+            ],
+            [InventorySourceItem(sku="M3-RETRY-UNKNOWN", quantity=3)],
+        ]
+    )
+    app = build_app(tmp_path / "retry-partial.db", inventory)
+
+    original = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("partial-failed-original"),
+    )
+    original_id = str(original.json()["id"])
+    retried = await request(
+        app,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{original_id}/retry",
+        retry_payload("partial-failed-retry"),
+    )
+
+    assert original.status_code == 200
+    assert original.json()["status"] == "partial_failed"
+    assert retried.status_code == 200
+    assert retried.json()["status"] == "completed"
+    assert retried.json()["retry_of_run_id"] == original_id
+    assert len(inventory.calls) == 2
+
+
+async def test_completed_pending_and_running_runs_cannot_be_retried(
+    tmp_path: Path,
+) -> None:
+    """成功、待处理和运行中的记录都返回 409, 且不会增加运行或调用适配器."""
+    database = tmp_path / "not-retryable.db"
+    inventory = StaticInventoryAdapter([])
+    app = build_app(database, inventory)
+    completed = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("not-retryable-completed"),
+    )
+    store = InventorySyncStore(database)
+    pending, _ = store.create_run(
+        source="erp-main",
+        actor="库存运营",
+        idempotency_key="not-retryable-pending",
+    )
+    running, _ = store.create_run(
+        source="erp-main",
+        actor="库存运营",
+        idempotency_key="not-retryable-running",
+    )
+    store.mark_running(running.id)
+
+    rejected: list[httpx.Response] = []
+    for index, run_id in enumerate([str(completed.json()["id"]), pending.id, running.id]):
+        rejected.append(
+            await request(
+                app,
+                "POST",
+                f"/api/v1/inventory-sync/runs/{run_id}/retry",
+                retry_payload(f"not-retryable-attempt-{index}"),
+            )
+        )
+    listed = await request(app, "GET", "/api/v1/inventory-sync/runs")
+
+    assert all(response.status_code == 409 for response in rejected)
+    assert all("只有失败或部分失败" in response.text for response in rejected)
+    assert listed.json()["total"] == 3
+    assert len(inventory.calls) == 1
+
+
+async def test_retry_idempotency_conflicts_across_runs_actors_and_normal_create(
+    tmp_path: Path,
+) -> None:
+    """重试幂等键不能跨原运行、操作人或普通同步入口复用."""
+    inventory = StaticInventoryAdapter([InventorySourceItem(sku="", quantity=1)])
+    app = build_app(tmp_path / "retry-conflicts.db", inventory)
+    first = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("retry-conflict-original-a", actor="运营甲"),
+    )
+    second = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("retry-conflict-original-b", actor="运营甲"),
+    )
+    first_id = str(first.json()["id"])
+    second_id = str(second.json()["id"])
+    created_retry = await request(
+        app,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{first_id}/retry",
+        retry_payload("shared-retry-key", actor="运营甲"),
+    )
+
+    other_run = await request(
+        app,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{second_id}/retry",
+        retry_payload("shared-retry-key", actor="运营甲"),
+    )
+    other_actor = await request(
+        app,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{first_id}/retry",
+        retry_payload("shared-retry-key", actor="运营乙"),
+    )
+    normal_create = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("shared-retry-key", actor="运营甲"),
+    )
+    listed = await request(app, "GET", "/api/v1/inventory-sync/runs")
+
+    assert created_retry.status_code == 200
+    assert created_retry.json()["retry_of_run_id"] == first_id
+    assert other_run.status_code == 409
+    assert other_actor.status_code == 409
+    assert normal_create.status_code == 409
+    assert "其他库存同步重试请求" in other_run.json()["detail"]
+    assert "其他库存同步重试请求" in other_actor.json()["detail"]
+    assert "其他库存同步请求" in normal_create.json()["detail"]
+    assert listed.json()["total"] == 3
+    assert len(inventory.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"idempotency_key": ""},
+        {"idempotency_key": "retry key"},
+        {"idempotency_key": "r" * 129},
+        {"reason": ""},
+        {"reason": " "},
+        {"reason": " a"},
+        {"reason": "原因\n换行"},
+        {"reason": "原" * 501},
+        {"actor": ""},
+        {"actor": "   "},
+        {"actor": "bad\nactor"},
+        {"actor": "a" * 101},
+        {"source": "不可指定来源"},
+    ],
+)
+async def test_invalid_retry_request_is_rejected_before_run_creation(
+    tmp_path: Path,
+    overrides: dict[str, str],
+) -> None:
+    """非法编号、原因、操作人或额外字段返回 422, 不新增运行也不访问适配器."""
+    inventory = StaticInventoryAdapter([InventorySourceItem(sku="", quantity=1)])
+    app = build_app(tmp_path / "invalid-retry.db", inventory)
+    original = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("invalid-retry-original"),
+    )
+    original_id = str(original.json()["id"])
+
+    response = await request(
+        app,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{original_id}/retry",
+        {**retry_payload("valid-retry-key"), **overrides},
+    )
+    listed = await request(app, "GET", "/api/v1/inventory-sync/runs")
+
+    assert response.status_code == 422
+    assert listed.json()["total"] == 1
+    assert len(inventory.calls) == 1
+
+
+async def test_retrying_missing_run_returns_404_without_adapter_call(
+    tmp_path: Path,
+) -> None:
+    """不存在原运行返回中文 404, 不创建记录也不访问库存源."""
+    inventory = StaticInventoryAdapter([])
+    app = build_app(tmp_path / "retry-missing.db", inventory)
+
+    response = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs/missing-run/retry",
+        retry_payload("missing-run-retry"),
+    )
+    listed = await request(app, "GET", "/api/v1/inventory-sync/runs")
+
+    assert response.status_code == 404
+    assert "不存在" in response.json()["detail"]
+    assert listed.json()["total"] == 0
+    assert inventory.calls == []
+
+
+async def test_retry_without_adapter_returns_503_without_consuming_key(
+    tmp_path: Path,
+) -> None:
+    """未配置适配器时重试返回 503, 后续注入适配器仍可使用同一重试编号."""
+    database = tmp_path / "retry-unavailable.db"
+    failing_inventory = StaticInventoryAdapter([InventorySourceItem(sku="", quantity=1)])
+    original_app = build_app(database, failing_inventory)
+    original = await request(
+        original_app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("retry-unavailable-original"),
+    )
+    original_id = str(original.json()["id"])
+    payload = retry_payload("reusable-retry-key")
+
+    unavailable = await request(
+        build_app(database),
+        "POST",
+        f"/api/v1/inventory-sync/runs/{original_id}/retry",
+        payload,
+    )
+    listed_after_unavailable = await request(
+        build_app(database),
+        "GET",
+        "/api/v1/inventory-sync/runs",
+    )
+    successful_inventory = StaticInventoryAdapter([])
+    configured = build_app(database, successful_inventory)
+    retried = await request(
+        configured,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{original_id}/retry",
+        payload,
+    )
+
+    assert unavailable.status_code == 503
+    assert "尚未配置库存源适配器" in unavailable.json()["detail"]
+    assert listed_after_unavailable.json()["total"] == 1
+    assert retried.status_code == 200
+    assert retried.json()["status"] == "completed"
+    assert retried.json()["retry_of_run_id"] == original_id
+    assert len(failing_inventory.calls) == 1
+    assert len(successful_inventory.calls) == 1
+
+
+async def test_retry_permissions_csrf_and_trusted_actor(tmp_path: Path) -> None:
+    """重试复用执行写权限与 CSRF, 启用认证时覆盖请求中的伪造操作人."""
+    database = tmp_path / "retry-permissions.db"
+    auth = AuthStore(database)
+    auth.ensure_schema()
+    auth.create_user(
+        "retry_operator",
+        "库存运营员",
+        "correct-horse-battery",
+        Role.OPERATOR,
+    )
+    auth.create_user(
+        "retry_auditor",
+        "库存审计员",
+        "correct-horse-battery",
+        Role.AUDITOR,
+    )
+    inventory = SequenceInventoryAdapter(
+        [
+            [InventorySourceItem(sku="", quantity=1)],
+            [],
+        ]
+    )
+    app = build_app(database, inventory, auth_enabled=True)
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as auditor,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as operator,
+    ):
+        auditor_login = await auditor.post(
+            "/api/v1/auth/login",
+            json={"username": "retry_auditor", "password": "correct-horse-battery"},
+        )
+        operator_login = await operator.post(
+            "/api/v1/auth/login",
+            json={"username": "retry_operator", "password": "correct-horse-battery"},
+        )
+        assert auditor_login.status_code == 200
+        assert operator_login.status_code == 200
+        auditor_csrf = str(auditor_login.json()["csrf_token"])
+        operator_csrf = str(operator_login.json()["csrf_token"])
+        original = await operator.post(
+            "/api/v1/inventory-sync/runs",
+            json=sync_payload("retry-auth-original", actor="伪造原操作人"),
+            headers={"X-CSRF-Token": operator_csrf},
+        )
+        assert original.status_code == 200
+        original_id = str(original.json()["id"])
+        payload = retry_payload("retry-auth-key", actor="伪造管理员")
+
+        forbidden_role = await auditor.post(
+            f"/api/v1/inventory-sync/runs/{original_id}/retry",
+            json=payload,
+            headers={"X-CSRF-Token": auditor_csrf},
+        )
+        missing_csrf = await operator.post(
+            f"/api/v1/inventory-sync/runs/{original_id}/retry",
+            json=payload,
+        )
+        retried = await operator.post(
+            f"/api/v1/inventory-sync/runs/{original_id}/retry",
+            json=payload,
+            headers={"X-CSRF-Token": operator_csrf},
+        )
+
+    assert forbidden_role.status_code == 403
+    assert missing_csrf.status_code == 403
+    assert retried.status_code == 200
+    assert retried.json()["actor"] == "库存运营员 (retry_operator)"
+    assert retried.json()["actor"] != payload["actor"]
+    assert retried.json()["retry_of_run_id"] == original_id
+    assert len(inventory.calls) == 2
+
+
+async def test_retry_adapter_failure_redacts_response_database_and_audit(
+    tmp_path: Path,
+) -> None:
+    """重试期间适配器异常、原因及底层次敏内容均不得泄露到响应、数据库或审计."""
+    database = tmp_path / "retry-adapter-secret.db"
+    secrets = (
+        "postgresql://sellerflow:SECRET_RETRY_DB@127.0.0.1/sellerflow",
+        "Authorization: Bearer SECRET_RETRY_TOKEN",
+        "DEEPSEEK_API_KEY=SECRET_RETRY_KEY",
+    )
+    inventory = RaisingInventoryAdapter(RuntimeError("重试上游失败: " + " | ".join(secrets)))
+    app = build_app(database, inventory)
+    original = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("retry-adapter-original"),
+    )
+    original_id = str(original.json()["id"])
+    sensitive_reason = "修复 " + secrets[-1]
+    retried = await request(
+        app,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{original_id}/retry",
+        retry_payload("retry-adapter-key", reason=sensitive_reason),
+    )
+    detail = await request(
+        app,
+        "GET",
+        f"/api/v1/inventory-sync/runs/{retried.json()['id']}",
+    )
+    audit = await request(
+        app,
+        "GET",
+        "/api/v1/audit-events",
+        params={"domain": "inventory", "event_type": "inventory_sync_failed"},
+    )
+
+    assert original.status_code == 200
+    assert retried.status_code == 200
+    assert retried.json()["status"] == "failed"
+    assert retried.json()["retry_of_run_id"] == original_id
+    assert retried.json()["result_message"] == "库存源读取失败, 未应用任何库存规则"
+    assert detail.json()["result_message"] == retried.json()["result_message"]
+    assert audit.json()["total"] == 2
+    combined = original.text + retried.text + detail.text + audit.text
+    raw_database = database.read_bytes()
+    for secret in (*secrets, sensitive_reason):
+        assert secret not in combined
+        assert secret.encode() not in raw_database
+    assert len(inventory.calls) == 2
+
+
+async def test_retry_rule_failure_redacts_exception_and_marks_new_run_failed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """重试复用规则边界脱敏, 未预期规则异常只形成固定失败说明."""
+    database = tmp_path / "retry-rule-exception.db"
+    inventory = StaticInventoryAdapter(
+        [InventorySourceItem(sku="M3-RETRY-RULE-ERROR", quantity=10)]
+    )
+    app = build_app(database, inventory)
+    await create_active_execution(
+        app,
+        sku="M3-RETRY-RULE-ERROR",
+        suffix="retry-rule-error",
+    )
+    secret = "postgresql://user:SECRET_RETRY_RULE_DB@db/sellerflow"
+
+    async def explode(
+        self: PlatformExecutionService,
+        request: InventoryBatchRequest,
+    ) -> InventoryBatchResponse:
+        """模拟规则服务在重试期间抛出携带数据库地址的未预期异常."""
+        del self, request
+        raise RuntimeError(secret)
+
+    monkeypatch.setattr(PlatformExecutionService, "batch_update_inventory", explode)
+    original = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("retry-rule-original"),
+    )
+    original_id = str(original.json()["id"])
+    retried = await request(
+        app,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{original_id}/retry",
+        retry_payload("retry-rule-key"),
+    )
+    detail = await request(
+        app,
+        "GET",
+        f"/api/v1/inventory-sync/runs/{retried.json()['id']}",
+    )
+    audit = await request(
+        app,
+        "GET",
+        "/api/v1/audit-events",
+        params={"domain": "inventory", "event_type": "inventory_sync_failed"},
+    )
+
+    assert original.status_code == 200
+    assert original.json()["status"] == "failed"
+    assert retried.status_code == 200
+    assert retried.json()["status"] == "failed"
+    assert retried.json()["retry_of_run_id"] == original_id
+    assert "库存规则执行失败" in retried.json()["items"][0]["message"]
+    assert retried.json()["result_message"] == "库存同步失败, 请查看逐项结果"
+    assert audit.json()["total"] == 2
+    assert secret not in original.text + retried.text + detail.text + audit.text
+    assert secret.encode() not in database.read_bytes()
+    assert len(inventory.calls) == 2
+
+
+async def test_retry_audit_uses_fixed_summary_without_request_details(
+    tmp_path: Path,
+) -> None:
+    """重试审计只展示固定摘要, 不复制来源、幂等键、原因或原始异常."""
+    inventory = SequenceInventoryAdapter(
+        [
+            [InventorySourceItem(sku="", quantity=1)],
+            [],
+        ]
+    )
+    app = build_app(tmp_path / "retry-audit.db", inventory)
+    original = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload(
+            "retry-audit-original-key",
+            source="retry-audit-private-source",
+        ),
+    )
+    original_id = str(original.json()["id"])
+    retry_key = "retry-audit-private-key"
+    retry_reason = "内部重试原因-RETRY-REASON-MARKER"
+    retried = await request(
+        app,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{original_id}/retry",
+        retry_payload(retry_key, reason=retry_reason),
+    )
+    retry_id = str(retried.json()["id"])
+    audit = await request(
+        app,
+        "GET",
+        "/api/v1/audit-events",
+        params={
+            "domain": "inventory",
+            "event_type": "inventory_sync_retry_requested",
+        },
+    )
+    searches = [
+        await request(
+            app,
+            "GET",
+            "/api/v1/audit-events",
+            params={"domain": "inventory", "q": marker},
+        )
+        for marker in (
+            "retry-audit-private-source",
+            retry_key,
+            retry_reason,
+        )
+    ]
+
+    assert retried.status_code == 200
+    assert retried.json()["status"] == "completed"
+    assert audit.status_code == 200
+    assert audit.json()["total"] == 1
+    event = audit.json()["items"][0]
+    assert event["resource_type"] == "inventory_sync_run"
+    assert event["resource_id"] == retry_id
+    assert event["resource_name"] == "库存同步运行"
+    assert event["summary"] == "库存同步受控重试"
+    assert event["detail"] == "库存同步受控重试请求已持久化"
+    assert all(search.json()["total"] == 0 for search in searches)
+    for forbidden in (
+        "retry-audit-private-source",
+        retry_key,
+        retry_reason,
+        "库存快照",
+    ):
+        assert forbidden not in audit.text
+
+
+def test_legacy_sqlite_inventory_sync_schema_adds_retry_lineage_column(
+    tmp_path: Path,
+) -> None:
+    """旧 SQLite 同步运行表自动补可空谱系列, 原运行和字段值保持不变."""
+    database = tmp_path / "legacy-inventory-sync.db"
+    now = "2026-12-31T00:00:00+00:00"
+    with sqlite3.connect(database) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE inventory_sync_runs (
+                id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL,
+                total_items INTEGER NOT NULL DEFAULT 0,
+                applied_count INTEGER NOT NULL DEFAULT 0,
+                unchanged_count INTEGER NOT NULL DEFAULT 0,
+                skipped_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                result_message TEXT,
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                completed_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO inventory_sync_runs (
+                id, source, actor, idempotency_key, status,
+                result_message, created_at, completed_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "legacy-sync-run",
+                "legacy-erp",
+                "历史运营",
+                "legacy-key",
+                "completed",
+                "库存快照为空, 未应用任何库存规则",
+                now,
+                now,
+                now,
+            ),
+        )
+
+    store = InventorySyncStore(database)
+    store.ensure_schema()
+    with sqlite3.connect(database) as connection:
+        columns = {
+            str(row[1])
+            for row in connection.execute("PRAGMA table_info(inventory_sync_runs)").fetchall()
+        }
+        migrated = connection.execute(
+            "SELECT id, retry_of_run_id FROM inventory_sync_runs WHERE id = ?",
+            ("legacy-sync-run",),
+        ).fetchone()
+
+    assert "retry_of_run_id" in columns
+    assert migrated == ("legacy-sync-run", None)
+    assert store.list_runs(limit=20, offset=0).total == 1
+    assert store.get_run("legacy-sync-run").retry_of_run_id is None

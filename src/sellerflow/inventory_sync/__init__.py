@@ -5,11 +5,13 @@ from sellerflow.inventory_sync.errors import (
     InventorySyncError,
     InventorySyncIdempotencyConflictError,
     InventorySyncNotFoundError,
+    InventorySyncNotRetryableError,
 )
 from sellerflow.inventory_sync.models import (
     InventorySourceItem,
     InventorySyncItemResult,
     InventorySyncItemStatus,
+    InventorySyncRetryRequest,
     InventorySyncRunDetail,
     InventorySyncRunListResponse,
     InventorySyncRunRequest,
@@ -29,6 +31,8 @@ __all__ = [
     "InventorySyncItemResult",
     "InventorySyncItemStatus",
     "InventorySyncNotFoundError",
+    "InventorySyncNotRetryableError",
+    "InventorySyncRetryRequest",
     "InventorySyncRunDetail",
     "InventorySyncRunListResponse",
     "InventorySyncRunRequest",

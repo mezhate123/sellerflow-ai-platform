@@ -13,5 +13,9 @@ class InventorySyncIdempotencyConflictError(InventorySyncError):
     """相同幂等键被用于不同来源或操作人, 对应 HTTP 409."""
 
 
+class InventorySyncNotRetryableError(InventorySyncError):
+    """库存同步运行当前状态不允许重试, 对应 HTTP 409."""
+
+
 class InventorySourceUnavailableError(InventorySyncError):
     """尚未装配真实库存源适配器, 对应 HTTP 503."""
