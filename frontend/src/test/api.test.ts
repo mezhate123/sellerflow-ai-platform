@@ -6,17 +6,22 @@ import {
   batchUpdateInventory,
   changeOwnPassword,
   exportApprovedListings,
+  exportReviewQualityTrendsCsv,
   getErrorMessage,
   getListingTask,
   listExecutions,
   listExecutionPlatforms,
+  getReviewQualityTrends,
   listListingTasks,
+  listReviewSlaNotifications,
   loginSession,
+  markReviewSlaNotificationRead,
   pauseExecution,
   reconcileExecution,
   resetAuthUserPassword,
   retryExecution,
   saveListingDraft,
+  scanReviewSla,
   submitListingToPlatform,
   submitListingReview,
   updateExecutionInventory,
@@ -374,6 +379,181 @@ describe("审核工作台 API 客户端", () => {
       items: [{ sku: "SKU-1", quantity: 0 }],
       idempotency_key: "batch-1",
       actor: "ERP同步",
+    });
+  });
+
+  it("审核趋势查询传递来源、UTC 范围、分桶和分页参数", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await getReviewQualityTrends({
+      scope: "internal",
+      bucket: "week",
+      from: "2027-01-04T00:00:00Z",
+      to: "2027-02-01T00:00:00Z",
+      limit: 30,
+      offset: 60,
+    });
+
+    const requestedUrl = new URL(String(fetchMock.mock.calls[0]?.[0]), "http://localhost");
+    expect(requestedUrl.pathname).toBe("/api/v1/review-metrics/trends");
+    expect(requestedUrl.searchParams.get("scope")).toBe("internal");
+    expect(requestedUrl.searchParams.get("bucket")).toBe("week");
+    expect(requestedUrl.searchParams.get("from")).toBe("2027-01-04T00:00:00Z");
+    expect(requestedUrl.searchParams.get("to")).toBe("2027-02-01T00:00:00Z");
+    expect(requestedUrl.searchParams.get("limit")).toBe("30");
+    expect(requestedUrl.searchParams.get("offset")).toBe("60");
+  });
+
+  it("趋势导出忽略分页参数、不携带会话 CSRF, 并保留安全下载文件名", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        user: {
+          id: "u1",
+          username: "reviewer",
+          display_name: "审核员",
+          role: "reviewer",
+          active: true,
+          created_at: "2027-01-01T00:00:00Z",
+        },
+        csrf_token: "csrf-export-sentinel",
+        expires_at: "2027-01-16T00:00:00Z",
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response("\uFEFF趋势", {
+        status: 200,
+        headers: {
+          "Content-Disposition": 'attachment; filename="sellerflow-review-quality-trends-20270115T120000Z.csv"',
+        },
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await loginSession("reviewer", "test-password-123");
+    await getReviewQualityTrends({
+      scope: "all",
+      bucket: "day",
+      from: "2027-01-01T00:00:00Z",
+      to: "2027-02-01T00:00:00Z",
+      limit: 30,
+      offset: 0,
+    });
+    const download = await exportReviewQualityTrendsCsv({
+      scope: "all",
+      bucket: "day",
+      from: "2027-01-01T00:00:00Z",
+      to: "2027-02-01T00:00:00Z",
+      limit: 30,
+      offset: 90,
+    });
+
+    const trendCall = fetchMock.mock.calls[1] as [string, RequestInit];
+    const trendHeaders = trendCall[1].headers as Headers;
+    expect(trendHeaders.get("X-CSRF-Token")).toBeNull();
+    const exportCall = fetchMock.mock.calls[2] as [string, RequestInit | undefined];
+    expect(exportCall[1]).toBeUndefined();
+    const exportUrl = new URL(exportCall[0], "http://localhost");
+    expect(exportUrl.pathname).toBe("/api/v1/review-metrics/trends/export");
+    expect(exportUrl.searchParams.get("scope")).toBe("all");
+    expect(exportUrl.searchParams.get("bucket")).toBe("day");
+    expect(exportUrl.searchParams.get("from")).toBe("2027-01-01T00:00:00Z");
+    expect(exportUrl.searchParams.get("to")).toBe("2027-02-01T00:00:00Z");
+    expect(exportUrl.searchParams.has("limit")).toBe(false);
+    expect(exportUrl.searchParams.has("offset")).toBe(false);
+    expect(download.filename).toBe("sellerflow-review-quality-trends-20270115T120000Z.csv");
+    const exportedBytes = new Uint8Array(await download.blob.arrayBuffer());
+    // Blob.text() 会按规范吞掉 UTF-8 BOM，这里直接核对原始字节，确保导出文件保留 BOM。
+    expect(Array.from(exportedBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+    expect(new TextDecoder().decode(exportedBytes.slice(3))).toBe("趋势");
+  });
+
+  it("趋势导出拒绝路径穿越或非 CSV 文件名并回退到固定安全名称", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("csv", {
+        status: 200,
+        headers: { "Content-Disposition": 'attachment; filename="../../evil.exe"' },
+      })),
+    );
+
+    const download = await exportReviewQualityTrendsCsv({
+      scope: "real_trial",
+      bucket: "day",
+      from: "2027-01-01T00:00:00Z",
+      to: "2027-01-02T00:00:00Z",
+    });
+
+    expect(download.filename).toBe("sellerflow-review-quality-trends.csv");
+  });
+
+  it("趋势导出保留后端 422 中文范围错误", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({
+        detail: "趋势导出范围超过 366 个桶，请缩小查询范围",
+      }), { status: 422 })),
+    );
+
+    await expect(exportReviewQualityTrendsCsv({
+      scope: "real_trial",
+      bucket: "day",
+      from: "2024-01-01T00:00:00Z",
+      to: "2027-01-01T00:00:00Z",
+    })).rejects.toMatchObject({
+      status: 422,
+      message: "趋势导出范围超过 366 个桶，请缩小查询范围",
+    });
+  });
+
+  it("审核 SLA 列表、已读和扫描调用正确路径与参数", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        items: [],
+        total: 0,
+        unread_count: 0,
+        limit: 20,
+        offset: 40,
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        id: 7,
+        task_id: "task-7",
+        notification_type: "overdue",
+        due_at: "2027-01-15T10:00:00Z",
+        triggered_at: "2027-01-15T12:00:00Z",
+        title: "审核任务已逾期 · SKU-7",
+        message: "提醒正文",
+        read_at: "2027-01-15T13:00:00Z",
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        scanned_at: "2027-01-15T12:30:00Z",
+        scanned_tasks: 2,
+        created_notifications: 1,
+        skipped_notifications: 1,
+        upcoming_notifications: 1,
+        overdue_notifications: 0,
+        escalated_notifications: 0,
+      }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await listReviewSlaNotifications({ unread_only: true, limit: 20, offset: 40 });
+    await markReviewSlaNotificationRead(7);
+    await scanReviewSla({ upcoming_minutes: 60, escalation_minutes: 120 });
+
+    const listUrl = new URL(String(fetchMock.mock.calls[0]?.[0]), "http://localhost");
+    expect(listUrl.pathname).toBe("/api/v1/review-sla/notifications");
+    expect(listUrl.searchParams.get("unread_only")).toBe("true");
+    expect(listUrl.searchParams.get("limit")).toBe("20");
+    expect(listUrl.searchParams.get("offset")).toBe("40");
+
+    const readCall = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(readCall[0]).toBe("/api/v1/review-sla/notifications/7/read");
+    expect(readCall[1].method).toBe("POST");
+
+    const scanCall = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(scanCall[0]).toBe("/api/v1/review-sla/scan");
+    expect(scanCall[1].method).toBe("POST");
+    expect(JSON.parse(String(scanCall[1].body))).toEqual({
+      upcoming_minutes: 60,
+      escalation_minutes: 120,
     });
   });
 });

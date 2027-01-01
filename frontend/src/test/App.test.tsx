@@ -19,6 +19,8 @@ const apiMocks = vi.hoisted(() => ({
   getAuthSession: vi.fn(),
   logoutSession: vi.fn(),
   getReviewMetrics: vi.fn(),
+  getReviewQualityTrends: vi.fn(),
+  listReviewSlaNotifications: vi.fn(),
   listListingVersions: vi.fn(),
   getListingVersion: vi.fn(),
   getMyWork: vi.fn(),
@@ -178,6 +180,26 @@ beforeEach(() => {
     false_positive_issues: 0, false_positive_rate: null, missed_issue_reports: 0,
     tasks_with_missed_issues: 0,
   });
+  apiMocks.getReviewQualityTrends.mockResolvedValue({
+    generated_at: "2026-12-30T08:00:00+00:00",
+    scope: "real_trial",
+    bucket: "day",
+    range_start: "2026-11-30T00:00:00Z",
+    range_end: "2026-12-30T00:00:00Z",
+    total_buckets: 0,
+    limit: 30,
+    offset: 0,
+    has_samples: false,
+    sample_status: "no_samples",
+    items: [],
+  });
+  apiMocks.listReviewSlaNotifications.mockResolvedValue({
+    items: [],
+    total: 0,
+    unread_count: 0,
+    limit: 10,
+    offset: 0,
+  });
   apiMocks.getMyWork.mockResolvedValue({ assigned_tasks: [], unresolved_mentions: [], unassigned_pending_tasks: 0, overdue_tasks: 0, urgent_tasks: 0 });
   apiMocks.changeOwnPassword.mockResolvedValue({ message: "密码已修改, 请使用新密码重新登录" });
 });
@@ -205,6 +227,34 @@ describe("运营审核工作台根组件", () => {
       );
       expect(apiMocks.getListingTask).toHaveBeenCalledWith("task-1");
     });
+  });
+
+  /** 验证顶部导航可进入独立审核洞察页, 且页面不展示会话令牌. */
+  it("可从顶部导航进入审核洞察并加载趋势与个人提醒", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "运营总览" });
+
+    fireEvent.click(screen.getByRole("button", { name: "审核洞察" }));
+
+    expect(await screen.findByRole("heading", { name: "审核洞察" })).toBeInTheDocument();
+    expect(await screen.findByText("当前查询范围没有可用样本")).toBeInTheDocument();
+    expect(await screen.findByText("当前没有审核 SLA 提醒")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(apiMocks.getReviewQualityTrends).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: "real_trial",
+          bucket: "day",
+          limit: 30,
+          offset: 0,
+        }),
+      );
+      expect(apiMocks.listReviewSlaNotifications).toHaveBeenCalledWith({
+        unread_only: false,
+        limit: 10,
+        offset: 0,
+      });
+    });
+    expect(document.body.textContent).not.toContain("csrf-test-token");
   });
 
   it("后端不可用时在队列区域显示中文错误", async () => {
