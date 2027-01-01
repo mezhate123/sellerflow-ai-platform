@@ -15,8 +15,8 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 审核任务优先级、可选截止时间、服务端 UTC 逾期 SLA、队列筛选排序与个人工作台风险汇总；
 - 审核 SLA 站内到期提醒、逾期提醒、逾期升级提醒和接收人幂等已读；
 - 平台执行适配器协议、内存 `sandbox`、幂等与对账底座，以及仅供显式开发入口启用的本地 Shopify Admin GraphQL 协议模拟器和真实开发测试店连接器；真实连接器尚未完成授权测试店联调；
-- React + TypeScript 运营审核工作台；
-- 后端 294 个测试通过且 2 项 PostgreSQL 集成测试按配置跳过、前端 132 个测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- React + TypeScript 运营审核工作台，包含审核洞察、审核质量趋势、完整范围 CSV 导出和个人 SLA 提醒；
+- 后端 294 个测试通过且 2 项 PostgreSQL 集成测试按配置跳过、前端 150 个测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -117,6 +117,7 @@ flowchart LR
 | `components/BatchSandboxSubmitPanel.tsx` | 批量 sandbox 提交: 多选无有效执行的定稿、五份小批次并发、逐项状态、批次边界停止和仅继续失败/未处理项 |
 | `batchExecution.ts` | 批量提交纯规则: 候选过滤、独立幂等键、结果分类、进度统计和可继续项判定 |
 | `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
+| `components/ReviewInsightsCenter.tsx` | 审核洞察: 默认真实试用的 UTC 日/周桶趋势查询与分页、完整范围 CSV 安全下载、无样本语义，以及当前登录用户的 SLA 提醒、管理员幂等扫描和已读操作 |
 | `components/ReviewPlanPanel.tsx` | 任务计划: 设置优先级、截止时间或取消截止, 已批准定稿锁定只读 |
 | `components/TaskPlanBadges.tsx` | 在队列、详情和个人工作台统一显示优先级与截止/逾期状态 |
 | `components/InventoryCenter.tsx` | 库存中心: sandbox 模拟库存汇总、暂停来源、规则说明、筛选清单与执行中心入口 |
@@ -124,6 +125,8 @@ flowchart LR
 | `components/RuleConfiguration.tsx` | 规则配置: 当前阈值、启停、版本更新与历史 |
 | `components/LoginPage.tsx`、`components/ChangePasswordDialog.tsx`、`App.tsx` | 登录门禁、会话恢复、可信用户显示、退出登录、登录后本人改密和一次性结果回显 |
 | `components/AccountManagement.tsx` | 管理员创建/启停/改角色账号，并为其他本地用户填写新密码和必填原因进行重置 |
+
+审核洞察页面只调用已有认证接口，不读取或渲染会话令牌。趋势查询默认使用 `real_trial` 与最近 30 个完整 UTC 日，结束边界为当天 00:00 UTC；前端校验有效日期、起始早于结束和最长 730 天，并把日桶或周一 00:00 UTC 周桶的半开范围传给后端。无样本范围明确提示没有可用样本，平均值和误报率显示破折号，不解释为 0% 或趋势改善。趋势分页只改变 `offset`，CSV 导出始终使用当前已应用的完整时间范围；下载文件名仅接受安全的 ASCII `.csv` 名称，否则回退到固定名称。SLA 列表只展示当前登录用户自己的提醒；管理员可触发幂等扫描，管理员和审核员可标记自己的提醒已读，运营与只读审计角色只查看提醒。
 
 结构取舍记录在 `docs/adr/0003-internal-review-workbench.md`。
 

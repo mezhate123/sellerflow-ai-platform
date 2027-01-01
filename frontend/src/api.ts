@@ -38,7 +38,14 @@ import type {
   UserCreateInput,
   UserPasswordResetInput,
   UserUpdateInput,
+  ReviewMetricsScope,
   ReviewMetricsSummary,
+  ReviewQualityTrendQuery,
+  ReviewQualityTrendResponse,
+  ReviewSlaNotificationListResponse,
+  ReviewSlaNotificationRecord,
+  ReviewSlaScanRequest,
+  ReviewSlaScanResponse,
   RuleFeedbackDecision,
   RuleFeedbackItem,
   RuleFeedbackKind,
@@ -671,9 +678,127 @@ export function resetAuthUserPassword(
   );
 }
 
-/** 读取已保存审核任务的周期、编辑率和明确反馈指标; 当前未按任务来源过滤. */
-export function getReviewMetrics(): Promise<ReviewMetricsSummary> {
-  return request<ReviewMetricsSummary>("/api/v1/review-metrics/summary");
+/** 按来源范围读取审核周期、编辑率和明确反馈指标；默认严格统计真实试用. */
+export function getReviewMetrics(
+  scope: ReviewMetricsScope = "real_trial",
+): Promise<ReviewMetricsSummary> {
+  const search = new URLSearchParams({ scope });
+  return request<ReviewMetricsSummary>(`/api/v1/review-metrics/summary?${search.toString()}`);
+}
+
+/** 组装趋势查询与导出共享的 UTC 范围和来源参数. */
+function buildReviewTrendSearch(
+  query: ReviewQualityTrendQuery,
+  includePagination: boolean,
+): URLSearchParams {
+  const search = new URLSearchParams({
+    scope: query.scope,
+    bucket: query.bucket,
+    from: query.from,
+    to: query.to,
+  });
+  if (includePagination) {
+    if (query.limit !== undefined) {
+      search.set("limit", String(query.limit));
+    }
+    if (query.offset !== undefined) {
+      search.set("offset", String(query.offset));
+    }
+  }
+  return search;
+}
+
+/** 读取指定来源、UTC 时间范围和分桶粒度的分页审核质量趋势. */
+export function getReviewQualityTrends(
+  query: ReviewQualityTrendQuery,
+): Promise<ReviewQualityTrendResponse> {
+  const search = buildReviewTrendSearch(query, true);
+  return request<ReviewQualityTrendResponse>(
+    `/api/v1/review-metrics/trends?${search.toString()}`,
+  );
+}
+
+/** 从响应头提取安全的 ASCII CSV 文件名, 防止路径分隔符或控制字符进入下载属性. */
+function safeCsvFilename(disposition: string, fallback: string): string {
+  const candidate = /filename="([^"]*)"/i.exec(disposition)?.[1] ?? "";
+  const leaf = candidate.split(/[\\/]/).pop() ?? "";
+  const cleaned = leaf
+    .replace(/[^A-Za-z0-9._-]/g, "")
+    .replace(/^\.+/, "")
+    .trim()
+    .slice(0, 180);
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*\.csv$/i.test(cleaned) ? cleaned : fallback;
+}
+
+/** 导出完整查询范围的趋势 CSV; 不发送分页参数, 422 错误保留后端中文原因. */
+export async function exportReviewQualityTrendsCsv(
+  query: ReviewQualityTrendQuery,
+): Promise<AuditCsvDownload> {
+  const search = buildReviewTrendSearch(query, false);
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/v1/review-metrics/trends/export?${search.toString()}`);
+  } catch {
+    throw new ApiError(0, "无法连接后端服务, 请确认 FastAPI 已启动在 8000 端口");
+  }
+  if (!response.ok) {
+    const rawBody = await response.text();
+    let payload: unknown = null;
+    try {
+      payload = JSON.parse(rawBody) as unknown;
+    } catch {
+      // 非 JSON 错误正文不直接展示, 统一使用不会泄露内部信息的 HTTP 提示.
+      payload = null;
+    }
+    throw new ApiError(
+      response.status,
+      extractErrorDetail(payload, `趋势导出失败 (HTTP ${response.status})`),
+    );
+  }
+  return {
+    blob: await response.blob(),
+    filename: safeCsvFilename(
+      response.headers.get("Content-Disposition") ?? "",
+      "sellerflow-review-quality-trends.csv",
+    ),
+  };
+}
+
+/** 分页读取当前登录用户自己的审核 SLA 站内提醒. */
+export function listReviewSlaNotifications(
+  options: { unread_only?: boolean; limit?: number; offset?: number } = {},
+): Promise<ReviewSlaNotificationListResponse> {
+  const search = new URLSearchParams();
+  if (options.unread_only !== undefined) {
+    search.set("unread_only", String(options.unread_only));
+  }
+  if (options.limit !== undefined) {
+    search.set("limit", String(options.limit));
+  }
+  if (options.offset !== undefined) {
+    search.set("offset", String(options.offset));
+  }
+  const queryString = search.toString();
+  const query = queryString.length > 0 ? `?${queryString}` : "";
+  return request<ReviewSlaNotificationListResponse>(`/api/v1/review-sla/notifications${query}`);
+}
+
+/** 幂等标记当前用户的一条 SLA 提醒为已读; 归属由后端会话校验. */
+export function markReviewSlaNotificationRead(
+  notificationId: number,
+): Promise<ReviewSlaNotificationRecord> {
+  return request<ReviewSlaNotificationRecord>(
+    `/api/v1/review-sla/notifications/${encodeURIComponent(String(notificationId))}/read`,
+    { method: "POST" },
+  );
+}
+
+/** 管理员触发幂等 SLA 扫描, 不修改任务状态或草稿版本. */
+export function scanReviewSla(input: ReviewSlaScanRequest): Promise<ReviewSlaScanResponse> {
+  return request<ReviewSlaScanResponse>("/api/v1/review-sla/scan", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 
 /** 读取当前登录用户的分配任务、未解决 @ 提醒和未分配待审核数量. */

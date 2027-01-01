@@ -700,3 +700,107 @@ export interface ReviewMetricsSummary {
   missed_issue_reports: number;
   tasks_with_missed_issues: number;
 }
+
+/** 审核质量趋势的分桶粒度；周桶始终从周一 00:00 UTC 开始. */
+export type ReviewQualityBucket = "day" | "week";
+
+/** 单个趋势桶是否存在可聚合样本，避免前端把缺数据解释成业务结果. */
+export type ReviewQualitySampleStatus = "has_samples" | "no_samples";
+
+/** 趋势查询条件，时间沿用后端 from 含边界、to 不含边界的 UTC ISO 语义. */
+export interface ReviewQualityTrendQuery {
+  scope: ReviewMetricsScope;
+  bucket: ReviewQualityBucket;
+  from: string;
+  to: string;
+  limit?: number;
+  offset?: number;
+}
+
+// 每个时间桶只包含聚合计数与时间范围，不携带商品原文、提示词或反馈理由.
+export interface ReviewQualityTrendBucket {
+  bucket_start: string;
+  bucket_end: string;
+  has_samples: boolean;
+  sample_status: ReviewQualitySampleStatus;
+  total_tasks: number;
+  pending_tasks: number;
+  approved_tasks: number;
+  returned_tasks: number;
+  closed_tasks: number;
+  average_cycle_seconds: number | null;
+  human_edited_tasks: number;
+  human_edited_task_rate: number;
+  human_versions: number;
+  average_human_saves_per_task: number;
+  draft_edit_events: number;
+  average_changed_fields_per_edit: number | null;
+  tasks_with_risk_findings: number;
+  tasks_with_missing_fields: number;
+  issue_classifications: number;
+  confirmed_issues: number;
+  false_positive_issues: number;
+  /** 没有明确问题分类时为 null，页面不得显示成 0%. */
+  false_positive_rate: number | null;
+  missed_issue_reports: number;
+  tasks_with_missed_issues: number;
+  rule_feedback_dispositions: number;
+  accepted_rule_feedback: number;
+  rejected_rule_feedback: number;
+}
+
+/** 趋势接口的完整范围元数据与当前分页桶序列. */
+export interface ReviewQualityTrendResponse {
+  generated_at: string;
+  scope: ReviewMetricsScope;
+  bucket: ReviewQualityBucket;
+  range_start: string;
+  range_end: string;
+  total_buckets: number;
+  limit: number;
+  offset: number;
+  has_samples: boolean;
+  sample_status: ReviewQualitySampleStatus;
+  items: ReviewQualityTrendBucket[];
+}
+
+/** 审核 SLA 提醒的确定性阶段，不能由前端根据截止时间自行推断. */
+export type ReviewSlaNotificationType = "upcoming" | "overdue" | "escalated";
+
+/** 当前登录用户可见的一条审核 SLA 站内提醒. */
+export interface ReviewSlaNotificationRecord {
+  id: number;
+  task_id: string;
+  notification_type: ReviewSlaNotificationType;
+  due_at: string;
+  triggered_at: string;
+  title: string;
+  message: string;
+  read_at: string | null;
+}
+
+/** 当前用户提醒的分页结果，未读数始终描述该用户全部提醒. */
+export interface ReviewSlaNotificationListResponse {
+  items: ReviewSlaNotificationRecord[];
+  total: number;
+  unread_count: number;
+  limit: number;
+  offset: number;
+}
+
+/** 管理员的 SLA 扫描阈值，范围由后端再次严格校验. */
+export interface ReviewSlaScanRequest {
+  upcoming_minutes: number;
+  escalation_minutes: number;
+}
+
+/** 一次幂等 SLA 扫描的统计结果. */
+export interface ReviewSlaScanResponse {
+  scanned_at: string;
+  scanned_tasks: number;
+  created_notifications: number;
+  skipped_notifications: number;
+  upcoming_notifications: number;
+  overdue_notifications: number;
+  escalated_notifications: number;
+}
