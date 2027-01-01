@@ -43,9 +43,37 @@ class SubmitListingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     listing_task_id: str = Field(min_length=1, max_length=100)
-    platform: Literal["sandbox"] = "sandbox"
+    platform: Literal["sandbox", "shopify"] = "sandbox"
     idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
     actor: str = Field(min_length=1, max_length=100)
+
+
+class ApprovedListingAttribute(BaseModel):
+    """允许提交到外部平台的结构化属性, 不携带事实字段引用."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=80)
+    value: str = Field(min_length=1, max_length=500)
+
+
+class ApprovedListingPayload(BaseModel):
+    """外部平台适配器唯一可见的白名单草稿载荷.
+
+    商品原文、事实依据、审核意见、反馈理由和任务内部字段都不会进入这里,
+    避免真实平台请求或错误记录意外携带本地审核资料.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    sku: str = Field(min_length=1, max_length=100)
+    title: str = Field(min_length=1, max_length=4_000)
+    key_points: list[str] = Field(min_length=1, max_length=5)
+    description: str = Field(min_length=1, max_length=4_000)
+    search_terms: list[str] = Field(min_length=1, max_length=30)
+    attributes: list[ApprovedListingAttribute] = Field(
+        default_factory=list[ApprovedListingAttribute], max_length=30
+    )
 
 
 class ExecutionActionRequest(BaseModel):

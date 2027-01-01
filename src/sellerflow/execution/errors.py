@@ -23,3 +23,7 @@ class PlatformDefinitiveError(ExecutionError):
 
 class PlatformUnknownOutcomeError(ExecutionError):
     """调用超时或连接中断, 无法确定平台是否已经产生副作用."""
+
+
+class PlatformNotConfiguredError(ExecutionError):
+    """目标平台未配置可用连接器, 对应 HTTP 503 且不创建执行任务."""

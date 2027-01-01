@@ -1,6 +1,6 @@
 # SellerFlow AI 运行手册
 
-本手册对应 2026-12-31 的本地试运行版本，适用于 Windows PowerShell。当前系统只在本机提供内部审核工作台，不连接真实电商平台。
+本手册对应 2026-12-31 的本地试运行版本，适用于 Windows PowerShell。当前系统只在本机提供内部审核工作台；普通入口只使用内存模拟平台，另可通过显式开发入口连接合法授权的 Shopify 开发测试店，该连接器尚未完成真实店铺联调。
 
 ## 1. 环境要求
 
@@ -171,7 +171,7 @@ uv run --no-sync pyright
 uv run --no-sync pytest -q
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `113 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0010`、密码重置与会话/锁定处理、完整业务以及降级/再升级。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `164 passed, 2 skipped`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0010`、密码重置与会话/锁定处理、完整业务以及降级/再升级。
 
 ### 5.2 前端
 
@@ -200,9 +200,9 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 - 本地备份目录不是生产备份方案；不要提交包含真实商品、审核人姓名或业务数据的数据库文件。
 - 不要手工修改正在被服务使用的 SQLite 表来绕过审核流程。需要修正内容时创建新任务并保留原历史。
 
-## 6.1 平台执行沙箱验证
+## 6.1 平台执行沙箱与 Shopify 开发测试店验证
 
-当前只装配 `sandbox` 模拟平台，不接收真实店铺凭据。先在工作台把一条审核任务“通过”，然后打开 `http://127.0.0.1:8000/docs`：
+普通入口 `sellerflow.main:app` 只装配 `sandbox` 模拟平台，不读取 `SHOPIFY_*` 配置。先按下面的 sandbox 路径验证本地执行链路，再在工作台把一条审核任务“通过”，然后打开 `http://127.0.0.1:8000/docs`：
 
 浏览器验证路径：打开 `http://127.0.0.1:5173`，在顶部进入“平台执行中心”，选择已批准草稿并点击“提交到模拟平台”。页面会显示 `SANDBOX · 模拟平台`、外部编号和当前状态；处于可售时可暂停，暂停后可恢复，处于待对账时必须点击“读回平台结果并核账”。下方可查看每次幂等动作和审计时间线。
 
@@ -221,7 +221,26 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 
 批量演练：展开“批量导入 ERP / 仓库库存清单”，每行输入 `SKU,数量`（例如 `BTL-EXEC-001,0`）并导入。页面会逐项显示自动暂停、自动恢复、无需动作或已跳过及原因；未知 SKU 和有多个有效执行任务的 SKU 不会被操作。
 
-模拟平台商品保存在进程内存，重启后端后外部模拟商品消失；SQLite 中的执行记录和审计仍保留，此时对账会确认“平台不存在”并把任务标记失败。这是 sandbox 的已知限制，真实平台连接器尚未实现。
+模拟平台商品保存在进程内存，重启后端后外部模拟商品消失；数据库中的执行记录和审计仍保留，此时对账会确认“平台不存在”并把任务标记失败。这是 sandbox 的已知限制。
+
+Shopify 开发测试店只能通过显式入口启用：
+
+```powershell
+uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reload
+```
+
+启用前在本地 `.env` 或当前进程环境中配置 `SHOPIFY_SHOP`，并从以下两种授权方式中只选一种：
+
+- 直连：`SHOPIFY_ADMIN_ACCESS_TOKEN`；
+- Client Credentials：`SHOPIFY_CLIENT_ID` 与 `SHOPIFY_CLIENT_SECRET`。
+
+`SHOPIFY_SHOP` 只接受裸子域或单层 `*.myshopify.com`；`SHOPIFY_TIMEOUT_SECONDS` 可选，默认 30 秒且只接受 0 到 300 的正数。配置不完整、域名非法或两种授权同时出现时，开发入口会在创建应用时失败。普通入口没有装配 Shopify 适配器时，以 `platform: shopify` 提交会返回固定 503，并且不会创建本地执行任务；进程重启后历史 Shopify 执行仍可只读查询，但新动作同样需要重新启用显式入口。
+
+只能使用已取得合法授权、专门用于联调的 Shopify 开发测试店。访问令牌、Client Secret、Cookie、Authorization、数据库 URL 和完整请求体不得写入命令、终端截图、日志、审计、问题单或提交；验证配置时只检查变量是否已设置，不打印变量值。
+
+该连接器固定请求 HTTPS Admin GraphQL `2026-10`，只发送已批准草稿的 SKU、标题、卖点、描述、搜索词和结构化属性，不发送商品原文、事实依据、审核意见、反馈理由或内部字段。创建使用确定性 handle `sellerflow-{execution_id}`；暂停和恢复通过商品 `DRAFT`/`ACTIVE` 状态更新。商品为 `ACTIVE` 只表示 Shopify 商品状态，不表示已发布到全部销售渠道。
+
+响应未知时执行任务进入 `reconciling`，必须使用原执行编号调用 `/reconcile` 读回，不得重新提交。Client Credentials 短期令牌只在进程内缓存；写请求遇到 401 时只清除缓存，不会自动重放，需由运营确认后发起下一次人工动作。第三方错误正文会被替换为固定中文提示。
 
 ## 7. 常见故障处理
 
@@ -242,6 +261,9 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 | 停用账号重置成功后仍无法登录 | 重置只恢复密码材料并撤销旧会话，不改变启停状态 | 确认账号是否仍为停用；确需恢复使用由管理员按现有流程重新启用，再使用新密码登录 |
 | 前端显示无法连接后端 | FastAPI 未启动、端口不一致或代理目标错误 | 确认后端健康检查，默认代理到 8000；其他端口设置 `VITE_API_PROXY_TARGET` 后重启前端 |
 | 端口已被占用 | 已有后端或 Vite 实例 | 使用已有实例；或换端口并同步修改代理地址。修改后端端口后要设置前端代理变量 |
+| `platform: shopify` 返回 503 | 启动的是普通 `sellerflow.main:app`，或显式进程未装配对应连接器 | 仅在具备合法授权测试店配置时使用 `create_shopify_dev_app` 工厂启动；否则继续使用 sandbox，不要绕过检查 |
+| 显式 Shopify 入口启动失败 | `SHOPIFY_SHOP` 缺失/非法、凭据缺失或两种授权方式混用 | 检查 `.env` 或环境变量中的店铺名与授权组合，不打印令牌或 Secret；只保留一种授权方式后重启 |
+| Shopify 执行停在 `reconciling` | 超时、断线、5xx、GraphQL/响应异常或商品标识不一致 | 先调用对账接口读回平台状态，不要再次提交；确认商品不存在前不要用新幂等键重试 |
 | 数据库暂时被锁 | 多个后端写同一 SQLite 文件或备份时未停服务 | 本地试运行只保留一个后端实例，备份前停止服务，稍后重试 |
 | 前端页面能开但接口 404/502 | Vite 代理目标端口没有启动对应后端，或访问了错误端口 | 检查 5173 的代理目标及目标后端 `/health/live` |
 | 测试提示缺少依赖 | 未同步锁定依赖或未安装 npm 包 | 后端执行 `uv sync --frozen`，前端在 `frontend/` 执行 `npm install` |
@@ -250,10 +272,10 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 
 - 后端通过 `structlog` 向标准输出打印单行 JSON 访问日志，当前仍在 Uvicorn 与 Vite 终端窗口查看；尚未接入集中日志采集、检索、告警和链路追踪。
 - 每个 HTTP 请求都会校验或生成 `X-Request-ID` 并写入响应头。外部编号仅接受 1 至 64 位 ASCII 字母、数字及 `._:-`；缺失、重复、超长或包含其他字符时由服务端重新生成，避免日志注入或伪造编号。
-- 访问日志只记录固定白名单字段：`timestamp`、`level`、`event`、`request_id`、`method`、`path`、`status_code` 和 `duration_ms`。查询串、请求头和请求体不会进入访问日志；`Authorization`、`Cookie`、CSRF、数据库 URL、DeepSeek 密钥、商品原文、提示词正文和完整请求体必须保持排除。
+- 访问日志只记录固定白名单字段：`timestamp`、`level`、`event`、`request_id`、`method`、`path`、`status_code` 和 `duration_ms`。查询串、请求头和请求体不会进入访问日志；`Authorization`、`Cookie`、CSRF、数据库 URL、DeepSeek/Shopify 密钥、商品原文、提示词正文和完整请求体必须保持排除。
 - 404/405/500/503 以及未处理异常同样记录访问日志并携带请求编号，原有状态码和响应正文保持不变。排查问题应先用响应头 `X-Request-ID` 关联日志，不要把密钥、商品原文或完整请求体粘贴到问题单。
 - 日志、截图和问题单中不得出现完整 API Key、`.env` 内容、完整个人敏感信息。
-- 如果密钥被误发到聊天、截图或仓库，应立即到模型平台撤销并生成新密钥，更新本地 `.env`/环境变量，再重启后端；旧密钥作废。
+- 如果模型或 Shopify 密钥被误发到聊天、截图或仓库，应立即到对应平台撤销并生成新密钥，更新本地 `.env`/环境变量，再重启后端；旧密钥作废。
 - `.env`、`data/`、`artifacts/`、`frontend/node_modules/` 和 `frontend/dist/` 已被 Git 忽略，提交前仍应使用 `git status` 确认没有误加入数据库或密钥。
 
 ## 9. 当前部署限制与生产前检查
@@ -267,7 +289,7 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 - GitHub 私有仓库套餐升级或改为公开仓库后启用服务端分支保护；当前已通过 PR 流程和 CI 约束协作；
 - 发布、回滚、密钥轮换和故障应急流程。
 
-真实平台写入属于后续 M2/M3，当前版本不得配置任何真实店铺写入凭据或绕过人工审核直接执行外部动作。
+Shopify 连接器只允许在显式开发入口中用于合法授权的开发测试店，普通入口和生产部署不得自动读取店铺凭据。真实平台的生产授权、销售渠道发布控制、重试监控、密钥轮换和运维能力尚未完成，不能把本地 mock 验证当成真实店铺上线证据。
 
 ## 10. PostgreSQL 本机运维
 

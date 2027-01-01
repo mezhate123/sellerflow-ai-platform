@@ -11,6 +11,7 @@ from sellerflow.execution.errors import (
     ExecutionNotFoundError,
     IdempotencyConflictError,
     InvalidExecutionStateError,
+    PlatformNotConfiguredError,
 )
 from sellerflow.execution.models import (
     ExecutionActionRequest,
@@ -34,10 +35,15 @@ def create_execution_router(service: PlatformExecutionService, access: AccessCon
         request: SubmitListingRequest,
         user: Annotated[User, Depends(access.require(Permission.EXECUTION_WRITE))],
     ) -> ExecutionDetail:
-        """提交已审核定稿; 当前仅允许受控 sandbox 平台, 不操作真实店铺."""
+        """提交已审核定稿到已装配平台; 未配置目标连接器时返回 503."""
         trusted_request = request.model_copy(update={"actor": actor_for(user, request.actor)})
         try:
             return await service.submit_listing(trusted_request)
+        except PlatformNotConfiguredError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
         except (InvalidExecutionStateError, IdempotencyConflictError) as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except ExecutionNotFoundError as exc:
@@ -150,3 +156,8 @@ async def _run_action(awaitable: Awaitable[ExecutionDetail]) -> ExecutionDetail:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (InvalidExecutionStateError, IdempotencyConflictError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except PlatformNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
