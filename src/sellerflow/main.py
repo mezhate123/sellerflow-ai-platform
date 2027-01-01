@@ -13,6 +13,7 @@ from sellerflow.api.executions import create_execution_router
 from sellerflow.api.inventory_rules import create_inventory_rule_router
 from sellerflow.api.listing_drafts import create_listing_draft_router
 from sellerflow.api.review_metrics import create_review_metrics_router
+from sellerflow.api.review_sla import create_review_sla_router
 from sellerflow.api.rule_feedback import create_rule_feedback_router
 from sellerflow.audit.service import AuditService
 from sellerflow.auth.access import AccessControl
@@ -22,6 +23,7 @@ from sellerflow.execution.sandbox import PlatformAdapter, SandboxPlatformAdapter
 from sellerflow.execution.service import PlatformExecutionService
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.listing.provider import DeepSeekListingGenerator, ListingGenerator
+from sellerflow.listing.review_sla_store import ReviewSlaStore
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.observability import (
     RequestObservabilityMiddleware,
@@ -67,6 +69,9 @@ def create_app(
     )
     application.include_router(create_review_metrics_router(review_store, access))
     application.include_router(create_rule_feedback_router(review_store, access))
+    # SLA 提醒使用独立追加式表, 只生成站内通知, 不反向修改审核状态或分配关系.
+    sla_store = ReviewSlaStore(database_target)
+    application.include_router(create_review_sla_router(sla_store, auth_store, access))
     # 执行表与审核任务共用 SQLite 文件, 当前只装配模拟平台, 不包含任何真实店铺凭据.
     exec_store = execution_store if execution_store is not None else ExecutionStore(database_target)
     adapter = platform_adapter if platform_adapter is not None else SandboxPlatformAdapter()

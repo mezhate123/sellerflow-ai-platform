@@ -160,6 +160,41 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary?scope=all
 - 管理员不能通过重置入口修改自己，也不能借改密绕过当前密码校验；管理员本人使用右上角“修改密码”。最后一名启用管理员仍受停用/降级保护。
 - `password_changed` 与 `password_reset` 进入统一认证审计且只记录可信操作人、目标账号、原因及会话/锁定处理说明；不要在任何原因或截图中填写密码、哈希或会话令牌。
 
+### 4.6 审核 SLA 站内提醒
+
+管理员登录并取得当前会话的 CSRF 令牌后，可手工触发一次幂等扫描：
+
+```powershell
+$body = @{ upcoming_minutes = 1440; escalation_minutes = 1440 } | ConvertTo-Json
+Invoke-RestMethod -Method Post `
+  -Uri 'http://127.0.0.1:8000/api/v1/review-sla/scan' `
+  -Headers @{ 'X-CSRF-Token' = $csrf } `
+  -ContentType 'application/json; charset=utf-8' `
+  -Body $body
+```
+
+`upcoming_minutes` 默认 1440，允许 1 至 10080；`escalation_minutes` 默认 1440，允许 1 至 43200。扫描只处理 `needs_review` 和 `returned` 且存在截止时间的任务：服务端当前 UTC 时间落在 `[due_at, due_at + upcoming_minutes]` 时生成 `upcoming`；`due_at` 已过但逾期不足升级阈值时生成 `overdue`；逾期时间大于等于升级阈值时生成 `escalated`。恰好到期仍归即将到期，恰好达到升级阈值即升级，每个任务一次扫描最多命中一个阶段。
+
+普通提醒优先发给任务负责人，前提是负责人账号仍启用且角色为管理员或审核员；负责人缺失、停用或角色不符时发给全部启用管理员。升级提醒合并合规负责人与全部启用管理员并去重；没有任何可用管理员时回退扫描操作人。未启用认证的本地模式直接发给扫描操作人。
+
+重复调用扫描保持幂等，幂等键来自任务编号、提醒类型、截止时间和接收人编号的 SHA-256；修改任务截止时间后，新截止时间会形成新提醒周期，旧提醒仍保留。扫描只追加站内提醒，不改变审核状态、负责人、优先级、截止时间或草稿版本；它也不会发送邮件、短信或调用外部平台。
+
+当前用户查询自己的提醒，只支持分页和未读过滤：
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-sla/notifications?unread_only=true&limit=20&offset=0'
+```
+
+响应中的 `items` 只包含当前登录用户的提醒，`total` 是当前过滤结果总数，`unread_count` 是当前用户全部未读数，`limit` 允许 1 至 100，`offset` 不得为负。接收人通过以下接口幂等标记已读：
+
+```powershell
+Invoke-RestMethod -Method Post `
+  -Uri 'http://127.0.0.1:8000/api/v1/review-sla/notifications/1/read' `
+  -Headers @{ 'X-CSRF-Token' = $csrf }
+```
+
+重复标记同一提醒不会覆盖首次 `read_at`；提醒不存在或不属于当前用户时统一返回 404，不泄露其他接收人的归属。提醒和统一审计只保存固定模板中的 SKU、UTC 截止时间和提醒阶段，不得写入商品名称、商品原文、提示词正文、完整请求体、密钥或完整请求头。
+
 ## 5. 自动化检查与构建
 
 ### 5.1 后端
@@ -172,7 +207,7 @@ uv run --no-sync pyright
 uv run --no-sync pytest -q
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `113 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0010`、密码重置与会话/锁定处理、完整业务以及降级/再升级。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `122 passed`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0011`、密码重置与会话/锁定处理、完整业务以及降级/再升级。
 
 ### 5.2 前端
 
@@ -183,13 +218,14 @@ npm test -- --run
 npm run build
 ```
 
-截至本手册更新时，前端应得到 TypeScript 通过、Vitest `93 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `110 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
 
 ## 6. 数据位置、备份与恢复
 
 - 未配置 `SELLERFLOW_DATABASE_URL` 时使用兜底数据库 `data/sellerflow.db`，整个 `data/` 目录已被 Git 忽略；配置 PostgreSQL 后审核反馈与其他领域数据写入同一数据库，并须先执行新的 Alembic migration。
 - Alembic `20261231_0008` 为 `listing_tasks` 增加 `priority`（默认 `normal`）与可空 `due_at`，并扩展 `plan_updated` 事件类型。按当前开发期约定，旧任务直接使用普通优先级和无截止时间，不进行复杂历史回填；部署新代码前执行 `uv run alembic upgrade head`。
 - Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化用户名字段与索引。旧限流摘要由用户名和来源不可逆生成, 无法归属到目标账号, 因此升级时会清空这类 15 分钟短期锁定记录；账号、角色、会话和认证审计不被删除。
+- Alembic `20261231_0011` 新增独立追加表 `review_sla_notifications` 及接收人/任务索引。迁移不回填、不改写任务、版本、事件或认证数据；降级只删除该提醒表，既有审核数据不受影响。部署新代码前执行 `uv run alembic upgrade head`，服务就绪检查要求数据库位于该 head。
 - 备份前先停止后端，确保没有写入。建议用带日期的文件名：
 
 ```powershell
@@ -239,6 +275,9 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 | 计划更新返回 409 | 任务已批准，或提交的优先级与截止时间没有变化 | 已批准定稿不可再改计划；先刷新任务详情，再只提交实际变化的字段 |
 | 资料更新派生返回 422 | 商品名称和原文都与来源任务相同、字段超长或原因不足两个字符 | 至少修改名称或原文中的一项，并填写明确原因；只换 SKU 不足以派生 |
 | 资料更新派生返回 502/503 | 模型服务异常、模型输出无法通过依据核对，或本机缺少模型凭据 | 失败不会创建半成品任务；先处理模型连接或配置，再保留表单内容重新提交 |
+| SLA 扫描返回 403 | 当前账号不是管理员，或写请求缺少有效 CSRF 令牌 | 使用启用管理员会话并携带 CSRF；不要通过脚本绕过权限 |
+| SLA 触发已读返回 404 | 提醒编号不存在，或该提醒属于其他接收人 | 只处理当前账号通知列表返回的编号，不要探测或猜测其他用户编号 |
+| SLA 扫描或列表返回 422 | 扫描阈值越界/含未知字段，或 `unread_only/limit/offset` 非法 | 将到期窗口限制在 1 至 10080 分钟、升级阈值限制在 1 至 43200 分钟；`limit` 取 1 至 100，`offset` 不小于 0 |
 | 本人改密返回 400 | 当前密码校验失败 | 确认本人当前密码后重新填写；失败不会撤销现有会话，也不要把密码发到聊天或日志 |
 | 本人改密或管理员重置返回 422 | 新密码不足 12 位、全为空白、与当前密码相同，或管理员未填写有效原因 | 输入新的非空密码并确认两项长度/值符合提示；管理员原因至少两个字符。前端失败时会保留可修正输入 |
 | 管理员重置返回 409，提示验证当前密码 | 管理员选择了自己的账号 | 关闭账号管理并使用右上角“修改密码”，重置入口不提供绕过当前密码的路径 |
@@ -254,6 +293,7 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 - 后端通过 `structlog` 向标准输出打印单行 JSON 访问日志，当前仍在 Uvicorn 与 Vite 终端窗口查看；尚未接入集中日志采集、检索、告警和链路追踪。
 - 每个 HTTP 请求都会校验或生成 `X-Request-ID` 并写入响应头。外部编号仅接受 1 至 64 位 ASCII 字母、数字及 `._:-`；缺失、重复、超长或包含其他字符时由服务端重新生成，避免日志注入或伪造编号。
 - 访问日志只记录固定白名单字段：`timestamp`、`level`、`event`、`request_id`、`method`、`path`、`status_code` 和 `duration_ms`。查询串、请求头和请求体不会进入访问日志；`Authorization`、`Cookie`、CSRF、数据库 URL、DeepSeek 密钥、商品原文、提示词正文和完整请求体必须保持排除。
+- SLA 站内提醒和统一审计只展示固定模板生成的 SKU、UTC 截止时间与提醒阶段；不要把商品名称、商品原文、提示词正文、密钥或完整请求体写入通知、审计说明或故障记录。
 - 404/405/500/503 以及未处理异常同样记录访问日志并携带请求编号，原有状态码和响应正文保持不变。排查问题应先用响应头 `X-Request-ID` 关联日志，不要把密钥、商品原文或完整请求体粘贴到问题单。
 - 日志、截图和问题单中不得出现完整 API Key、`.env` 内容、完整个人敏感信息。
 - 如果密钥被误发到聊天、截图或仓库，应立即到模型平台撤销并生成新密钥，更新本地 `.env`/环境变量，再重启后端；旧密钥作废。

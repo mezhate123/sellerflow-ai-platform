@@ -10,6 +10,7 @@ from psycopg import sql
 from sellerflow.auth.store import AuthStore
 from sellerflow.database import is_postgres_target
 from sellerflow.execution.store import ExecutionStore
+from sellerflow.listing.review_sla_store import ReviewSlaStore
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.rules.store import InventoryRuleStore
 
@@ -18,6 +19,7 @@ _TABLES = (
     "listing_tasks",
     "listing_task_versions",
     "listing_task_events",
+    "review_sla_notifications",
     "platform_executions",
     "execution_actions",
     "execution_events",
@@ -30,7 +32,13 @@ _TABLES = (
 )
 
 _SERIAL_TABLES = frozenset(
-    {"listing_task_events", "execution_events", "inventory_observations", "auth_events"}
+    {
+        "listing_task_events",
+        "review_sla_notifications",
+        "execution_events",
+        "inventory_observations",
+        "auth_events",
+    }
 )
 
 
@@ -47,6 +55,7 @@ def migrate_sqlite_to_postgres(source: Path, target_url: str) -> dict[str, int]:
 
     # 先通过领域存储创建完整目标结构, 避免迁移脚本复制一份容易过期的 DDL.
     ReviewTaskStore(target_url).ensure_schema()
+    ReviewSlaStore(target_url).ensure_schema()
     ExecutionStore(target_url).ensure_schema()
     # 规则存储的 ensure_schema 会写默认数据, 迁移时只建空结构并由源库决定是否复制规则.
     InventoryRuleStore(target_url).create_schema()
