@@ -416,6 +416,7 @@ async def test_approved_final_can_start_a_new_linked_revision_task(
     assert created_event["actor"] == "当前编辑人"
     assert created_event["revision_of_task_id"] == task_id
     assert created_event["revision_of_version"] == 1
+    assert created_event["revision_kind"] == "approved_final"
     assert created_event["comment"] == "包装升级后发起下一版审核"
     original = await client.get(f"/api/v1/listing-drafts/{task_id}")
     assert original.json()["status"] == "approved"
@@ -424,6 +425,198 @@ async def test_approved_final_can_start_a_new_linked_revision_task(
         f"/api/v1/listing-drafts/{task_id}/revisions", json={"reason": " "}
     )
     assert too_short.status_code == 422
+
+
+async def test_source_update_derives_linked_task_and_keeps_source_unchanged(
+    client: httpx.AsyncClient,
+) -> None:
+    """修正商品资料会重新生成待审核任务, 继承来源属性且原任务完全不被修改."""
+    created = (
+        await client.post(
+            "/api/v1/listing-drafts",
+            json={
+                **SOURCE_PAYLOAD,
+                "data_source": "real_trial",
+                "trial_cohort": "2026-12-资料更新试点",
+            },
+        )
+    ).json()
+    task_id = created["id"]
+    before = (await client.get(f"/api/v1/listing-drafts/{task_id}")).json()
+    updated_text = SOURCE_PAYLOAD["source_text"] + "\n容量: 750ml\n包装清单: 1 个保温杯"
+
+    response = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/source-revisions",
+        json={
+            "reason": "供应商补充容量和包装信息",
+            "product_name": "Insulated Bottle Pro",
+            "source_text": updated_text,
+            "new_sku": "BTL-750-BLK",
+        },
+    )
+
+    assert response.status_code == 200
+    derived = response.json()
+    assert derived["id"] != task_id
+    assert derived["sku"] == "BTL-750-BLK"
+    assert derived["product_name"] == "Insulated Bottle Pro"
+    assert derived["status"] == "needs_review"
+    assert derived["current_version"] == 1
+    assert derived["target_marketplace"] == "amazon_us"
+    assert derived["data_source"] == "real_trial"
+    assert derived["trial_cohort"] == "2026-12-资料更新试点"
+    assert derived["source"] == {
+        "sku": "BTL-750-BLK",
+        "product_name": "Insulated Bottle Pro",
+        "source_text": updated_text,
+        "target_marketplace": "amazon_us",
+        "data_source": "real_trial",
+        "trial_cohort": "2026-12-资料更新试点",
+    }
+    created_event = derived["history"][0]
+    assert created_event["event_type"] == "created"
+    assert created_event["actor"] == "当前编辑人"
+    assert created_event["revision_of_task_id"] == task_id
+    assert created_event["revision_of_version"] == 1
+    assert created_event["revision_kind"] == "source_update"
+    assert created_event["changed_fields"] == ["product_name", "source_text", "sku"]
+    assert created_event["comment"] == "供应商补充容量和包装信息"
+
+    original = (await client.get(f"/api/v1/listing-drafts/{task_id}")).json()
+    assert original == before
+
+
+async def test_source_update_is_allowed_from_returned_and_approved_tasks(
+    client: httpx.AsyncClient,
+) -> None:
+    """已退回和已批准任务都允许派生新任务, 来源任务状态和版本保持不变."""
+    returned = await create_task(client)
+    returned_id = returned["id"]
+    returned_response = await client.post(
+        f"/api/v1/listing-drafts/{returned_id}/review",
+        json={"action": "return", "reviewer_name": "主管李", "comment": "资料需补充"},
+    )
+    assert returned_response.status_code == 200
+    derived_returned = await client.post(
+        f"/api/v1/listing-drafts/{returned_id}/source-revisions",
+        json={
+            "reason": "补充包装清单后重新生成",
+            "product_name": returned["product_name"],
+            "source_text": SOURCE_PAYLOAD["source_text"] + "\n包装清单: 1 个杯体",
+        },
+    )
+    assert derived_returned.status_code == 200
+    assert derived_returned.json()["sku"] == returned["sku"]
+    original_returned = (await client.get(f"/api/v1/listing-drafts/{returned_id}")).json()
+    assert original_returned["status"] == "returned"
+    assert original_returned["current_version"] == 1
+
+    approved = await create_task(client)
+    approved_id = approved["id"]
+    approved_response = await client.post(
+        f"/api/v1/listing-drafts/{approved_id}/review",
+        json={"action": "approve", "reviewer_name": "主管李", "comment": "核对完成"},
+    )
+    assert approved_response.status_code == 200
+    derived_approved = await client.post(
+        f"/api/v1/listing-drafts/{approved_id}/source-revisions",
+        json={
+            "reason": "商品名称更正后重新生成",
+            "product_name": "Insulated Bottle 500ml",
+            "source_text": SOURCE_PAYLOAD["source_text"],
+        },
+    )
+    assert derived_approved.status_code == 200
+    assert derived_approved.json()["product_name"] == "Insulated Bottle 500ml"
+    original_approved = (await client.get(f"/api/v1/listing-drafts/{approved_id}")).json()
+    assert original_approved["status"] == "approved"
+    assert original_approved["approved_version"] == 1
+
+
+async def test_source_update_rejects_unchanged_invalid_or_missing_task(
+    client: httpx.AsyncClient,
+) -> None:
+    """名称和原文都未变化、字段越界或任务不存在时必须拒绝, 不创建任何任务."""
+    created = await create_task(client)
+    task_id = created["id"]
+    unchanged = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/source-revisions",
+        json={
+            "reason": "原样复制",
+            "product_name": created["product_name"],
+            "source_text": SOURCE_PAYLOAD["source_text"],
+            "new_sku": "ONLY-SKU-CHANGED",
+        },
+    )
+    assert unchanged.status_code == 422
+    assert "至少修改一项" in unchanged.json()["detail"]
+    too_long = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/source-revisions",
+        json={
+            "reason": "原文超长",
+            "product_name": "Insulated Bottle",
+            "source_text": "x" * 20_001,
+        },
+    )
+    assert too_long.status_code == 422
+    blank_name = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/source-revisions",
+        json={"reason": "空白名称", "product_name": "   ", "source_text": "新原文"},
+    )
+    assert blank_name.status_code == 422
+    missing = await client.post(
+        "/api/v1/listing-drafts/not-found/source-revisions",
+        json={
+            "reason": "来源任务不存在",
+            "product_name": "Insulated Bottle Pro",
+            "source_text": "新原文",
+        },
+    )
+    assert missing.status_code == 404
+    listed = (await client.get("/api/v1/listing-drafts")).json()
+    assert listed["total"] == 1
+
+
+async def test_source_update_generator_failure_leaves_no_partial_task(tmp_path: Path) -> None:
+    """模型生成失败时返回 502, 不写入派生任务, 并确认传入的是更新后的资料."""
+
+    class RecordingFailSecondGenerator(FakeGenerator):
+        """记录收到的资料并在第二次生成请求时模拟模型故障."""
+
+        def __init__(self) -> None:
+            self.sources: list[ProductSource] = []
+
+        async def generate(self, source: ProductSource) -> GeneratedListingContent:
+            self.sources.append(source)
+            if len(self.sources) > 1:
+                raise AIProviderRequestError("模型暂时不可用")
+            return await super().generate(source)
+
+    generator = RecordingFailSecondGenerator()
+    store = ReviewTaskStore(tmp_path / "source-revision-failure.db")
+    app = create_app(generator=generator, task_store=store, auth_enabled=False)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as local_client:
+        created = await create_task(local_client)
+        failed = await local_client.post(
+            f"/api/v1/listing-drafts/{created['id']}/source-revisions",
+            json={
+                "reason": "补充容量后重新生成",
+                "product_name": "Insulated Bottle",
+                "source_text": SOURCE_PAYLOAD["source_text"] + "\n容量: 750ml",
+            },
+        )
+        assert failed.status_code == 502
+        assert failed.json()["detail"] == "模型暂时不可用"
+        listed = (await local_client.get("/api/v1/listing-drafts")).json()
+        assert listed["total"] == 1
+    assert len(generator.sources) == 2
+    derived_source = generator.sources[1]
+    assert derived_source.product_name == "Insulated Bottle"
+    assert derived_source.source_text.endswith("容量: 750ml")
+    assert derived_source.target_marketplace == "amazon_us"
+    assert derived_source.data_source.value == "constructed_sample"
 
 
 async def test_task_provenance_is_saved_and_real_trial_requires_explicit_cohort(

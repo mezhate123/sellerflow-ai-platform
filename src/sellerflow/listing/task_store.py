@@ -1998,6 +1998,7 @@ class ReviewTaskStore:
         new_due_value = details.get("new_due_at")
         revision_task_value = details.get("revision_of_task_id")
         revision_version_value = details.get("revision_of_version")
+        revision_kind_value = details.get("revision_kind")
         changed_fields = (
             [str(item) for item in cast(list[object], changed_value)]
             if isinstance(changed_value, list)
@@ -2041,5 +2042,10 @@ class ReviewTaskStore:
             ),
             revision_of_version=(
                 int(revision_version_value) if isinstance(revision_version_value, int) else None
+            ),
+            revision_kind=(
+                revision_kind_value
+                if revision_kind_value in ("approved_final", "source_update")
+                else None
             ),
         )
