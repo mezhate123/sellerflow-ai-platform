@@ -11,6 +11,7 @@ from sellerflow.api.audit_events import create_audit_router
 from sellerflow.api.auth import create_auth_router, create_user_admin_router
 from sellerflow.api.executions import create_execution_router
 from sellerflow.api.inventory_rules import create_inventory_rule_router
+from sellerflow.api.inventory_sync import create_inventory_sync_router
 from sellerflow.api.listing_drafts import create_listing_draft_router
 from sellerflow.api.review_metrics import create_review_metrics_router
 from sellerflow.api.review_sla import create_review_sla_router
@@ -22,6 +23,9 @@ from sellerflow.database import database_readiness_error
 from sellerflow.execution.sandbox import PlatformAdapter, SandboxPlatformAdapter
 from sellerflow.execution.service import PlatformExecutionService
 from sellerflow.execution.store import ExecutionStore
+from sellerflow.inventory_sync.service import InventorySyncService
+from sellerflow.inventory_sync.source import InventorySourceAdapter
+from sellerflow.inventory_sync.store import InventorySyncStore
 from sellerflow.listing.provider import DeepSeekListingGenerator, ListingGenerator
 from sellerflow.listing.review_sla_store import ReviewSlaStore
 from sellerflow.listing.task_store import ReviewTaskStore
@@ -45,6 +49,7 @@ def create_app(
     platform_adapter: PlatformAdapter | None = None,
     auth_enabled: bool = True,
     cookie_secure: bool = False,
+    inventory_source_adapter: InventorySourceAdapter | None = None,
     shopify_adapter: PlatformAdapter | None = None,
 ) -> FastAPI:
     """创建并配置 HTTP 应用, 可显式注入模拟模型、临时数据库和平台适配器."""
@@ -86,8 +91,21 @@ def create_app(
     )
     application.include_router(create_execution_router(execution_service, access))
     application.include_router(create_inventory_rule_router(rule_store, access))
-    # 审计中心读取三类既有不可变记录, 自身只提供只读查询和导出, 不创建第二套影子日志.
-    audit_service = AuditService(review_store, exec_store, rule_store)
+    # 库存同步只接受显式注入的真实适配器, 默认未配置时接口返回 503, 不创建运行记录.
+    inventory_store = InventorySyncStore(database_target)
+    inventory_service = InventorySyncService(
+        execution_service,
+        inventory_store,
+        inventory_source_adapter,
+    )
+    application.include_router(create_inventory_sync_router(inventory_service, access))
+    # 审计中心读取各领域既有不可变记录, 自身只提供只读查询和导出, 不创建第二套影子日志.
+    audit_service = AuditService(
+        review_store,
+        exec_store,
+        rule_store,
+        inventory_sync_store=inventory_store,
+    )
     application.include_router(create_audit_router(audit_service, access))
 
     @application.get("/health/live", response_model=HealthResponse, tags=["health"])

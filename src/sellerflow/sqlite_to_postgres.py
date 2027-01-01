@@ -10,6 +10,7 @@ from psycopg import sql
 from sellerflow.auth.store import AuthStore
 from sellerflow.database import is_postgres_target
 from sellerflow.execution.store import ExecutionStore
+from sellerflow.inventory_sync.store import InventorySyncStore
 from sellerflow.listing.review_sla_store import ReviewSlaStore
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.rules.store import InventoryRuleStore
@@ -24,6 +25,9 @@ _TABLES = (
     "execution_actions",
     "execution_events",
     "inventory_observations",
+    "inventory_sync_runs",
+    "inventory_sync_items",
+    "inventory_sync_events",
     "inventory_rule_versions",
     "auth_users",
     "auth_sessions",
@@ -37,6 +41,8 @@ _SERIAL_TABLES = frozenset(
         "review_sla_notifications",
         "execution_events",
         "inventory_observations",
+        "inventory_sync_items",
+        "inventory_sync_events",
         "auth_events",
     }
 )
@@ -59,6 +65,7 @@ def migrate_sqlite_to_postgres(source: Path, target_url: str) -> dict[str, int]:
     ExecutionStore(target_url).ensure_schema()
     # 规则存储的 ensure_schema 会写默认数据, 迁移时只建空结构并由源库决定是否复制规则.
     InventoryRuleStore(target_url).create_schema()
+    InventorySyncStore(target_url).create_schema()
     AuthStore(target_url).ensure_schema()
 
     counts: dict[str, int] = {}

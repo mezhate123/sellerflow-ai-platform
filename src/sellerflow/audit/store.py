@@ -10,7 +10,7 @@ from typing import Literal, cast
 from sellerflow.audit.models import AuditDomain, AuditEvent, AuditEventListResponse, AuditEventQuery
 from sellerflow.database import DatabaseTarget, database_connection
 
-# 三类事件使用同一组字段对齐. 库存上报的执行域副本会被排除, 统一归入 inventory, 避免重复计数.
+# 各领域事件使用同一组字段对齐. 库存上报的执行域副本会被排除, 统一归入 inventory, 避免重复计数.
 _UNIFIED_EVENTS_SQL = """
 SELECT
     'review' AS domain,
@@ -152,6 +152,36 @@ SELECT
     n.message || ' ' || n.notification_type AS search_text
 FROM review_sla_notifications n
 JOIN listing_tasks t ON t.id = n.task_id
+
+UNION ALL
+
+SELECT
+    'inventory' AS domain,
+    -e.id AS source_id,
+    e.event_type AS event_type,
+    e.actor AS actor,
+    e.occurred_at AS occurred_at,
+    'inventory_sync_run' AS resource_type,
+    e.run_id AS resource_id,
+    NULL AS listing_task_id,
+    '库存同步运行' AS resource_name,
+    NULL AS sku,
+    NULL AS external_id,
+    CAST(NULL AS INTEGER) AS version,
+    CAST(NULL AS INTEGER) AS quantity,
+    CAST(NULL AS INTEGER) AS threshold,
+    CAST(NULL AS INTEGER) AS rule_enabled,
+    CASE e.event_type
+        WHEN 'inventory_sync_requested' THEN '发起库存同步'
+        WHEN 'inventory_sync_completed' THEN '库存同步完成'
+        WHEN 'inventory_sync_partial_failed' THEN '库存同步部分失败'
+        WHEN 'inventory_sync_failed' THEN '库存同步失败'
+        ELSE '库存同步事件'
+    END AS summary,
+    e.detail AS raw_detail,
+    COALESCE(e.detail, '') AS search_text
+FROM inventory_sync_events e
+JOIN inventory_sync_runs r ON r.id = e.run_id
 
 UNION ALL
 
@@ -345,7 +375,7 @@ class AuditStore:
         else:
             detail = raw_detail
         quantity = int(row["quantity"]) if row["quantity"] is not None else None
-        if domain is AuditDomain.INVENTORY:
+        if domain is AuditDomain.INVENTORY and event_type == "inventory_reported":
             detail = f"库存数量: {quantity}"
         if domain is AuditDomain.RULES:
             # 规则原因与阈值属于不可变版本摘要, 导出和页面都直接展示同一内容.
@@ -356,7 +386,13 @@ class AuditStore:
             )
         occurred_at = row["occurred_at"]
         resource_type = cast(
-            Literal["listing_task", "platform_execution", "inventory_rule", "auth_account"],
+            Literal[
+                "listing_task",
+                "platform_execution",
+                "inventory_sync_run",
+                "inventory_rule",
+                "auth_account",
+            ],
             str(row["resource_type"]),
         )
         return AuditEvent(
