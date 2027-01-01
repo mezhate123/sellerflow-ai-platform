@@ -1,8 +1,9 @@
 """平台执行任务、幂等动作和审计事件的 SQLite 持久化."""
 
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -139,6 +140,16 @@ def _retryable_action(
         ):
             return ExecutionActionType.SUBMIT
     return None
+
+
+@dataclass(frozen=True)
+class RuleExecutionSnapshot:
+    """库存规则只读预演所需的执行快照, 不携带商品原文或操作人信息."""
+
+    id: str
+    sku: str
+    status: ExecutionStatus
+    paused_by_inventory: bool
 
 
 class ExecutionStore:
@@ -282,6 +293,62 @@ class ExecutionStore:
                 (sku,),
             ).fetchall()
         return [str(row["id"]) for row in rows]
+
+    def find_rule_snapshots_by_skus(
+        self, skus: Sequence[str]
+    ) -> dict[str, list[RuleExecutionSnapshot]]:
+        """使用只读连接批量读取执行快照, 供规则预演判断归属和暂停来源."""
+        unique_skus = tuple(dict.fromkeys(skus))
+        if not unique_skus:
+            return {}
+
+        # 占位符数量由调用方已校验且最多 500 项的 SKU 集合决定, 值本身仍全部参数绑定。
+        placeholders = ", ".join("?" for _ in unique_skus)
+        query = (
+            "SELECT id, sku, status, paused_by_inventory "  # noqa: S608 - 仅拼接受限占位符.
+            "FROM platform_executions "
+            f"WHERE sku IN ({placeholders}) "
+            "ORDER BY sku ASC, updated_at DESC, id DESC"
+        )
+        try:
+            # 预演不能通过初始化表结构或补列产生任何数据库写入, 因此这里使用只读连接。
+            with database_connection(self._database_target, read_only=True) as connection:
+                try:
+                    rows = connection.execute(query, unique_skus).fetchall()
+                except sqlite3.OperationalError as exc:
+                    # 旧 SQLite 版本没有暂停来源列时按人工暂停处理; 正式库仍应由迁移补齐。
+                    if (
+                        not is_postgres_target(self._database_target)
+                        and "no such column: paused_by_inventory" in str(exc).lower()
+                    ):
+                        fallback_query = (
+                            "SELECT id, sku, status, 0 AS paused_by_inventory "  # noqa: S608
+                            "FROM platform_executions "
+                            f"WHERE sku IN ({placeholders}) "
+                            "ORDER BY sku ASC, updated_at DESC, id DESC"
+                        )
+                        rows = connection.execute(fallback_query, unique_skus).fetchall()
+                    else:
+                        raise
+        except sqlite3.OperationalError as exc:
+            # 新库尚未创建执行表时等价于没有任何执行任务, 不能为了预演而写 DDL。
+            if (
+                not is_postgres_target(self._database_target)
+                and "no such table: platform_executions" in str(exc).lower()
+            ):
+                return {}
+            raise
+
+        grouped: dict[str, list[RuleExecutionSnapshot]] = {sku: [] for sku in unique_skus}
+        for row in rows:
+            snapshot = RuleExecutionSnapshot(
+                id=str(row["id"]),
+                sku=str(row["sku"]),
+                status=ExecutionStatus(str(row["status"])),
+                paused_by_inventory=bool(row["paused_by_inventory"]),
+            )
+            grouped[snapshot.sku].append(snapshot)
+        return grouped
 
     def mark_paused_by_inventory(self, execution_id: str, value: bool) -> None:
         """记录暂停是否由库存规则触发, 防止人工暂停被补货自动恢复."""
