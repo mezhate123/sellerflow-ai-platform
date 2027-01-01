@@ -1,10 +1,12 @@
 """编排平台执行: 审核校验、意图持久化、适配器调用、结果确认、对账与库存规则."""
 
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Literal
 
 from sellerflow.execution.errors import (
     ExecutionError,
+    ExecutionNotFoundError,
     IdempotencyConflictError,
     InvalidExecutionStateError,
     PlatformDefinitiveError,
@@ -28,6 +30,11 @@ from sellerflow.execution.models import (
     InventoryBatchResult,
     InventoryUpdateRequest,
     RetryExecutionRequest,
+    SeasonalScheduleApplyRequest,
+    SeasonalScheduleDecision,
+    SeasonalSchedulePhase,
+    SeasonalScheduleResponse,
+    SeasonalScheduleResult,
     SubmitListingRequest,
 )
 from sellerflow.execution.sandbox import PlatformAdapter
@@ -36,6 +43,11 @@ from sellerflow.listing.task_models import ListingTaskDetail, ListingTaskStatus
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.rules.models import InventoryRuleConfig
 from sellerflow.rules.store import InventoryRuleStore
+
+
+def _utc_now() -> datetime:
+    """返回当前 UTC 时间; 独立函数便于测试固定计划窗口阶段."""
+    return datetime.now(UTC)
 
 
 class PlatformExecutionService:
@@ -258,6 +270,326 @@ class PlatformExecutionService:
         digest = sha256(f"{execution_id}:{observation_key}".encode()).hexdigest()[:32]
         return f"inventory-{action}-{digest}"
 
+    async def apply_seasonal_schedule(
+        self, request: SeasonalScheduleApplyRequest
+    ) -> SeasonalScheduleResponse:
+        """按服务端 UTC 阶段手动应用季节上下架, 逐项隔离缺失任务和动作失败."""
+        now = _utc_now()
+        if now < request.starts_at:
+            phase = SeasonalSchedulePhase.BEFORE_START
+        elif now < request.ends_at:
+            phase = SeasonalSchedulePhase.IN_PAUSE
+        else:
+            phase = SeasonalSchedulePhase.AFTER_END
+
+        # 整批复用同一规则版本, 避免季末恢复期间阈值变化导致同批标准不一致.
+        rule = self._rules.get_current()
+        results: list[SeasonalScheduleResult] = []
+        for execution_id in request.execution_ids:
+            result = await self._apply_seasonal_execution(
+                execution_id,
+                request,
+                phase,
+                rule,
+            )
+            results.append(result)
+        return SeasonalScheduleResponse(
+            schedule_key=request.schedule_key,
+            phase=phase,
+            starts_at=request.starts_at,
+            ends_at=request.ends_at,
+            actor=request.actor,
+            results=results,
+        )
+
+    async def _apply_seasonal_execution(
+        self,
+        execution_id: str,
+        request: SeasonalScheduleApplyRequest,
+        phase: SeasonalSchedulePhase,
+        rule: InventoryRuleConfig,
+    ) -> SeasonalScheduleResult:
+        """读取单条执行任务并按当前阶段安全暂停、恢复或跳过."""
+        try:
+            detail = self._store.get_execution(execution_id)
+        except ExecutionNotFoundError:
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                decision=SeasonalScheduleDecision.SKIPPED,
+                message="执行任务不存在, 已跳过",
+            )
+
+        if phase is SeasonalSchedulePhase.BEFORE_START:
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=SeasonalScheduleDecision.UNCHANGED,
+                message="季节计划尚未开始, 未执行平台动作",
+            )
+
+        if phase is SeasonalSchedulePhase.IN_PAUSE:
+            return await self._apply_seasonal_pause(execution_id, detail, request)
+        return await self._apply_seasonal_resume(execution_id, detail, request, rule)
+
+    async def _apply_seasonal_pause(
+        self,
+        execution_id: str,
+        detail: ExecutionDetail,
+        request: SeasonalScheduleApplyRequest,
+    ) -> SeasonalScheduleResult:
+        """在暂停窗口内只暂停 active 商品, 不覆盖任何既有暂停来源."""
+        pause_key, _ = self._seasonal_action_keys(execution_id, request)
+        if detail.status is ExecutionStatus.PAUSED:
+            if detail.paused_by_inventory:
+                message = "商品由库存规则暂停, 季节计划不接管该来源"
+            elif self._latest_successful_pause_key(detail) == pause_key:
+                message = "该商品已由当前季节计划暂停, 幂等跳过"
+            else:
+                message = "商品已被人工或其他季节计划暂停, 季节计划不覆盖该状态"
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=SeasonalScheduleDecision.UNCHANGED,
+                message=message,
+            )
+        if detail.status is not ExecutionStatus.ACTIVE:
+            action = self._action_for_key(detail, pause_key)
+            if action is not None and action.status in {
+                ExecutionActionStatus.PENDING,
+                ExecutionActionStatus.UNKNOWN,
+            }:
+                return SeasonalScheduleResult(
+                    execution_id=execution_id,
+                    execution_status=detail.status,
+                    decision=SeasonalScheduleDecision.RECONCILING,
+                    message="季节暂停结果未知, 请先对账, 不会自动重试",
+                )
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=SeasonalScheduleDecision.SKIPPED,
+                message=f"执行任务当前状态为 {detail.status.value}, 已跳过",
+            )
+
+        try:
+            updated = await self._pause_listing(
+                execution_id,
+                ExecutionActionRequest(idempotency_key=pause_key, actor=request.actor),
+                audit_request_detail=f"季节计划 {request.schedule_key} 在窗口内请求暂停",
+                safe_failure_message="平台明确拒绝季节暂停, 请核对商品状态后人工处理",
+            )
+        except PlatformNotConfiguredError:
+            return self._seasonal_failed_result(
+                execution_id, detail, "目标平台未配置可用连接器, 未执行季节计划"
+            )
+        except (InvalidExecutionStateError, IdempotencyConflictError):
+            return self._seasonal_failed_result(
+                execution_id, detail, "执行状态或季节计划动作键冲突, 未完成暂停"
+            )
+        return self._seasonal_action_result(
+            execution_id,
+            updated,
+            pause_key,
+            SeasonalScheduleDecision.PAUSED,
+            ExecutionStatus.PAUSED,
+            "季节计划已暂停商品并读回确认",
+            "平台明确拒绝季节暂停, 请核对商品状态后人工处理",
+            "季节暂停结果未知, 请先对账, 不会自动重试",
+        )
+
+    async def _apply_seasonal_resume(
+        self,
+        execution_id: str,
+        detail: ExecutionDetail,
+        request: SeasonalScheduleApplyRequest,
+        rule: InventoryRuleConfig,
+    ) -> SeasonalScheduleResult:
+        """窗口结束后只恢复本计划暂停且仍满足库存安全条件的商品."""
+        pause_key, resume_key = self._seasonal_action_keys(execution_id, request)
+        if detail.status is ExecutionStatus.ACTIVE:
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=SeasonalScheduleDecision.UNCHANGED,
+                message="商品当前可售, 无需季节计划恢复",
+            )
+        if detail.status is not ExecutionStatus.PAUSED:
+            action = self._action_for_key(detail, resume_key)
+            if action is not None and action.status in {
+                ExecutionActionStatus.PENDING,
+                ExecutionActionStatus.UNKNOWN,
+            }:
+                return SeasonalScheduleResult(
+                    execution_id=execution_id,
+                    execution_status=detail.status,
+                    decision=SeasonalScheduleDecision.RECONCILING,
+                    message="季节恢复结果未知, 请先对账, 不会自动重试",
+                )
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=SeasonalScheduleDecision.SKIPPED,
+                message=f"执行任务当前状态为 {detail.status.value}, 已跳过",
+            )
+
+        if detail.paused_by_inventory:
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=SeasonalScheduleDecision.UNCHANGED,
+                message="商品由库存规则暂停, 季节计划不代为恢复",
+            )
+        if self._latest_successful_pause_key(detail) != pause_key:
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=SeasonalScheduleDecision.UNCHANGED,
+                message="商品由人工或其他季节计划暂停, 当前计划不代为恢复",
+            )
+        if (
+            rule.enabled
+            and detail.inventory_quantity is not None
+            and detail.inventory_quantity <= rule.threshold
+        ):
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=SeasonalScheduleDecision.UNCHANGED,
+                message="库存规则已启用且库存仍不高于阈值, 暂不恢复",
+            )
+
+        try:
+            updated = await self._resume_listing(
+                execution_id,
+                ExecutionActionRequest(idempotency_key=resume_key, actor=request.actor),
+                audit_request_detail=f"季节计划 {request.schedule_key} 在窗口结束后请求恢复",
+                safe_failure_message="平台明确拒绝季节恢复, 请核对商品状态后人工处理",
+            )
+        except PlatformNotConfiguredError:
+            return self._seasonal_failed_result(
+                execution_id, detail, "目标平台未配置可用连接器, 未执行季节计划"
+            )
+        except (InvalidExecutionStateError, IdempotencyConflictError):
+            return self._seasonal_failed_result(
+                execution_id, detail, "执行状态或季节计划动作键冲突, 未完成恢复"
+            )
+        return self._seasonal_action_result(
+            execution_id,
+            updated,
+            resume_key,
+            SeasonalScheduleDecision.RESUMED,
+            ExecutionStatus.ACTIVE,
+            "季节计划已恢复商品并读回确认",
+            "平台明确拒绝季节恢复, 请核对商品状态后人工处理",
+            "季节恢复结果未知, 请先对账, 不会自动重试",
+        )
+
+    @staticmethod
+    def _seasonal_failed_result(
+        execution_id: str,
+        detail: ExecutionDetail,
+        message: str,
+    ) -> SeasonalScheduleResult:
+        """把季节调用的本地冲突转换为不含底层异常的安全失败结果."""
+        return SeasonalScheduleResult(
+            execution_id=execution_id,
+            execution_status=detail.status,
+            decision=SeasonalScheduleDecision.FAILED,
+            message=message,
+        )
+
+    @staticmethod
+    def _seasonal_action_result(
+        execution_id: str,
+        detail: ExecutionDetail,
+        action_key: str,
+        success_decision: SeasonalScheduleDecision,
+        success_status: ExecutionStatus,
+        success_message: str,
+        failed_message: str,
+        reconciling_message: str,
+    ) -> SeasonalScheduleResult:
+        """依据固定动作键的落盘状态生成结论, 重复调用不会再次触发平台."""
+        action = PlatformExecutionService._action_for_key(detail, action_key)
+        if action is not None and action.status in {
+            ExecutionActionStatus.PENDING,
+            ExecutionActionStatus.UNKNOWN,
+        }:
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=SeasonalScheduleDecision.RECONCILING,
+                message=reconciling_message,
+            )
+        if action is not None and action.status is ExecutionActionStatus.FAILED:
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=SeasonalScheduleDecision.FAILED,
+                message=failed_message,
+            )
+        if detail.status is success_status:
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=success_decision,
+                message=success_message,
+            )
+        if action is not None and action.status is ExecutionActionStatus.SUCCEEDED:
+            return SeasonalScheduleResult(
+                execution_id=execution_id,
+                execution_status=detail.status,
+                decision=SeasonalScheduleDecision.UNCHANGED,
+                message="季节动作已执行过, 后续状态变化不会被当前动作键重复覆盖",
+            )
+        return SeasonalScheduleResult(
+            execution_id=execution_id,
+            execution_status=detail.status,
+            decision=SeasonalScheduleDecision.FAILED,
+            message=failed_message,
+        )
+
+    @staticmethod
+    def _action_for_key(
+        detail: ExecutionDetail, idempotency_key: str
+    ) -> ExecutionActionRecord | None:
+        """按幂等键查找动作记录, 用于判断季节动作是否已成功、失败或待对账."""
+        return next(
+            (
+                action
+                for action in reversed(detail.actions)
+                if action.idempotency_key == idempotency_key
+            ),
+            None,
+        )
+
+    @staticmethod
+    def _latest_successful_pause_key(detail: ExecutionDetail) -> str | None:
+        """返回最近一次成功暂停的幂等键, 防止季节计划接管其他来源的暂停."""
+        return next(
+            (
+                action.idempotency_key
+                for action in reversed(detail.actions)
+                if action.action_type is ExecutionActionType.PAUSE
+                and action.status is ExecutionActionStatus.SUCCEEDED
+            ),
+            None,
+        )
+
+    @staticmethod
+    def _seasonal_action_keys(
+        execution_id: str,
+        request: SeasonalScheduleApplyRequest,
+    ) -> tuple[str, str]:
+        """由任务、计划与 UTC 窗口派生稳定暂停/恢复动作键, 保证同窗重放幂等."""
+        window = (
+            f"{execution_id}:{request.schedule_key}:"
+            f"{request.starts_at.astimezone(UTC).isoformat()}:"
+            f"{request.ends_at.astimezone(UTC).isoformat()}"
+        )
+        digest = sha256(window.encode()).hexdigest()[:32]
+        return f"seasonal-pause-{digest}", f"seasonal-resume-{digest}"
+
     async def submit_listing(self, request: SubmitListingRequest) -> ExecutionDetail:
         """将审核通过的草稿提交到指定平台, 重复幂等键不会产生第二次外部写入."""
         existing = self._store.get_by_submission_key(request.idempotency_key)
@@ -337,8 +669,10 @@ class PlatformExecutionService:
         *,
         retry_of: str | None = None,
         retry_reason: str | None = None,
+        audit_request_detail: str | None = None,
+        safe_failure_message: str | None = None,
     ) -> ExecutionDetail:
-        """执行暂停; 显式重试时把原动作和原因写入请求事件."""
+        """执行暂停; 显式重试写入原动作, 季节计划可覆盖为不含敏感信息的固定说明."""
         existing = self._idempotent_result(execution_id, ExecutionActionType.PAUSE, request)
         if existing is not None:
             return existing
@@ -349,9 +683,13 @@ class PlatformExecutionService:
         adapter = self._adapter_for(detail.platform)
         event_type = "retry_requested" if retry_of is not None else "pause_requested"
         request_detail = (
-            f"重试失败的暂停动作 {retry_of[:8]}: {retry_reason}"
-            if retry_of is not None
-            else "运营请求暂停平台商品"
+            audit_request_detail
+            if audit_request_detail is not None
+            else (
+                f"重试失败的暂停动作 {retry_of[:8]}: {retry_reason}"
+                if retry_of is not None
+                else "运营请求暂停平台商品"
+            )
         )
         action_id = self._store.begin_action(
             execution_id=execution_id,
@@ -366,6 +704,12 @@ class PlatformExecutionService:
         try:
             receipt = await adapter.pause_listing(external_id)
         except PlatformDefinitiveError as exc:
+            failure_message = (
+                safe_failure_message
+                if safe_failure_message is not None
+                else f"暂停被明确拒绝: {exc}"
+            )
+            failure_error = safe_failure_message if safe_failure_message is not None else str(exc)
             return self._store.finish_action(
                 execution_id=execution_id,
                 action_id=action_id,
@@ -373,8 +717,8 @@ class PlatformExecutionService:
                 action_status=ExecutionActionStatus.FAILED,
                 event_type="pause_failed",
                 actor=request.actor,
-                detail=f"暂停被明确拒绝: {exc}",
-                last_error=str(exc),
+                detail=failure_message,
+                last_error=failure_error,
             )
         except Exception:
             return self._store.finish_action(
@@ -410,8 +754,10 @@ class PlatformExecutionService:
         *,
         retry_of: str | None = None,
         retry_reason: str | None = None,
+        audit_request_detail: str | None = None,
+        safe_failure_message: str | None = None,
     ) -> ExecutionDetail:
-        """执行恢复; 显式重试时保留新动作且不覆盖原失败记录."""
+        """执行恢复; 显式重试保留原失败记录, 季节计划使用固定脱敏失败说明."""
         existing = self._idempotent_result(execution_id, ExecutionActionType.RESUME, request)
         if existing is not None:
             return existing
@@ -422,9 +768,13 @@ class PlatformExecutionService:
         adapter = self._adapter_for(detail.platform)
         event_type = "retry_requested" if retry_of is not None else "resume_requested"
         request_detail = (
-            f"重试失败的恢复动作 {retry_of[:8]}: {retry_reason}"
-            if retry_of is not None
-            else "运营请求恢复平台商品"
+            audit_request_detail
+            if audit_request_detail is not None
+            else (
+                f"重试失败的恢复动作 {retry_of[:8]}: {retry_reason}"
+                if retry_of is not None
+                else "运营请求恢复平台商品"
+            )
         )
         action_id = self._store.begin_action(
             execution_id=execution_id,
@@ -439,6 +789,12 @@ class PlatformExecutionService:
         try:
             receipt = await adapter.resume_listing(external_id)
         except PlatformDefinitiveError as exc:
+            failure_message = (
+                safe_failure_message
+                if safe_failure_message is not None
+                else f"恢复被明确拒绝: {exc}"
+            )
+            failure_error = safe_failure_message if safe_failure_message is not None else str(exc)
             return self._store.finish_action(
                 execution_id=execution_id,
                 action_id=action_id,
@@ -446,8 +802,8 @@ class PlatformExecutionService:
                 action_status=ExecutionActionStatus.FAILED,
                 event_type="resume_failed",
                 actor=request.actor,
-                detail=f"恢复被明确拒绝: {exc}",
-                last_error=str(exc),
+                detail=failure_message,
+                last_error=failure_error,
             )
         except Exception:
             return self._store.finish_action(
