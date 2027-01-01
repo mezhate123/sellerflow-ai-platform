@@ -10,6 +10,7 @@ from sellerflow import __version__
 from sellerflow.api.audit_events import create_audit_router
 from sellerflow.api.auth import create_auth_router, create_user_admin_router
 from sellerflow.api.executions import create_execution_router
+from sellerflow.api.inventory_rule_preview import create_inventory_rule_preview_router
 from sellerflow.api.inventory_rules import create_inventory_rule_router
 from sellerflow.api.inventory_sync import create_inventory_sync_router
 from sellerflow.api.listing_drafts import create_listing_draft_router
@@ -33,6 +34,7 @@ from sellerflow.observability import (
     RequestObservabilityMiddleware,
     internal_server_error_response,
 )
+from sellerflow.rules.preview import InventoryRulePreviewService
 from sellerflow.rules.store import InventoryRuleStore
 
 
@@ -91,6 +93,13 @@ def create_app(
     )
     application.include_router(create_execution_router(execution_service, access))
     application.include_router(create_inventory_rule_router(rule_store, access))
+    # 预演只读取执行快照并模拟候选参数, 不写入规则版本、库存观察或执行动作。
+    application.include_router(
+        create_inventory_rule_preview_router(
+            InventoryRulePreviewService(exec_store),
+            access,
+        )
+    )
     # 库存同步只接受显式注入的真实适配器, 默认未配置时接口返回 503, 不创建运行记录.
     inventory_store = InventorySyncStore(database_target)
     inventory_service = InventorySyncService(
