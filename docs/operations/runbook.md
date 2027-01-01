@@ -135,6 +135,16 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/summary?scope=all
 
 默认调用只统计 `real_trial`，没有真实任务时返回零样本；响应中的 `recorded_tasks_by_source` 仍显示数据库全部来源数量。`internal` 只见构造样例和测试，`all` 包含历史未分类。不要把内部范围误报率写成真实运营效果。
 
+审核质量趋势与 CSV 导出：
+
+```powershell
+$trend = Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/review-metrics/trends?scope=real_trial&bucket=week&from=2027-01-01T00:00:00Z&to=2027-02-01T00:00:00Z&limit=100&offset=0'
+$trend | Select-Object scope, bucket, range_start, range_end, total_buckets, has_samples, sample_status
+Invoke-WebRequest 'http://127.0.0.1:8000/api/v1/review-metrics/trends/export?scope=real_trial&bucket=day&from=2027-01-01T00:00:00Z&to=2027-02-01T00:00:00Z' -OutFile 'sellerflow-review-quality-trends.csv'
+```
+
+`from` 含边界、`to` 不含边界，无时区时间按 UTC 解释；`scope` 默认为 `real_trial`，`bucket` 默认为 `day`。日桶从 UTC 00:00 开始，周桶从周一 00:00 UTC 开始。查询跨度最多 730 天，分页 `limit` 为 1 至 100、`offset` 为 0 至 10,000；分页不改变顶层范围样本状态。导出始终返回完整范围，最多 366 桶，超出时返回 422 并要求缩小范围。无样本桶显示 `sample_status=no_samples`，平均周期、平均改动字段数和误报率为 `null`，CSV 中对应为空单元格。导出文件带 UTF-8 BOM 和中文表头，公式前缀已防护；响应、CSV 和错误信息不包含商品原文、提示词、完整反馈理由或凭据。当前统一审计没有通用追加入口，查询与导出不会产生新的审计记录。
+
 ### 4.4 人工审核操作
 
 - 查看任务：`GET /api/v1/listing-drafts/{task_id}`；

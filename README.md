@@ -114,6 +114,8 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 
 `GET /api/v1/review-metrics/summary` 默认只返回明确标记为 `real_trial` 的任务及其版本、编辑和反馈；可用 `scope=internal` 查看构造样例与测试的内部规则验证，或 `scope=all` 查看全部。响应同时给出数据库中四种来源各自的任务数，筛选前后口径清楚可见。总览默认展示真实试用指标；没有真实任务时显示 0 样本和其余来源数量，不把构造样例算作试点效果。当前真实资料和真实试用任务仍为 0。
 
+`GET /api/v1/review-metrics/trends` 在相同来源口径上按 UTC 日桶或周一 00:00 UTC 开始的周桶返回分页趋势，`from` 含边界、`to` 不含边界；`GET /api/v1/review-metrics/trends/export` 导出完整范围的安全 CSV。接口沿用 `listing:read` 权限，查询最多 730 天、单次导出最多 366 桶，非法参数返回固定中文 422。无样本桶明确标记 `sample_status=no_samples`，没有问题分类、已完成周期或人工编辑时对应平均值/误报率返回 `null`，不会伪造 0% 误报率或趋势改善。CSV 使用 UTF-8 BOM 和中文表头并防护公式注入，响应与文件都不输出商品原文、提示词、完整反馈理由、操作人或凭据。当前统一审计为只读业务投影，暂无通用追加日志，因此这两个接口尚不写导出安全事件。
+
 设计取舍见 [ADR 0007](docs/adr/0007-review-trial-feedback.md) 和 [ADR 0008](docs/adr/0008-task-provenance-and-metrics.md)。
 
 ## 平台执行沙箱

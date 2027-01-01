@@ -35,3 +35,7 @@ class InvalidDraftEditError(ListingTaskError):
 
 class InvalidTaskPlanError(ListingTaskError):
     """优先级或截止时间不满足当前时间约束时抛出, 对应 HTTP 422."""
+
+
+class ReviewQualityTrendExportTooLargeError(ListingTaskError):
+    """趋势桶数量超过单次导出上限时抛出, 对应 HTTP 422."""

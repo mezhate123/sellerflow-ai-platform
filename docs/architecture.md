@@ -57,6 +57,9 @@ flowchart LR
 | `listing/task_service.py` | 编排任务生成、计划调整、人工修改、风险重算和审核结论提交 |
 | `listing/task_store.py` | 通过统一数据库连接保存任务、不可变版本、操作事件、问题处理和试用反馈，并实现事务、列表筛选和读取 |
 | `listing/errors.py` | 定义模型生成和审核任务的业务异常，供接口层统一转换 HTTP 错误 |
+| `listing/metrics.py` | 按任务来源聚合审核效率、质量指标与 UTC 日/周趋势，保留无样本空值并限制查询与导出桶数 |
+| `listing/metrics_export.py` | 把趋势聚合编码为带 UTF-8 BOM、中文表头和公式注入保护的 CSV，不读取商品或反馈文本 |
+| `api/review_metrics.py` | 提供审核指标汇总、趋势分页和 CSV 导出接口，复用 `listing:read` 权限与固定中文错误语义 |
 | `listing/export.py` | 只读白名单导出已批准定稿的 JSON/CSV，负责版本校验、BOM、公式转义和安全文件名 |
 | `execution/models.py` | 定义执行状态、动作、审计事件、适配器回执和接口请求响应 |
 | `execution/sandbox.py` | 定义平台适配器协议和内存模拟平台，不连接真实店铺 |
@@ -177,9 +180,15 @@ stateDiagram-v2
 
 审核人通过任务详情给当前版本的检查问题追加“有效”或“误报”判断，也可以记录当前规则没有发现的疑似漏报。后端校验问题确实存在于当前版本，以认证身份、任务版本和时间写入独立反馈表；该动作不改变草稿、问题处理结论或审核状态。指标只统计明确提交的判断：误报率的分母为已判断问题数，无样本时为空；有效问题数只计明确确认项，漏报数表示待评估线索。
 
-### 6.5 来源过滤与业务指标
+### 6.5 来源过滤、业务指标与质量趋势
 
 指标存储查询同时返回任务来源，并在计算前过滤任务、编辑事件、问题反馈和漏报记录。默认 `scope=real_trial` 只统计真实试用；`scope=internal` 只统计构造样例和测试；`scope=all` 包含全部，历史未分类只进入该范围和来源计数。响应中的来源计数不随筛选变化，便于发现零真实样本但存在若干内部任务的情况。
+
+`GET /api/v1/review-metrics/trends` 接受必填的 `from`（含）与 `to`（不含），把无时区输入按 UTC 解释并转换带偏移时间；`bucket=day|week` 分别按 UTC 00:00 日界和周一 00:00 UTC 周界生成完整桶。查询跨度最多 730 天，`limit` 为 1 至 100、`offset` 为 0 至 10,000，分页只截取桶序列，顶层 `total_buckets` 与 `has_samples` 始终描述完整查询范围。任务按 `created_at` 入桶，人工编辑按 `occurred_at`，有效问题/误报按同一问题的最新反馈时间，漏报线索按 `reported_at`，规则反馈处置按每条反馈最新处置的 `recorded_at`；来源映射先按完整任务集合建立，确保查询区间内发生的旧任务事件不会串入其他来源。
+
+趋势桶复用现有汇总指标字段，新增规则反馈接受与拒绝计数；没有人工编辑、已完成周期或问题分类时，对应平均值与误报率返回 `null`，空桶显式返回 `has_samples=false` 与 `sample_status=no_samples`，不生成趋势改善等推断。`GET /api/v1/review-metrics/trends/export` 导出同一范围的完整桶，超过 366 桶时整单返回中文 422，不静默截断；CSV 带 UTF-8 BOM、中文表头、安全 ASCII 文件名和公式注入保护，空指标保留空单元格。趋势响应与 CSV 只含聚合计数、时间桶与固定枚举，不读取商品原文、提示词、完整反馈理由、操作人或凭据。
+
+当前统一审计是既有审核、执行、库存和规则表的只读查询投影，没有通用追加日志表；因此趋势查询和 CSV 导出暂不写入安全审计事件，也不另建影子日志。真实生产环境若要求下载访问审计，应先补全统一审计写入模型，再接入这两个只读接口。
 
 ### 6.6 已批准定稿交接导出
 
@@ -248,6 +257,8 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 | `POST /api/v1/listing-drafts/{task_id}/feedback/issues` | 200，追加有效问题或误报判断后的任务详情 | 404；409 当前版本无此问题；422 请求无效 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/missed` | 200，记录疑似漏报后的任务详情 | 404；422 请求无效 |
 | `GET /api/v1/review-metrics/summary?scope=real_trial` | 200，默认仅统计真实试用；`internal` 和 `all` 用于内部验证及总量核对 | 422 scope 无效 |
+| `GET /api/v1/review-metrics/trends` | 200，UTC 日/周桶分页趋势、样本状态与完整范围元数据 | 401；403 缺少 `listing:read`；422 范围、时间、分桶或分页无效 |
+| `GET /api/v1/review-metrics/trends/export` | 200，带 UTF-8 BOM、中文表头和公式保护的完整趋势 CSV | 401；403 缺少 `listing:read`；422 范围无效或超过 366 桶 |
 | `POST /api/v1/executions/listings` | 200，提交后的执行任务 | 404 审核任务不存在；409 未批准或幂等键冲突；422 请求无效 |
 | `GET /api/v1/executions`、`GET /api/v1/executions/{id}` | 200，执行列表或详情 | 404 执行任务不存在 |
 | `POST /api/v1/executions/{id}/pause`、`/resume`、`/reconcile` | 200，更新后的执行状态、动作和审计事件 | 404；409 当前状态不允许或幂等键冲突 |
