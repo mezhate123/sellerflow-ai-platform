@@ -2144,6 +2144,29 @@ button:disabled {
 .execution-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .execution-card strong { overflow: hidden; font-family: "Cascadia Code", Consolas, monospace; font-size: 11px; color: #334155; text-overflow: ellipsis; white-space: nowrap; }
 .execution-card small { font-size: 10px; color: #7b8798; }
+.execution-card-badges { display: inline-flex; flex-shrink: 0; align-items: center; gap: 5px; }
+.execution-platform-chip { padding: 2px 6px; font-size: 9px; font-weight: 800; border-radius: 5px; }
+.execution-platform-chip.platform-sandbox { color: #0f766e; background: #ccfbf1; }
+.execution-platform-chip.platform-shopify { color: #5b21b6; background: #ede9fe; }
+.execution-filter-panel { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; padding: 14px 18px; background: #fff; border: 1px solid var(--line); border-radius: 15px; box-shadow: var(--shadow-sm); }
+.execution-filter-controls { display: flex; flex-wrap: wrap; gap: 10px; }
+.execution-filter-controls label { display: flex; flex-direction: column; gap: 5px; font-size: 10px; font-weight: 750; color: #475467; }
+.execution-filter-controls select { min-width: 170px; padding: 8px 10px; font-size: 12px; color: #1e293b; background: #f8fafc; border: 1px solid var(--line-strong); border-radius: 8px; }
+.execution-quick-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.execution-quick-filters > span { font-size: 10px; font-weight: 750; color: #475467; }
+.quick-filter { padding: 6px 10px; font-size: 11px; font-weight: 700; color: #334155; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 999px; }
+.quick-filter:hover:not(:disabled) { color: #0c4a6e; background: #f0f9ff; border-color: #93c5fd; }
+.quick-filter.active { color: #0c4a6e; background: #e0f2fe; border-color: #38bdf8; }
+.quick-filter:disabled { cursor: not-allowed; opacity: 0.55; }
+.execution-filter-meta { display: flex; align-items: center; gap: 10px; margin-left: auto; font-size: 11px; color: var(--muted); }
+.execution-filter-meta > span:first-child { font-weight: 700; color: #334155; }
+.filter-clear-button { padding: 5px 9px; font-size: 11px; font-weight: 700; color: #0c4a6e; background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 7px; }
+.filter-clear-button:disabled { cursor: not-allowed; opacity: 0.55; }
+.execution-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
+.execution-pagination button { padding: 6px 10px; font-size: 11px; font-weight: 700; color: #334155; background: #fff; border: 1px solid var(--line-strong); border-radius: 8px; }
+.execution-pagination button:hover:not(:disabled) { color: #0c4a6e; background: #f0f9ff; border-color: #93c5fd; }
+.execution-pagination button:disabled { color: #94a3b8; background: #f8fafc; cursor: not-allowed; }
+.execution-pagination span { font-size: 11px; color: var(--muted); }
 .execution-status { padding: 3px 7px; font-size: 10px; font-weight: 750; border-radius: 999px; }
 .execution-status.status-active { color: #047857; background: #d1fae5; }
 .execution-status.status-paused, .execution-status.status-failed { color: #b42318; background: #fee2e2; }
@@ -2163,6 +2186,8 @@ button:disabled {
 .inventory-controls label { display: flex; flex-direction: column; gap: 5px; font-size: 10px; font-weight: 700; color: #475467; }
 .inventory-controls input { width: 120px; padding: 8px 9px; font-size: 13px; color: #0f172a; background: #fff; border: 1px solid #99f6e4; border-radius: 8px; }
 @media (max-width: 920px) { .inventory-rule-panel { align-items: flex-start; flex-direction: column; } .inventory-controls { justify-content: flex-start; } }
+@media (max-width: 1050px) { .execution-filter-meta { margin-left: 0; } }
+@media (max-width: 760px) { .execution-filter-panel { align-items: flex-start; flex-direction: column; } .execution-filter-controls { width: 100%; } .execution-filter-controls label { flex: 1; min-width: 150px; } .execution-filter-controls select { width: 100%; min-width: 0; } }
 .execution-history-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
 .execution-action-list { display: flex; flex-direction: column; gap: 9px; }
 .execution-action-card { padding: 11px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; }

@@ -19,6 +19,7 @@ from sellerflow.execution.models import (
     ExecutionActionType,
     ExecutionDetail,
     ExecutionListResponse,
+    ExecutionPlatform,
     ExecutionPlatformCapability,
     ExecutionPlatformListResponse,
     ExecutionStatus,
@@ -58,9 +59,20 @@ class PlatformExecutionService:
             else InventoryRuleStore(execution_store.database_target)
         )
 
-    def list_executions(self, limit: int, offset: int) -> ExecutionListResponse:
-        """返回执行任务列表, 便于运营查看平台真实状态."""
-        return self._store.list_executions(limit=limit, offset=offset)
+    def list_executions(
+        self,
+        limit: int,
+        offset: int,
+        platform: ExecutionPlatform | None = None,
+        status: ExecutionStatus | None = None,
+    ) -> ExecutionListResponse:
+        """按可选平台与状态筛选返回执行任务列表, 便于运营查看平台真实状态."""
+        return self._store.list_executions(
+            limit=limit,
+            offset=offset,
+            platform=platform,
+            status=status,
+        )
 
     def get_execution(self, execution_id: str) -> ExecutionDetail:
         """读取单条执行任务、动作历史和审计事件."""

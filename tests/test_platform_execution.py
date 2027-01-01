@@ -1,11 +1,14 @@
 """模拟平台执行底座测试: 审核门禁、幂等、暂停恢复、失败与未知结果对账."""
 
+import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
-from sellerflow.auth.models import Role
+from sellerflow.auth.models import ROLE_PERMISSIONS, Permission, Role
 from sellerflow.auth.store import AuthStore
 from sellerflow.execution.errors import PlatformDefinitiveError, PlatformUnknownOutcomeError
 from sellerflow.execution.models import ApprovedListingPayload, PlatformReceipt
@@ -69,15 +72,21 @@ class FakeGenerator:
         return make_content()
 
 
-def build_app(tmp_path: Path, adapter: SandboxPlatformAdapter | None = None) -> Any:
+def build_app(
+    tmp_path: Path,
+    adapter: SandboxPlatformAdapter | None = None,
+    *,
+    database: Path | None = None,
+    auth_enabled: bool = False,
+) -> Any:
     """构造使用临时数据库和指定平台适配器的测试应用."""
-    database = tmp_path / "execution-test.db"
+    database_path = database if database is not None else tmp_path / "execution-test.db"
     return create_app(
         generator=FakeGenerator(),
-        task_store=ReviewTaskStore(database),
-        execution_store=ExecutionStore(database),
+        task_store=ReviewTaskStore(database_path),
+        execution_store=ExecutionStore(database_path),
         platform_adapter=adapter or SandboxPlatformAdapter(),
-        auth_enabled=False,
+        auth_enabled=auth_enabled,
     )
 
 
@@ -107,6 +116,16 @@ async def approved_task(app: Any) -> str:
     )
     assert approved.status_code == 200
     return task_id
+
+
+def set_execution_timestamps(database: Path, timestamps: dict[str, str]) -> None:
+    """直接调整测试库中的更新时间, 用于确定性地验证列表排序."""
+    with sqlite3.connect(database) as connection:
+        for execution_id, updated_at in timestamps.items():
+            connection.execute(
+                "UPDATE platform_executions SET updated_at = ? WHERE id = ?",
+                (updated_at, execution_id),
+            )
 
 
 async def test_only_approved_listing_can_submit_and_submission_is_idempotent(
@@ -317,6 +336,232 @@ async def test_list_and_idempotency_conflict(tmp_path: Path) -> None:
     assert listing.json()["total"] == 1
     assert listing.json()["items"][0]["id"] == execution_id
     assert conflict.status_code == 409
+
+
+async def test_empty_execution_list_returns_explicit_empty_page(tmp_path: Path) -> None:
+    """空数据库查询返回空列表和零总数, 不伪造任何执行记录."""
+    app = build_app(tmp_path)
+
+    response = await request(app, "GET", "/api/v1/executions")
+
+    assert response.status_code == 200
+    assert response.json() == {"items": [], "total": 0, "limit": 20, "offset": 0}
+
+
+async def test_execution_list_filters_by_platform_and_status_with_filtered_total(
+    tmp_path: Path,
+) -> None:
+    """平台、状态及组合筛选都返回过滤后的总数和分页结果, 不泄露商品原文."""
+    database = tmp_path / "execution-list-filter.db"
+    app = build_app(tmp_path, FailOnceSubmitAdapter(), database=database)
+
+    failed_task = await approved_task(app)
+    failed = await request(
+        app,
+        "POST",
+        "/api/v1/executions/listings",
+        {"listing_task_id": failed_task, "idempotency_key": "list-filter-failed", "actor": "运营"},
+    )
+    assert failed.json()["status"] == "failed"
+    failed_id = str(failed.json()["id"])
+
+    active_task = await approved_task(app)
+    active = await request(
+        app,
+        "POST",
+        "/api/v1/executions/listings",
+        {"listing_task_id": active_task, "idempotency_key": "list-filter-active", "actor": "运营"},
+    )
+    assert active.json()["status"] == "active"
+    active_id = str(active.json()["id"])
+
+    paused_task = await approved_task(app)
+    submitted = await request(
+        app,
+        "POST",
+        "/api/v1/executions/listings",
+        {"listing_task_id": paused_task, "idempotency_key": "list-filter-paused", "actor": "运营"},
+    )
+    paused_id = str(submitted.json()["id"])
+    paused = await request(
+        app,
+        "POST",
+        f"/api/v1/executions/{paused_id}/pause",
+        {"idempotency_key": "list-filter-pause", "actor": "运营"},
+    )
+    assert paused.json()["status"] == "paused"
+    set_execution_timestamps(
+        database,
+        {
+            failed_id: "2026-12-30T10:00:00+00:00",
+            active_id: "2026-12-30T11:00:00+00:00",
+            paused_id: "2026-12-30T12:00:00+00:00",
+        },
+    )
+
+    all_page = await request(app, "GET", "/api/v1/executions", params={"limit": 2, "offset": 1})
+    assert all_page.status_code == 200
+    assert all_page.json()["total"] == 3
+    assert [item["id"] for item in all_page.json()["items"]] == [active_id, failed_id]
+    serialized = json.dumps(all_page.json(), ensure_ascii=False)
+    assert str(SOURCE["source_text"]) not in serialized
+    assert "source_text" not in serialized
+
+    sandbox = await request(app, "GET", "/api/v1/executions", params={"platform": "sandbox"})
+    assert sandbox.json()["total"] == 3
+    assert [item["id"] for item in sandbox.json()["items"]] == [
+        paused_id,
+        active_id,
+        failed_id,
+    ]
+
+    shopify = await request(app, "GET", "/api/v1/executions", params={"platform": "shopify"})
+    assert shopify.json()["total"] == 0
+    assert shopify.json()["items"] == []
+
+    failed_filter = await request(app, "GET", "/api/v1/executions", params={"status": "failed"})
+    assert failed_filter.json()["total"] == 1
+    assert [item["id"] for item in failed_filter.json()["items"]] == [failed_id]
+
+    combined = await request(
+        app,
+        "GET",
+        "/api/v1/executions",
+        params={"platform": "sandbox", "status": "paused", "limit": 1, "offset": 0},
+    )
+    assert combined.json()["total"] == 1
+    assert [item["id"] for item in combined.json()["items"]] == [paused_id]
+
+    cross_platform = await request(
+        app,
+        "GET",
+        "/api/v1/executions",
+        params={"platform": "shopify", "status": "active"},
+    )
+    assert cross_platform.json()["total"] == 0
+    assert cross_platform.json()["items"] == []
+
+
+async def test_execution_list_orders_by_updated_at_then_id_desc(tmp_path: Path) -> None:
+    """更新时间相同时按执行编号倒序, 更新时间不同时最近更新排在最前."""
+    database = tmp_path / "execution-list-order.db"
+    app = build_app(tmp_path, database=database)
+    first_task = await approved_task(app)
+    second_task = await approved_task(app)
+    first = await request(
+        app,
+        "POST",
+        "/api/v1/executions/listings",
+        {"listing_task_id": first_task, "idempotency_key": "order-first", "actor": "运营"},
+    )
+    second = await request(
+        app,
+        "POST",
+        "/api/v1/executions/listings",
+        {"listing_task_id": second_task, "idempotency_key": "order-second", "actor": "运营"},
+    )
+    first_id = str(first.json()["id"])
+    second_id = str(second.json()["id"])
+    tied_timestamp = "2026-12-30T12:00:00+00:00"
+    set_execution_timestamps(database, {first_id: tied_timestamp, second_id: tied_timestamp})
+
+    tied = await request(app, "GET", "/api/v1/executions")
+
+    expected_tied = sorted([first_id, second_id], reverse=True)
+    assert [item["id"] for item in tied.json()["items"]] == expected_tied
+
+    newer, older = expected_tied
+    set_execution_timestamps(
+        database,
+        {
+            newer: "2026-12-30T13:00:00+00:00",
+            older: "2026-12-30T11:00:00+00:00",
+        },
+    )
+    ordered = await request(app, "GET", "/api/v1/executions")
+    assert [item["id"] for item in ordered.json()["items"]] == [newer, older]
+
+
+async def test_execution_list_rejects_invalid_filter_and_pagination(tmp_path: Path) -> None:
+    """非法平台、状态、分页边界统一返回 422, 不静默退回默认范围."""
+    app = build_app(tmp_path)
+    invalid_queries: list[dict[str, str | int]] = [
+        {"platform": "amazon"},
+        {"platform": ""},
+        {"status": "unknown"},
+        {"status": ""},
+        {"limit": 0},
+        {"limit": 101},
+        {"offset": -1},
+    ]
+
+    for params in invalid_queries:
+        response = await request(app, "GET", "/api/v1/executions", params=params)
+        assert response.status_code == 422, params
+        assert isinstance(response.json()["detail"], list)
+
+
+async def test_execution_list_requires_authentication_and_read_permission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """匿名返回固定 401, 缺少执行读取权限返回固定 403, 审计员可按筛选查询."""
+    database = tmp_path / "execution-list-auth.db"
+    setup_app = build_app(tmp_path, database=database)
+    task_id = await approved_task(setup_app)
+    submitted = await request(
+        setup_app,
+        "POST",
+        "/api/v1/executions/listings",
+        {"listing_task_id": task_id, "idempotency_key": "list-auth-submit", "actor": "运营"},
+    )
+    execution_id = str(submitted.json()["id"])
+
+    auth = AuthStore(database)
+    auth.create_user("list-auditor", "只读审计", "correct-horse-battery", Role.AUDITOR)
+    auth.create_user("list-operator", "库存运营", "correct-horse-battery", Role.OPERATOR)
+    app = build_app(tmp_path, database=database, auth_enabled=True)
+
+    anonymous = await request(app, "GET", "/api/v1/executions", params={"platform": "sandbox"})
+    assert anonymous.status_code == 401
+    assert anonymous.json() == {"detail": "请先登录"}
+
+    auditor = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    )
+    try:
+        login = await auditor.post(
+            "/api/v1/auth/login",
+            json={"username": "list-auditor", "password": "correct-horse-battery"},
+        )
+        assert login.status_code == 200
+        allowed = await auditor.get(
+            "/api/v1/executions", params={"platform": "sandbox", "status": "active"}
+        )
+        assert allowed.status_code == 200
+        assert allowed.json()["total"] == 1
+        assert allowed.json()["items"][0]["id"] == execution_id
+    finally:
+        await auditor.aclose()
+
+    monkeypatch.setitem(
+        ROLE_PERMISSIONS,
+        Role.OPERATOR,
+        ROLE_PERMISSIONS[Role.OPERATOR] - {Permission.EXECUTION_READ},
+    )
+    operator = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    )
+    try:
+        login = await operator.post(
+            "/api/v1/auth/login",
+            json={"username": "list-operator", "password": "correct-horse-battery"},
+        )
+        assert login.status_code == 200
+        forbidden = await operator.get("/api/v1/executions", params={"platform": "sandbox"})
+        assert forbidden.status_code == 403
+        assert forbidden.json() == {"detail": "当前角色 operator 无权执行此操作"}
+    finally:
+        await operator.aclose()
 
 
 async def active_execution(app: Any) -> str:

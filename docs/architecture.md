@@ -109,7 +109,7 @@ flowchart LR
 | `components/NewTaskDialog.tsx` | 新建审核任务表单，支持填入样例和生成中状态 |
 | `components/ReviewWorkspace.tsx` | 原文与事实依据、可编辑英文草稿、检查报告、人工审核面板和操作历史 |
 | `components/StatusBadge.tsx` | 待审核、已通过、已退回状态徽标 |
-| `components/ExecutionCenter.tsx` | 平台执行中心: 按后端能力为单份提交选择 sandbox 或已启用的 Shopify 开发测试店，并支持批量 sandbox 提交、暂停/恢复/对账、受控重试和审计时间线 |
+| `components/ExecutionCenter.tsx` | 平台执行中心: 按后端能力为单份提交选择 sandbox 或已启用的 Shopify 开发测试店，支持服务端筛选分页、异常快捷定位、全量防重复核对、批量 sandbox 提交、暂停/恢复/对账、受控重试和审计时间线 |
 | `components/BatchSandboxSubmitPanel.tsx` | 批量 sandbox 提交: 多选无有效执行的定稿、五份小批次并发、逐项状态、批次边界停止和仅继续失败/未处理项 |
 | `batchExecution.ts` | 批量提交纯规则: 候选过滤、独立幂等键、结果分类、进度统计和可继续项判定 |
 | `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
@@ -273,6 +273,10 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 
 `GET /api/v1/executions/platforms` 需要 `execution:read` 权限，只返回 `sandbox` 与 `shopify` 的平台标识和 `available` 布尔值：`sandbox` 始终可用，`shopify` 仅在当前进程显式注入适配器时为 `true`。响应不包含店铺域名、令牌、Client Secret、URL、适配器类型或配置细节。前端单份提交默认选择 `sandbox`，仅把能力接口报告为可用的平台列为可选；普通入口中的 Shopify 选项显示“未启用”并禁用，页面不提供任何凭据配置输入。单份提交的幂等键按“平台 + 草稿”隔离，切换平台不会复用另一平台的键；同一平台网络失败后继续重试则保留原键。批量提交面板仍固定为 sandbox。
 
+`GET /api/v1/executions` 需要 `execution:read` 权限，支持可选的 `platform=sandbox|shopify`、`status=submitting|active|pausing|paused|resuming|reconciling|failed`、`limit`（1 至 100，默认 20）与 `offset`（不得为负）。平台和状态通过参数绑定过滤，列表与 `COUNT(*)` 复用同一条件，因此 `total` 始终是过滤后的总数；结果按 `updated_at` 与编号倒序排列。未知平台或状态、空筛选值和越界分页统一返回 422。历史 Shopify 执行只依赖数据库记录，连接器当前是否启用不影响只读查询；未启用的连接器只阻止新的 Shopify 动作。
+
+平台执行中心每页请求 20 条服务端筛选结果，提供平台、状态、失败、待对账、已暂停和可售快捷定位，并展示过滤后的总数与页码。请求序号会丢弃较晚返回的旧筛选响应；数据库为空与当前筛选无结果使用不同文案。为避免分页或筛选掩盖已有执行，页面在允许单份或批量提交前会循环读取全部平台、全部状态的执行目录，并检查空页、观察到的总数、无新增和无进展；目录无法完整核对时保持提交锁定。单份、批量、暂停、恢复、对账、重试和库存动作成功后，页面先合并本次操作响应，再刷新当前筛选页与全量目录；服务端记录更新时间不旧于本地操作结果时才清除待合并项，防止较慢的旧响应把界面状态回滚。
+
 适配器只接受 `ApprovedListingPayload` 白名单：SKU、标题、卖点、描述、搜索词和结构化属性。商品原文、事实与 evidence、`source_fields`、审核意见、反馈理由、内部任务信息、Cookie、Authorization 和数据库 URL 都不会发往 Shopify。创建商品时使用确定性 handle `sellerflow-{execution_id}`，将白名单中的标题、转义后的描述 HTML 和状态发送到固定 HTTPS 端点；SKU、搜索词和属性写入单个 JSON metafield。暂停和恢复映射为商品 `DRAFT` 与 `ACTIVE` 状态更新；`ACTIVE` 只代表 Shopify 商品状态，不代表已发布到全部销售渠道。
 
 连接器固定使用 Shopify Admin API `2026-10`。400、401、403、429 及 `userErrors` 按明确拒绝处理；超时、断线、5xx、无效 JSON、顶层 GraphQL 错误、未知状态字段、商品编号或 handle 不一致均按未知结果处理并进入待对账。服务不会自动重放写入，必须先按已保存商品编号或确定性 handle 读回状态。直连管理员令牌与 Client Credentials 的 ID/Secret 互斥；短期令牌只缓存在进程内，写请求遇到 401 时清除缓存但不自动重试，后续人工动作才重新获取。
@@ -321,7 +325,8 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 | `GET /api/v1/review-sla/notifications` | 200，按稳定顺序分页返回当前用户自己的提醒及全局未读数 | 401 未认证；422 `unread_only/limit/offset` 无效 |
 | `POST /api/v1/review-sla/notifications/{notification_id}/read` | 200，接收人幂等标记已读并返回提醒记录 | 401 未认证；403 角色权限不足或 CSRF 无效；404 提醒不存在或不属于当前用户 |
 | `POST /api/v1/executions/listings` | 200，提交后的执行任务；`platform` 支持 `sandbox` 和 `shopify`，默认 `sandbox` | 404 审核任务不存在；409 未批准、幂等键冲突或跨平台复用；422 请求无效；503 目标平台连接器未配置 |
-| `GET /api/v1/executions`、`GET /api/v1/executions/{id}` | 200，执行列表或详情 | 404 执行任务不存在 |
+| `GET /api/v1/executions` | 200，按可选平台与状态筛选后的执行分页列表，`total` 为过滤后总数 | 401 未认证；403 缺少 `execution:read`；422 平台、状态、分页参数无效 |
+| `GET /api/v1/executions/{id}` | 200，执行详情 | 404 执行任务不存在 |
 | `GET /api/v1/executions/platforms` | 200，仅返回 sandbox 与 shopify 的平台标识和当前可用状态 | 401 未认证；403 缺少 `execution:read` |
 | `POST /api/v1/executions/{id}/pause`、`/resume`、`/reconcile` | 200，更新后的执行状态、动作和审计事件 | 404；409 当前状态不允许或幂等键冲突 |
 | `POST /api/v1/executions/{id}/retry` | 200，追加新动作、原因和审计后的执行详情 | 404；409 没有明确失败动作、已有替代执行或幂等键冲突；422 请求或原因无效 |

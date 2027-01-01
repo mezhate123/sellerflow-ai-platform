@@ -17,7 +17,9 @@ from sellerflow.execution.models import (
     ExecutionActionRequest,
     ExecutionDetail,
     ExecutionListResponse,
+    ExecutionPlatform,
     ExecutionPlatformListResponse,
+    ExecutionStatus,
     InventoryBatchRequest,
     InventoryBatchResponse,
     InventoryUpdateRequest,
@@ -68,10 +70,17 @@ def create_execution_router(service: PlatformExecutionService, access: AccessCon
         user: Annotated[User, Depends(access.require(Permission.EXECUTION_READ))],
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         offset: Annotated[int, Query(ge=0)] = 0,
+        platform: Annotated[ExecutionPlatform | None, Query()] = None,
+        execution_status: Annotated[ExecutionStatus | None, Query(alias="status")] = None,
     ) -> ExecutionListResponse:
-        """按最近更新时间返回执行任务, 包含外部编号、状态、动作和审计事件."""
+        """按平台与状态筛选后分页返回执行任务, total 为过滤后的总数."""
         del user
-        return service.list_executions(limit=limit, offset=offset)
+        return service.list_executions(
+            limit=limit,
+            offset=offset,
+            platform=platform,
+            status=execution_status,
+        )
 
     # 平台能力路径必须位于动态 execution_id 路由之前, 否则会被当成任务编号捕获.
     @router.get(
