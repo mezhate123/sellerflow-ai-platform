@@ -435,6 +435,8 @@ export interface ReviewDecisionRequest {
 }
 
 // 平台执行中心使用的状态与后端 /api/v1/executions 返回字段保持一致.
+export type ExecutionPlatform = "sandbox" | "shopify";
+
 export type ExecutionStatus =
   | "submitting"
   | "active"
@@ -473,7 +475,7 @@ export interface ExecutionDetail {
   listing_task_id: string;
   listing_version: number;
   sku: string;
-  platform: string;
+  platform: ExecutionPlatform;
   external_id: string | null;
   status: ExecutionStatus;
   actor: string;
@@ -497,9 +499,20 @@ export interface ExecutionListResponse {
   offset: number;
 }
 
+/** 当前进程是否显式装配了某个平台连接器, 不包含店铺或凭据信息. */
+export interface ExecutionPlatformCapability {
+  platform: ExecutionPlatform;
+  available: boolean;
+}
+
+/** 平台能力查询响应, 前端据此决定可选平台, 不自行猜测后端装配状态. */
+export interface ExecutionPlatformListResponse {
+  items: ExecutionPlatformCapability[];
+}
+
 export interface SubmitListingRequest {
   listing_task_id: string;
-  platform: "sandbox";
+  platform: ExecutionPlatform;
   idempotency_key: string;
   actor: string;
 }

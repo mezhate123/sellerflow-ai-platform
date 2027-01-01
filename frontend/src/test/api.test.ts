@@ -8,6 +8,7 @@ import {
   exportApprovedListings,
   getErrorMessage,
   getListingTask,
+  listExecutionPlatforms,
   listListingTasks,
   loginSession,
   pauseExecution,
@@ -15,6 +16,7 @@ import {
   resetAuthUserPassword,
   retryExecution,
   saveListingDraft,
+  submitListingToPlatform,
   submitListingReview,
   updateExecutionInventory,
   updateListingPlan,
@@ -290,6 +292,46 @@ describe("审核工作台 API 客户端", () => {
       quantity: 0,
       idempotency_key: "stock-zero",
       actor: "ERP同步",
+    });
+  });
+
+  it("查询平台能力并默认提交 sandbox，也可显式提交 shopify", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        items: [
+          { platform: "sandbox", available: true },
+          { platform: "shopify", available: true },
+        ],
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const capabilities = await listExecutionPlatforms();
+    await submitListingToPlatform("task-1", "submit-default-key", "运营小王");
+    await submitListingToPlatform("task-1", "submit-shopify-key", "运营小王", "shopify");
+
+    expect(capabilities.items).toEqual([
+      { platform: "sandbox", available: true },
+      { platform: "shopify", available: true },
+    ]);
+    const capabilityCall = fetchMock.mock.calls[0] as [string, RequestInit];
+    const sandboxCall = fetchMock.mock.calls[1] as [string, RequestInit];
+    const shopifyCall = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(capabilityCall[0]).toBe("/api/v1/executions/platforms");
+    expect(sandboxCall[0]).toBe("/api/v1/executions/listings");
+    expect(sandboxCall[1].method).toBe("POST");
+    expect(JSON.parse(String(sandboxCall[1].body))).toEqual({
+      listing_task_id: "task-1",
+      platform: "sandbox",
+      idempotency_key: "submit-default-key",
+      actor: "运营小王",
+    });
+    expect(JSON.parse(String(shopifyCall[1].body))).toEqual({
+      listing_task_id: "task-1",
+      platform: "shopify",
+      idempotency_key: "submit-shopify-key",
+      actor: "运营小王",
     });
   });
 

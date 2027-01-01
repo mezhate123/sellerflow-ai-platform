@@ -6,6 +6,7 @@ import type { ExecutionDetail } from "../types";
 
 const apiMocks = vi.hoisted(() => ({
   listExecutions: vi.fn(),
+  listExecutionPlatforms: vi.fn(),
   listListingTasks: vi.fn(),
   retryExecution: vi.fn(),
 }));
@@ -83,6 +84,12 @@ beforeEach(() => {
     total: 1,
     limit: 20,
     offset: 0,
+  });
+  apiMocks.listExecutionPlatforms.mockResolvedValue({
+    items: [
+      { platform: "sandbox", available: true },
+      { platform: "shopify", available: false },
+    ],
   });
   apiMocks.listListingTasks.mockResolvedValue({ items: [], total: 0, limit: 50, offset: 0 });
   apiMocks.retryExecution.mockResolvedValue(RETRIED);

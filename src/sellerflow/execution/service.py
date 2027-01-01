@@ -19,6 +19,8 @@ from sellerflow.execution.models import (
     ExecutionActionType,
     ExecutionDetail,
     ExecutionListResponse,
+    ExecutionPlatformCapability,
+    ExecutionPlatformListResponse,
     ExecutionStatus,
     InventoryBatchRequest,
     InventoryBatchResponse,
@@ -63,6 +65,19 @@ class PlatformExecutionService:
     def get_execution(self, execution_id: str) -> ExecutionDetail:
         """读取单条执行任务、动作历史和审计事件."""
         return self._store.get_execution(execution_id)
+
+    def platform_capabilities(self) -> ExecutionPlatformListResponse:
+        """返回当前进程显式装配的平台能力, 不泄露店铺域名、凭据或适配器细节."""
+        return ExecutionPlatformListResponse(
+            items=[
+                # sandbox 始终由服务自身提供; Shopify 只认可调用方显式注入的适配器.
+                ExecutionPlatformCapability(platform="sandbox", available=True),
+                ExecutionPlatformCapability(
+                    platform="shopify",
+                    available=self._shopify_adapter is not None,
+                ),
+            ]
+        )
 
     async def update_inventory(
         self, execution_id: str, request: InventoryUpdateRequest

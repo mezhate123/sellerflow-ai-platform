@@ -11,6 +11,8 @@ import type {
   ExecutionActionRequest,
   ExecutionDetail,
   ExecutionListResponse,
+  ExecutionPlatform,
+  ExecutionPlatformListResponse,
   InventoryBatchItem,
   InventoryBatchResponse,
   InventoryRuleHistory,
@@ -400,21 +402,27 @@ export function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "操作失败, 请稍后重试";
 }
 
-/** 查询平台执行任务列表, 当前均为受控 sandbox 执行记录. */
+/** 查询平台执行任务列表, 包含 sandbox 与显式启用的 Shopify 开发测试执行记录. */
 export function listExecutions(limit = 50, offset = 0): Promise<ExecutionListResponse> {
   const search = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   return request<ExecutionListResponse>(`/api/v1/executions?${search.toString()}`);
 }
 
-/** 将已批准草稿提交到模拟平台, 幂等键用于安全重试. */
+/** 查询当前进程已装配的平台能力, 仅返回平台标识和是否可用. */
+export function listExecutionPlatforms(): Promise<ExecutionPlatformListResponse> {
+  return request<ExecutionPlatformListResponse>("/api/v1/executions/platforms");
+}
+
+/** 将已批准草稿提交到指定平台, 幂等键用于安全重试; 默认保持 sandbox 兼容. */
 export function submitListingToPlatform(
   listingTaskId: string,
   idempotencyKey: string,
   actor: string,
+  platform: ExecutionPlatform = "sandbox",
 ): Promise<ExecutionDetail> {
   const body: SubmitListingRequest = {
     listing_task_id: listingTaskId,
-    platform: "sandbox",
+    platform,
     idempotency_key: idempotencyKey,
     actor,
   };

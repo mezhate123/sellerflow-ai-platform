@@ -17,6 +17,7 @@ from sellerflow.execution.models import (
     ExecutionActionRequest,
     ExecutionDetail,
     ExecutionListResponse,
+    ExecutionPlatformListResponse,
     InventoryBatchRequest,
     InventoryBatchResponse,
     InventoryUpdateRequest,
@@ -71,6 +72,19 @@ def create_execution_router(service: PlatformExecutionService, access: AccessCon
         """按最近更新时间返回执行任务, 包含外部编号、状态、动作和审计事件."""
         del user
         return service.list_executions(limit=limit, offset=offset)
+
+    # 平台能力路径必须位于动态 execution_id 路由之前, 否则会被当成任务编号捕获.
+    @router.get(
+        "/platforms",
+        response_model=ExecutionPlatformListResponse,
+        summary="查询当前进程可用的平台连接器",
+    )
+    def list_platform_capabilities(
+        user: Annotated[User, Depends(access.require(Permission.EXECUTION_READ))],
+    ) -> ExecutionPlatformListResponse:
+        """只返回平台标识与是否可用; 未认证返回 401, 不暴露任何凭据或配置."""
+        del user
+        return service.platform_capabilities()
 
     @router.get("/{execution_id}", response_model=ExecutionDetail, summary="查看平台执行任务详情")
     def get_execution(

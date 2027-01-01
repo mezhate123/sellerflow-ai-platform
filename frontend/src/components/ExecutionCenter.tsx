@@ -1,10 +1,11 @@
-// 平台执行中心: 在页面中操作 sandbox 提交、暂停、恢复、对账并查看审计时间线.
+// 平台执行中心: 按后端能力选择 sandbox 或 Shopify 提交, 并暂停、恢复、对账和查看审计时间线.
 import { useEffect, useRef, useState } from "react";
 
 import {
   batchUpdateInventory,
   getErrorMessage,
   listExecutions,
+  listExecutionPlatforms,
   listListingTasks,
   pauseExecution,
   reconcileExecution,
@@ -23,7 +24,14 @@ import {
   isPausedByInventory,
   parseInventoryBatch,
 } from "../format";
-import type { ExecutionDetail, ExecutionStatus, InventoryBatchResult, ListingTaskSummary } from "../types";
+import type {
+  ExecutionDetail,
+  ExecutionPlatform,
+  ExecutionPlatformCapability,
+  ExecutionStatus,
+  InventoryBatchResult,
+  ListingTaskSummary,
+} from "../types";
 import BatchSandboxSubmitPanel from "./BatchSandboxSubmitPanel";
 
 interface ExecutionCenterProps {
@@ -48,10 +56,20 @@ const RETRY_ACTION_LABELS = {
   pause_listing: "暂停",
   resume_listing: "恢复",
 } as const;
+const PLATFORM_LABELS: Record<ExecutionPlatform, string> = {
+  sandbox: "模拟平台",
+  shopify: "Shopify 开发测试店",
+};
+const PLATFORM_BANNERS: Record<ExecutionPlatform, string> = {
+  sandbox: "SANDBOX · 模拟平台",
+  shopify: "SHOPIFY · 开发测试店",
+};
 
 export default function ExecutionCenter({ operator, onOperatorChange }: ExecutionCenterProps) {
   const [executions, setExecutions] = useState<ExecutionDetail[]>([]);
   const [approvedTasks, setApprovedTasks] = useState<ListingTaskSummary[]>([]);
+  const [platformCapabilities, setPlatformCapabilities] = useState<ExecutionPlatformCapability[]>([]);
+  const [selectedPlatform, setSelectedPlatform] = useState<ExecutionPlatform>("sandbox");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState("");
   const [inventoryInput, setInventoryInput] = useState("0");
@@ -67,22 +85,36 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
   const pendingKeys = useRef<Record<string, string>>({});
 
   const selected = executions.find((item) => item.id === selectedId) ?? null;
+  const selectedPlatformAvailable = platformCapabilities.some(
+    (item) => item.platform === selectedPlatform && item.available,
+  );
+  const shopifyAvailable = platformCapabilities.some(
+    (item) => item.platform === "shopify" && item.available,
+  );
   const retryableAction = selected?.retryable_action ?? null;
   const retryableLabel = retryableAction === "pause_listing" || retryableAction === "resume_listing" || retryableAction === "submit_listing"
     ? RETRY_ACTION_LABELS[retryableAction]
     : null;
 
-  /** 加载执行列表和已经审核通过的草稿. */
+  /** 加载执行列表、已批准草稿和当前进程显式启用的平台能力. */
   async function load() {
     setLoading(true);
     setError(null);
     try {
-      const [executionPage, approvedPage] = await Promise.all([
+      const [executionPage, approvedPage, platformPage] = await Promise.all([
         listExecutions(),
         listListingTasks("approved"),
+        listExecutionPlatforms(),
       ]);
       setExecutions(executionPage.items);
       setApprovedTasks(approvedPage.items);
+      setPlatformCapabilities(platformPage.items);
+      // 服务端能力变化时退回始终可用的 sandbox, 不保留已不可选的 Shopify 状态.
+      setSelectedPlatform((current) =>
+        platformPage.items.some((item) => item.platform === current && item.available)
+          ? current
+          : "sandbox",
+      );
       setSelectedId((current) =>
         current && executionPage.items.some((item) => item.id === current)
           ? current
@@ -136,28 +168,42 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
     return created;
   }
 
-  /** 将选中已批准草稿提交到模拟平台. */
+  /** 切换单份提交目标平台, 清除上一平台的提示; 幂等键按平台隔离. */
+  function selectPlatform(platform: ExecutionPlatform) {
+    setSelectedPlatform(platform);
+    setError(null);
+    setNotice(null);
+  }
+
+  /** 将选中已批准草稿提交到当前选择的平台. */
   async function handleSubmit() {
     if (!selectedTaskId || !operator.trim() || batchRunning) {
       setError("请选择已批准草稿并填写当前操作人。");
       return;
     }
+    if (!selectedPlatformAvailable) {
+      setError("当前进程未启用所选平台连接器，请切换平台或使用显式开发入口启动。");
+      return;
+    }
     setBusy("submit");
     setError(null);
     setNotice(null);
-    const operation = `submit:${selectedTaskId}`;
+    const platform = selectedPlatform;
+    // 操作键包含平台与任务, 切换平台后不会误复用另一平台的幂等键.
+    const operation = `submit:${platform}:${selectedTaskId}`;
     try {
       const result = await submitListingToPlatform(
         selectedTaskId,
         keyFor(operation, "submit"),
         operator.trim(),
+        platform,
       );
       delete pendingKeys.current[operation];
       setExecutions((items) => [result, ...items.filter((item) => item.id !== result.id)]);
       setSelectedId(result.id);
       setNotice(
         result.status === "active"
-          ? `模拟平台已确认上架，外部编号 ${result.external_id ?? "-"}。`
+          ? `${PLATFORM_LABELS[result.platform]}已确认上架，外部编号 ${result.external_id ?? "-"}。`
           : `平台结果状态为 ${executionStatusLabel(result.status)}，请按页面提示继续处理。`,
       );
     } catch (caught) {
@@ -316,12 +362,17 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
     <section className="execution-center" aria-labelledby="execution-heading">
       <header className="execution-hero">
         <div>
-          <p className="eyebrow">SANDBOX EXECUTION CENTER</p>
+          <p className="eyebrow">PLATFORM EXECUTION CENTER</p>
           <h2 id="execution-heading">平台执行中心</h2>
-          <p>提交已批准草稿、暂停、恢复并读回平台真实状态。当前只连接内存模拟平台，不会操作真实店铺。</p>
+          <p>
+            提交已批准草稿、暂停、恢复并读回平台真实状态。
+            {shopifyAvailable
+              ? "可提交到内存模拟平台或显式启用的 Shopify 开发测试店，后者尚未完成真实店铺联调。"
+              : "当前只连接内存模拟平台，不会操作真实店铺。"}
+          </p>
         </div>
         <div className="execution-hero-right">
-          <span className="sandbox-banner">SANDBOX · 模拟平台</span>
+          <span className="platform-banner">{PLATFORM_BANNERS[selectedPlatform]}</span>
           <label className="operator-inline">
             <span>当前操作人</span>
             <input value={operator} onChange={(event) => onOperatorChange(event.target.value)} maxLength={100} disabled={busy !== null || batchRunning} />
@@ -334,15 +385,32 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
 
       <section className="execution-submit-panel">
         <div>
-          <h3>提交内部定稿到模拟平台</h3>
+          <h3>提交内部定稿到{PLATFORM_LABELS[selectedPlatform]}</h3>
           <p>只有审核通过并形成内部定稿的草稿可以提交。同一幂等键重试不会重复创建平台商品。</p>
         </div>
         <div className="execution-submit-controls">
+          <select
+            className="platform-select"
+            value={selectedPlatform}
+            onChange={(event) => selectPlatform(event.target.value as ExecutionPlatform)}
+            disabled={loading || busy !== null || batchRunning || platformCapabilities.length === 0}
+            aria-label="提交目标平台"
+          >
+            {platformCapabilities.length === 0 ? (
+              <option value={selectedPlatform}>{PLATFORM_LABELS[selectedPlatform]}</option>
+            ) : null}
+            {platformCapabilities.map((item) => (
+              <option key={item.platform} value={item.platform} disabled={!item.available}>
+                {PLATFORM_LABELS[item.platform]}
+                {item.available ? "" : "（未启用）"}
+              </option>
+            ))}
+          </select>
           <select value={selectedTaskId} onChange={(event) => setSelectedTaskId(event.target.value)} disabled={busy !== null || batchRunning || availableTasks.length === 0} aria-label="选择已批准草稿">
             {availableTasks.length === 0 ? <option value="">暂无可提交的已批准草稿</option> : null}
             {availableTasks.map((task) => <option key={task.id} value={task.id}>{task.sku} · {task.product_name}</option>)}
           </select>
-          <button className="primary-button" type="button" onClick={() => void handleSubmit()} disabled={busy !== null || batchRunning || !selectedTaskId || !operator.trim()}>{busy === "submit" ? "正在提交…" : "提交到模拟平台"}</button>
+          <button className="primary-button" type="button" onClick={() => void handleSubmit()} disabled={busy !== null || batchRunning || !selectedTaskId || !operator.trim() || !selectedPlatformAvailable}>{busy === "submit" ? "正在提交…" : `提交到${PLATFORM_LABELS[selectedPlatform]}`}</button>
           <button className="secondary-button" type="button" onClick={() => void load()} disabled={loading || busy !== null || batchRunning}>{loading ? "刷新中…" : "刷新"}</button>
         </div>
       </section>
@@ -365,7 +433,7 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
       <div className="execution-layout">
         <aside className="execution-list" aria-label="平台执行任务列表">
           <div className="execution-list-head"><h3>执行任务</h3><span>{executions.length} 条</span></div>
-          {!loading && executions.length === 0 ? <div className="queue-placeholder"><strong>还没有平台执行任务</strong><span>先在上方选择一条已批准草稿提交到模拟平台。</span></div> : null}
+          {!loading && executions.length === 0 ? <div className="queue-placeholder"><strong>还没有平台执行任务</strong><span>先在上方选择一条已批准草稿提交到{PLATFORM_LABELS[selectedPlatform]}。</span></div> : null}
           {executions.map((item) => (
             <button key={item.id} type="button" className={item.id === selectedId ? "execution-card selected" : "execution-card"} onClick={() => setSelectedId(item.id)}>
               <div className="execution-card-top"><span className="sku-chip">{item.sku}</span><span className={`execution-status status-${item.status}`}>{executionStatusLabel(item.status)}</span></div>
@@ -382,7 +450,7 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
                 <div>
                   <p className="eyebrow">EXECUTION · {selected.id.slice(0, 8).toUpperCase()}</p>
                   <h3>{selected.sku} · {executionStatusLabel(selected.status)}</h3>
-                  <div className="execution-meta"><span>平台 {selected.platform}</span><span>外部编号 {selected.external_id ?? "待确认"}</span><span>草稿版本 v{selected.listing_version}</span></div>
+                  <div className="execution-meta"><span>平台 {PLATFORM_LABELS[selected.platform]}</span><span>外部编号 {selected.external_id ?? "待确认"}</span><span>草稿版本 v{selected.listing_version}</span></div>
                 </div>
                 <div className="execution-buttons">
                   {selected.status === "active" && retryableAction !== "pause_listing" ? <button className="return-button" type="button" onClick={() => void handleAction("pause")} disabled={busy !== null || batchRunning || !operator.trim()}>{busy === "pause" ? "暂停中…" : "暂停商品"}</button> : null}

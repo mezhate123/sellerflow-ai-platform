@@ -252,7 +252,9 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 
 普通入口 `sellerflow.main:app` 只装配 `sandbox` 模拟平台，不读取 `SHOPIFY_*` 配置。先按下面的 sandbox 路径验证本地执行链路，再在工作台把一条审核任务“通过”，然后打开 `http://127.0.0.1:8000/docs`：
 
-浏览器验证路径：打开 `http://127.0.0.1:5173`，在顶部进入“平台执行中心”，选择已批准草稿并点击“提交到模拟平台”。页面会显示 `SANDBOX · 模拟平台`、外部编号和当前状态；处于可售时可暂停，暂停后可恢复，处于待对账时必须点击“读回平台结果并核账”。下方可查看每次幂等动作和审计时间线。
+浏览器验证路径：打开 `http://127.0.0.1:5173`，在顶部进入“平台执行中心”。普通入口的“提交目标平台”默认选择“模拟平台”，Shopify 选项显示“未启用”且不可选；选择已批准草稿并点击“提交到模拟平台”。页面会显示 `SANDBOX · 模拟平台`、外部编号和当前状态；处于可售时可暂停，暂停后可恢复，处于待对账时必须点击“读回平台结果并核账”。下方可查看每次幂等动作和审计时间线。单份提交的幂等键按平台与草稿隔离，切换平台不会复用另一平台的键；同一平台网络失败后继续重试会复用原键。
+
+能力核对接口为 `GET /api/v1/executions/platforms`，只返回 `sandbox` 与 `shopify` 的 `available` 布尔值，不返回店铺域名、令牌、Secret、URL 或适配器配置。普通入口应看到 `sandbox: true`、`shopify: false`。
 
 批量提交路径：在“批量提交已批准定稿到 sandbox”区域勾选多份草稿。候选列表只显示已批准且没有提交中、可售、暂停、处理或待对账执行任务的草稿；明确失败的旧执行允许重新发起。点击“批量提交到模拟平台”后每五份并发处理，逐项显示等待、提交中、成功或失败。需要中止时点击“停止后续批次”，已发出的当前小批次会全部完成，随后只对失败或未处理项显示“重试/继续未完成”；成功项不会再次调用接口。网络未确认项继续时复用原幂等键，后端明确拒绝后的新尝试会使用新键，待对账项必须先在执行任务列表中人工对账。
 
@@ -283,6 +285,8 @@ uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reloa
 - Client Credentials：`SHOPIFY_CLIENT_ID` 与 `SHOPIFY_CLIENT_SECRET`。
 
 `SHOPIFY_SHOP` 只接受裸子域或单层 `*.myshopify.com`；`SHOPIFY_TIMEOUT_SECONDS` 可选，默认 30 秒且只接受 0 到 300 的正数。配置不完整、域名非法或两种授权同时出现时，开发入口会在创建应用时失败。普通入口没有装配 Shopify 适配器时，以 `platform: shopify` 提交会返回固定 503，并且不会创建本地执行任务；进程重启后历史 Shopify 执行仍可只读查询，但新动作同样需要重新启用显式入口。
+
+显式入口启动后，`GET /api/v1/executions/platforms` 应返回 `shopify: true`。刷新平台执行中心后，“Shopify 开发测试店”可作为单份提交目标选择，提交请求会显式携带 `platform: shopify`；页面和接口都不提供凭据查看或配置入口。该选择只用于显式装配的 Shopify 开发测试店，不代表已完成真实店铺联调或生产能力。批量提交区域继续固定使用 sandbox。
 
 只能使用已取得合法授权、专门用于联调的 Shopify 开发测试店。访问令牌、Client Secret、Cookie、Authorization、数据库 URL 和完整请求体不得写入命令、终端截图、日志、审计、问题单或提交；验证配置时只检查变量是否已设置，不打印变量值。
 
@@ -335,7 +339,7 @@ uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reloa
 | 停用账号重置成功后仍无法登录 | 重置只恢复密码材料并撤销旧会话，不改变启停状态 | 确认账号是否仍为停用；确需恢复使用由管理员按现有流程重新启用，再使用新密码登录 |
 | 前端显示无法连接后端 | FastAPI 未启动、端口不一致或代理目标错误 | 确认后端健康检查，默认代理到 8000；其他端口设置 `VITE_API_PROXY_TARGET` 后重启前端 |
 | 端口已被占用 | 已有后端或 Vite 实例 | 使用已有实例；或换端口并同步修改代理地址。修改后端端口后要设置前端代理变量 |
-| `platform: shopify` 返回 503 | 启动的是普通 `sellerflow.main:app`，或显式进程未装配对应连接器 | 仅在具备合法授权测试店配置时使用 `create_shopify_dev_app` 工厂启动；否则继续使用 sandbox，不要绕过检查 |
+| `platform: shopify` 返回 503 | 启动的是普通 `sellerflow.main:app`，或显式进程未装配对应连接器 | 先查 `GET /api/v1/executions/platforms` 的布尔结果；仅在具备合法授权测试店配置时使用 `create_shopify_dev_app` 工厂启动，否则继续使用 sandbox，不要绕过检查 |
 | 显式 Shopify 入口启动失败 | `SHOPIFY_SHOP` 缺失/非法、凭据缺失或两种授权方式混用 | 检查 `.env` 或环境变量中的店铺名与授权组合，不打印令牌或 Secret；只保留一种授权方式后重启 |
 | Shopify 执行停在 `reconciling` | 超时、断线、5xx、GraphQL/响应异常或商品标识不一致 | 先调用对账接口读回平台状态，不要再次提交；确认商品不存在前不要用新幂等键重试 |
 | Shopify 返回限流或 GraphQL 配额不足 | 平台 429、`Retry-After` 冷却中，或进程内预算尚未恢复 | 等待冷却和配额恢复后再发起人工动作；不要通过自动重试、重启或并发请求绕过，也不要重复提交未确认的写入 |
