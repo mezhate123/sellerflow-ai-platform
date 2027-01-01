@@ -5,6 +5,8 @@ import html
 import json
 import math
 import re
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from time import monotonic
 from typing import Any, Literal, Self, cast
 
@@ -27,6 +29,9 @@ _SHOPIFY_API_VERSION = "2026-10"
 _SHOPIFY_SINGLE_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _SHOPIFY_HANDLE = re.compile(r"[a-z0-9][a-z0-9-]{0,254}")
 _SHOPIFY_PRODUCT_GID = re.compile(r"gid://shopify/Product/[0-9]+")
+_SHOPIFY_DEFAULT_QUERY_COST = 10.0
+_SHOPIFY_MAX_QUERY_COST = 10_000.0
+_SHOPIFY_MAX_RETRY_AFTER_SECONDS = 300.0
 
 _PRODUCT_FIELDS = """
   id
@@ -124,6 +129,15 @@ class ShopifyPlatformAdapter:
         self._cached_token: str | None = None
         self._cached_token_expires_at = 0.0
         self._token_lock = asyncio.Lock()
+        # 限流预算只保留在当前进程内; 重启或多实例之间不做未经平台确认的共享.
+        self._retry_not_before = 0.0
+        self._budget_available: float | None = None
+        self._budget_maximum: float | None = None
+        self._budget_restore_rate = 0.0
+        self._budget_observed_at: float | None = None
+        self._estimated_query_cost = _SHOPIFY_DEFAULT_QUERY_COST
+        self._graphql_sequence = 0
+        self._budget_response_sequence = 0
 
     @classmethod
     def from_environment(
@@ -247,6 +261,8 @@ class ShopifyPlatformAdapter:
         variables: dict[str, object],
     ) -> dict[str, object]:
         """调用 Admin GraphQL 并把网络与协议错误转换为安全业务异常."""
+        # 预算不足时连令牌交换也不发起, 确保任何出站请求之前先完成本地检查.
+        sequence = self._reserve_graphql_cost()
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout_seconds,
@@ -267,12 +283,16 @@ class ShopifyPlatformAdapter:
         except httpx.HTTPError as exc:
             raise PlatformUnknownOutcomeError("无法连接 Shopify, 平台结果待对账") from exc
 
+        # 429/503 等响应可能携带标准 Retry-After, 只解析为有上限的本地冷却时间.
+        self._observe_retry_after(response)
         if response.status_code == 401 and self._client_id:
             # 缓存令牌失效时仅清除内存缓存, 不自动重放写请求, 避免重复副作用.
             self._cached_token = None
             self._cached_token_expires_at = 0.0
         self._raise_for_http_status(response.status_code)
         parsed = _json_object(response, "Shopify 返回了无法解析的响应, 平台结果待对账")
+        # GraphQL 响应即使带有顶层错误也可能已消耗查询成本, 因此先记录官方配额状态.
+        self._observe_graphql_cost(parsed, sequence)
         if parsed.get("errors"):
             # 顶层 GraphQL 错误可能发生在部分副作用之后, 统一要求先读回对账.
             raise PlatformUnknownOutcomeError("Shopify 返回 GraphQL 错误, 平台结果待对账")
@@ -318,6 +338,8 @@ class ShopifyPlatformAdapter:
             raise PlatformUnknownOutcomeError("Shopify 授权请求超时, 平台结果待对账") from exc
         except httpx.HTTPError as exc:
             raise PlatformUnknownOutcomeError("无法连接 Shopify 授权服务, 平台结果待对账") from exc
+        # 授权端点同样可能通过 Retry-After 告知冷却时间, 记录后仍不自动重试.
+        self._observe_retry_after(response)
         if response.status_code == 429:
             raise PlatformDefinitiveError("Shopify 授权请求被限流, 请稍后重试")
         if 400 <= response.status_code < 500:
@@ -334,6 +356,95 @@ class ShopifyPlatformAdapter:
         if not math.isfinite(expires_value) or expires_value <= 0:
             raise PlatformUnknownOutcomeError("Shopify 授权响应格式无效")
         return token_value.strip(), float(expires_value)
+
+    def _ensure_not_throttled(self) -> None:
+        """在 Retry-After 冷却期内直接拒绝, 不把外部等待时间暴露到响应中."""
+        if monotonic() < self._retry_not_before:
+            raise PlatformDefinitiveError("Shopify 请求被限流, 请稍后重试")
+
+    def _reserve_graphql_cost(self) -> int:
+        """按最近一次官方 throttleStatus 保守预扣本次查询成本.
+
+        冷启动或响应缺少有效配额字段时不猜测 Shopify 的全局额度; 一旦取得
+        官方状态, 就在每个出站 GraphQL 请求前按当前恢复速率计算可用余额.
+        预算不足属于本地确定未出站的明确拒绝, 不会触发自动重试.
+
+        返回单调递增的请求序号, 用于拒绝迟到的旧响应覆盖较新的官方配额快照.
+        """
+        self._ensure_not_throttled()
+        self._graphql_sequence += 1
+        sequence = self._graphql_sequence
+        available = self._budget_available
+        maximum = self._budget_maximum
+        observed_at = self._budget_observed_at
+        if available is None or maximum is None or observed_at is None:
+            return sequence
+        now = monotonic()
+        replenished = min(
+            maximum,
+            available + max(0.0, now - observed_at) * self._budget_restore_rate,
+        )
+        # 使用最近一次实际成本作为保守估计; 极端不一致时不超过已知桶容量.
+        required = min(self._estimated_query_cost, maximum)
+        self._budget_available = replenished
+        self._budget_observed_at = now
+        if replenished + 1e-9 < required:
+            raise PlatformDefinitiveError("Shopify GraphQL 配额不足, 请稍后重试")
+        self._budget_available = max(0.0, replenished - required)
+        return sequence
+
+    def _observe_retry_after(self, response: httpx.Response) -> None:
+        """把标准 Retry-After 转为单调时钟冷却点, 忽略非法或已过期值."""
+        # Retry-After 只对标准限流与暂时不可用响应有意义, 其他状态不能借机阻塞适配器.
+        if response.status_code not in {429, 503}:
+            return
+        delay_seconds = _retry_after_seconds(response)
+        if delay_seconds is None:
+            return
+        self._retry_not_before = max(self._retry_not_before, monotonic() + delay_seconds)
+
+    def _observe_graphql_cost(self, payload: dict[str, object], sequence: int) -> None:
+        """记录经过校验的 GraphQL 成本与配额, 格式异常时保持保守且不抛错."""
+        extensions = payload.get("extensions")
+        if not isinstance(extensions, dict):
+            return
+        cost_value = cast(dict[str, object], extensions).get("cost")
+        if not isinstance(cost_value, dict):
+            return
+        cost = cast(dict[str, object], cost_value)
+        actual_cost = _observed_query_cost(cost.get("actualQueryCost"))
+        requested_cost = _observed_query_cost(cost.get("requestedQueryCost"))
+        observed_costs = [value for value in (actual_cost, requested_cost) if value is not None]
+        known_cost = max(observed_costs) if observed_costs else None
+        if known_cost is not None:
+            # 取历史最高值, 避免较小查询之后立即低估下一种 mutation 的成本.
+            self._estimated_query_cost = max(self._estimated_query_cost, known_cost)
+
+        throttle_value = cost.get("throttleStatus")
+        if not isinstance(throttle_value, dict):
+            return
+        throttle = cast(dict[str, object], throttle_value)
+        maximum = _finite_number(throttle.get("maximumAvailable"))
+        available = _finite_number(throttle.get("currentlyAvailable"))
+        restore_rate = _finite_number(throttle.get("restoreRate"))
+        # 只有完整且可恢复的配额状态才用于预扣; 否则等下一次官方响应再校准.
+        if (
+            maximum is None
+            or available is None
+            or restore_rate is None
+            or maximum <= 0
+            or available < 0
+            or restore_rate <= 0
+        ):
+            return
+        # 并发请求可能乱序完成; 旧序号携带的历史快照不能覆盖已应用的新快照.
+        if sequence < self._budget_response_sequence:
+            return
+        self._budget_maximum = maximum
+        self._budget_available = min(maximum, available)
+        self._budget_restore_rate = restore_rate
+        self._budget_observed_at = monotonic()
+        self._budget_response_sequence = sequence
 
     @staticmethod
     def _raise_for_http_status(status_code: int) -> None:
@@ -453,3 +564,49 @@ def _json_object(response: httpx.Response, error_message: str) -> dict[str, obje
     if not isinstance(value, dict):
         raise PlatformUnknownOutcomeError(error_message)
     return cast(dict[str, object], value)
+
+
+def _finite_number(value: object) -> float | None:
+    """仅接受有限数值并排除布尔值, 避免把外部 JSON 标记误当作配额."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        return None
+    return numeric
+
+
+def _observed_query_cost(value: object) -> float | None:
+    """校验单次 GraphQL 成本为合理正数, 异常值不参与后续预算估算."""
+    numeric = _finite_number(value)
+    if numeric is None or numeric <= 0 or numeric > _SHOPIFY_MAX_QUERY_COST:
+        return None
+    return numeric
+
+
+def _retry_after_seconds(response: httpx.Response) -> float | None:
+    """解析 Retry-After 秒数或 HTTP 日期并限制最长冷却时间.
+
+    返回值只用于进程内单调时钟冷却, 不进入响应或审计; 非法、非有限、
+    已过期以及过长值均按安全边界处理, 避免外部头制造无限等待或敏感回显.
+    """
+    raw_value = response.headers.get("Retry-After")
+    if raw_value is None:
+        return None
+    raw = raw_value.strip()
+    if not raw:
+        return None
+    seconds: float | None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=UTC)
+        seconds = (retry_at - datetime.now(UTC)).total_seconds()
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return min(seconds, _SHOPIFY_MAX_RETRY_AFTER_SECONDS)

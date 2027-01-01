@@ -171,7 +171,7 @@ uv run --no-sync pyright
 uv run --no-sync pytest -q
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `164 passed, 2 skipped`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0010`、密码重置与会话/锁定处理、完整业务以及降级/再升级。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `170 passed, 2 skipped`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0010`、密码重置与会话/锁定处理、完整业务以及降级/再升级。
 
 ### 5.2 前端
 
@@ -242,6 +242,8 @@ uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reloa
 
 响应未知时执行任务进入 `reconciling`，必须使用原执行编号调用 `/reconcile` 读回，不得重新提交。Client Credentials 短期令牌只在进程内缓存；写请求遇到 401 时只清除缓存，不会自动重放，需由运营确认后发起下一次人工动作。第三方错误正文会被替换为固定中文提示。
 
+连接器会在当前进程内记录 Shopify 返回的 GraphQL 配额成本，并在下一次出站前按恢复速率保守检查余额；429/503 响应中的 `Retry-After` 会转为最长 300 秒的本地冷却。冷却或预算不足时接口返回固定“限流/配额不足”明确失败，不自动重试，也不会把等待时间或第三方原文写入响应、CSV、审计和日志。重启进程会清空这些内存状态，多实例之间不共享预算，因此仍以 Shopify 实际限流响应为准。
+
 ## 7. 常见故障处理
 
 | 现象 | 可能原因 | 处理 |
@@ -264,6 +266,7 @@ uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reloa
 | `platform: shopify` 返回 503 | 启动的是普通 `sellerflow.main:app`，或显式进程未装配对应连接器 | 仅在具备合法授权测试店配置时使用 `create_shopify_dev_app` 工厂启动；否则继续使用 sandbox，不要绕过检查 |
 | 显式 Shopify 入口启动失败 | `SHOPIFY_SHOP` 缺失/非法、凭据缺失或两种授权方式混用 | 检查 `.env` 或环境变量中的店铺名与授权组合，不打印令牌或 Secret；只保留一种授权方式后重启 |
 | Shopify 执行停在 `reconciling` | 超时、断线、5xx、GraphQL/响应异常或商品标识不一致 | 先调用对账接口读回平台状态，不要再次提交；确认商品不存在前不要用新幂等键重试 |
+| Shopify 返回限流或 GraphQL 配额不足 | 平台 429、`Retry-After` 冷却中，或进程内预算尚未恢复 | 等待冷却和配额恢复后再发起人工动作；不要通过自动重试、重启或并发请求绕过，也不要重复提交未确认的写入 |
 | 数据库暂时被锁 | 多个后端写同一 SQLite 文件或备份时未停服务 | 本地试运行只保留一个后端实例，备份前停止服务，稍后重试 |
 | 前端页面能开但接口 404/502 | Vite 代理目标端口没有启动对应后端，或访问了错误端口 | 检查 5173 的代理目标及目标后端 `/health/live` |
 | 测试提示缺少依赖 | 未同步锁定依赖或未安装 npm 包 | 后端执行 `uv sync --frozen`，前端在 `frontend/` 执行 `npm install` |

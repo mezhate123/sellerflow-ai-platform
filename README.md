@@ -130,7 +130,7 @@ uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reloa
 
 显式入口从 `SHOPIFY_SHOP` 和 `SHOPIFY_ADMIN_ACCESS_TOKEN`，或互斥的 `SHOPIFY_CLIENT_ID` / `SHOPIFY_CLIENT_SECRET` 读取授权；`SHOPIFY_TIMEOUT_SECONDS` 可调整超时。店铺只接受裸子域或单层 `*.myshopify.com`，接口固定为 HTTPS 和 `2026-10` Admin API。不要把真实令牌、Secret、Cookie、Authorization 或数据库 URL 写入命令、日志、截图、审计或提交记录。
 
-外部请求只发送已批准草稿的白名单字段：SKU、标题、卖点、描述、搜索词和属性；商品原文、事实依据、审核意见、反馈理由和完整请求体不会传出。Shopify 创建使用确定性 handle `sellerflow-{execution_id}`，暂停与恢复通过商品状态更新实现；`ACTIVE` 只表示 Shopify 商品状态，不代表所有销售渠道均已发布。超时、断线、5xx、无效响应、顶层 GraphQL 错误以及商品编号或 handle 不一致都按未知结果处理，必须先读回对账，不会自动重放写入。第三方错误正文、访问令牌和客户端 Secret 使用固定安全文案隔离。
+外部请求只发送已批准草稿的白名单字段：SKU、标题、卖点、描述、搜索词和属性；商品原文、事实依据、审核意见、反馈理由和完整请求体不会传出。Shopify 创建使用确定性 handle `sellerflow-{execution_id}`，暂停与恢复通过商品状态更新实现；`ACTIVE` 只表示 Shopify 商品状态，不代表所有销售渠道均已发布。超时、断线、5xx、无效响应、顶层 GraphQL 错误以及商品编号或 handle 不一致都按未知结果处理，必须先读回对账，不会自动重放写入。连接器还会在进程内按 Shopify 返回的 GraphQL 成本恢复速率保守检查预算，并将 `Retry-After` 限制在最长 300 秒的本地冷却；冷却或配额不足时直接返回固定明确失败，不自动重试。第三方错误正文、访问令牌和客户端 Secret 使用固定安全文案隔离。
 
 审核工作台顶部提供“平台执行中心”页面入口。运营可在页面中选择已批准草稿提交模拟平台，查看外部编号、当前状态与失败原因，执行暂停、恢复或对账，并查看幂等动作与审计时间线。页面持续显示 `SANDBOX · 模拟平台` 标识；网络异常重试会复用同一幂等键，避免重复平台动作。
 

@@ -1,9 +1,12 @@
 """Shopify 开发测试店连接器测试: 协议、白名单、对账、权限与脱敏."""
 
+import asyncio
 import csv
 import io
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs
@@ -15,6 +18,7 @@ from pydantic import SecretStr
 from sellerflow import main as main_module
 from sellerflow.auth.models import Role
 from sellerflow.auth.store import AuthStore
+from sellerflow.execution import shopify as shopify_module
 from sellerflow.execution.errors import (
     PlatformDefinitiveError,
     PlatformNotConfiguredError,
@@ -1011,6 +1015,312 @@ async def test_shopify_errors_are_fixed_and_never_echo_remote_content(
     assert SENSITIVE_THIRD_PARTY not in message
     for secret in (DIRECT_TOKEN, SENSITIVE_SOURCE, SENSITIVE_DB_URL, SENSITIVE_COOKIE):
         assert secret not in message
+
+
+async def test_graphql_cost_budget_blocks_without_outbound_then_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """官方成本状态不足时在出站前拒绝, 按恢复速率补充后不自动重试本次请求."""
+    now = 100.0
+    request_count = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        return httpx.Response(
+            200,
+            headers={"Retry-After": "300"},
+            json={
+                "data": {"productByIdentifier": None},
+                "extensions": {
+                    "cost": {
+                        "requestedQueryCost": 10,
+                        "actualQueryCost": 10,
+                        "throttleStatus": {
+                            "maximumAvailable": 100,
+                            "currentlyAvailable": 0,
+                            "restoreRate": 2,
+                        },
+                    }
+                },
+            },
+        )
+
+    monkeypatch.setattr(shopify_module, "monotonic", lambda: now)
+    adapter = direct_shopify_adapter(httpx.MockTransport(handler))
+
+    first = await adapter.get_listing_state(operation_key="op-budget", external_id=None)
+    assert first.exists is False
+    assert request_count == 1
+
+    with pytest.raises(PlatformDefinitiveError, match="Shopify GraphQL 配额不足"):
+        await adapter.get_listing_state(operation_key="op-budget", external_id=None)
+    assert request_count == 1
+
+    # 2 点/秒的恢复速率在 5 秒后刚好补足上次估计的 10 点查询成本.
+    now += 5.0
+    second = await adapter.get_listing_state(operation_key="op-budget", external_id=None)
+    assert second.exists is False
+    assert request_count == 2
+
+
+async def test_retry_after_429_caps_cooldown_without_replaying_submit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """429 后按 Retry-After 冷却且上限 300 秒, 冷却期间写入不会自动或人工重放."""
+    now = 500.0
+    request_count = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        if request_count == 1:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "999999"},
+                text=SENSITIVE_THIRD_PARTY,
+            )
+        return httpx.Response(200, json={"data": {"productByIdentifier": None}})
+
+    monkeypatch.setattr(shopify_module, "monotonic", lambda: now)
+    adapter = direct_shopify_adapter(httpx.MockTransport(handler))
+
+    with pytest.raises(PlatformDefinitiveError, match="Shopify 请求被限流") as exc_info:
+        await adapter.submit_listing(operation_key="op-retry-after", draft=approved_payload())
+    assert request_count == 1
+    assert SENSITIVE_THIRD_PARTY not in str(exc_info.value)
+
+    with pytest.raises(PlatformDefinitiveError, match="Shopify 请求被限流"):
+        await adapter.submit_listing(operation_key="op-retry-after", draft=approved_payload())
+    assert request_count == 1
+
+    now += 299.9
+    with pytest.raises(PlatformDefinitiveError, match="Shopify 请求被限流"):
+        await adapter.submit_listing(operation_key="op-retry-after", draft=approved_payload())
+    assert request_count == 1
+
+    now += 0.2
+    observation = await adapter.get_listing_state(
+        operation_key="op-retry-after",
+        external_id=None,
+    )
+    assert observation.exists is False
+    assert request_count == 2
+
+
+async def test_invalid_retry_after_and_throttle_metadata_do_not_wedge_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """非法 Retry-After 和结构错误的配额字段被忽略, 不泄漏正文也不永久阻塞后续请求."""
+    now = 900.0
+    request_count = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        if request_count == 1:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": f"invalid-{SENSITIVE_THIRD_PARTY}"},
+                text=SENSITIVE_THIRD_PARTY,
+            )
+        return httpx.Response(
+            200,
+            json={
+                "data": {"productByIdentifier": None},
+                "extensions": {
+                    "cost": {
+                        "actualQueryCost": True,
+                        "throttleStatus": {
+                            "maximumAvailable": 100,
+                            "currentlyAvailable": "0",
+                            "restoreRate": 2,
+                        },
+                    }
+                },
+            },
+        )
+
+    monkeypatch.setattr(shopify_module, "monotonic", lambda: now)
+    adapter = direct_shopify_adapter(httpx.MockTransport(handler))
+
+    with pytest.raises(PlatformDefinitiveError, match="Shopify 请求被限流"):
+        await adapter.get_listing_state(operation_key="op-invalid-limit", external_id=None)
+
+    observation = await adapter.get_listing_state(
+        operation_key="op-invalid-limit",
+        external_id=None,
+    )
+    second = await adapter.get_listing_state(operation_key="op-invalid-limit", external_id=None)
+
+    assert observation.exists is False
+    assert second.exists is False
+    assert request_count == 3
+
+
+async def test_retry_after_http_date_is_parsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Http 日期格式的 Retry-After 会转换为本地冷却, 过期后允许新的明确动作."""
+    now = 1_500.0
+    request_count = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        if request_count == 1:
+            retry_at = datetime.now(UTC) + timedelta(seconds=120)
+            return httpx.Response(
+                503,
+                headers={"Retry-After": format_datetime(retry_at, usegmt=True)},
+            )
+        return httpx.Response(200, json={"data": {"productByIdentifier": None}})
+
+    monkeypatch.setattr(shopify_module, "monotonic", lambda: now)
+    adapter = direct_shopify_adapter(httpx.MockTransport(handler))
+
+    with pytest.raises(PlatformUnknownOutcomeError, match="Shopify 返回异常响应"):
+        await adapter.get_listing_state(operation_key="op-http-date", external_id=None)
+    now += 119.0
+    with pytest.raises(PlatformDefinitiveError, match="Shopify 请求被限流"):
+        await adapter.get_listing_state(operation_key="op-http-date", external_id=None)
+    now += 2.0
+    observation = await adapter.get_listing_state(
+        operation_key="op-http-date",
+        external_id=None,
+    )
+
+    assert observation.exists is False
+    assert request_count == 2
+
+
+async def test_budget_exhaustion_does_not_fetch_new_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """配额不足必须早于令牌刷新拒绝, 避免无意义的授权出站和凭据暴露面."""
+    now = 2_000.0
+    token_request_count = 0
+    graphql_request_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal token_request_count, graphql_request_count
+        if str(request.url) == TOKEN_URL:
+            token_request_count += 1
+            return httpx.Response(
+                200,
+                json={"access_token": CACHED_TOKEN, "expires_in": 1},
+            )
+        graphql_request_count += 1
+        return httpx.Response(
+            200,
+            json={
+                "data": {"productByIdentifier": None},
+                "extensions": {
+                    "cost": {
+                        "actualQueryCost": 10,
+                        "throttleStatus": {
+                            "maximumAvailable": 100,
+                            "currentlyAvailable": 0,
+                            "restoreRate": 0.5,
+                        },
+                    }
+                },
+            },
+        )
+
+    monkeypatch.setattr(shopify_module, "monotonic", lambda: now)
+    adapter = client_credentials_shopify_adapter(httpx.MockTransport(handler))
+
+    first = await adapter.get_listing_state(operation_key="op-token-budget", external_id=None)
+    assert first.exists is False
+    assert token_request_count == 1
+    assert graphql_request_count == 1
+
+    now += 1.0
+    with pytest.raises(PlatformDefinitiveError, match="Shopify GraphQL 配额不足"):
+        await adapter.get_listing_state(operation_key="op-token-budget", external_id=None)
+    assert token_request_count == 1
+    assert graphql_request_count == 1
+
+
+async def test_stale_concurrent_budget_snapshot_cannot_overwrite_newer_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """并发响应乱序完成时, 较旧配额快照不得覆盖较新的低余额状态."""
+
+    class ControlledBudgetTransport(httpx.AsyncBaseTransport):
+        """按调用顺序返回可控配额快照, 并允许测试延迟较旧响应."""
+
+        def __init__(self) -> None:
+            self.request_count = 0
+            self.older_started = asyncio.Event()
+            self.release_older = asyncio.Event()
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            """先建立有限预算, 再让旧请求延迟到新请求之后返回."""
+            self.request_count += 1
+            if self.request_count == 1:
+                return httpx.Response(
+                    200,
+                    request=request,
+                    json={
+                        "data": {"productByIdentifier": None},
+                        "extensions": {
+                            "cost": {
+                                "actualQueryCost": 10,
+                                "throttleStatus": {
+                                    "maximumAvailable": 100,
+                                    "currentlyAvailable": 20,
+                                    "restoreRate": 0.001,
+                                },
+                            }
+                        },
+                    },
+                )
+            if self.request_count == 2:
+                self.older_started.set()
+                await self.release_older.wait()
+                available = 20
+            else:
+                available = 0
+            return httpx.Response(
+                200,
+                request=request,
+                json={
+                    "data": {"productByIdentifier": None},
+                    "extensions": {
+                        "cost": {
+                            "actualQueryCost": 10,
+                            "throttleStatus": {
+                                "maximumAvailable": 100,
+                                "currentlyAvailable": available,
+                                "restoreRate": 0.001,
+                            },
+                        }
+                    },
+                },
+            )
+
+    now = 3_000.0
+    monkeypatch.setattr(shopify_module, "monotonic", lambda: now)
+    transport = ControlledBudgetTransport()
+    adapter = direct_shopify_adapter(transport)
+
+    first = await adapter.get_listing_state(operation_key="op-concurrent", external_id=None)
+    assert first.exists is False
+
+    older = asyncio.create_task(
+        adapter.get_listing_state(operation_key="op-concurrent", external_id=None)
+    )
+    await asyncio.wait_for(transport.older_started.wait(), timeout=1.0)
+    newer = await adapter.get_listing_state(operation_key="op-concurrent", external_id=None)
+    assert newer.exists is False
+    transport.release_older.set()
+    await older
+
+    with pytest.raises(PlatformDefinitiveError, match="Shopify GraphQL 配额不足"):
+        await adapter.get_listing_state(operation_key="op-concurrent", external_id=None)
+    assert transport.request_count == 3
 
 
 async def test_readback_rejects_mismatched_product_id() -> None:
