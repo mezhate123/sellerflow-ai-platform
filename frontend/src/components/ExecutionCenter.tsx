@@ -223,6 +223,7 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
   const pendingResults = useRef<Map<string, ExecutionDetail>>(new Map());
   const pageRequestId = useRef(0);
   const catalogRequestId = useRef(0);
+  const previousSelectedId = useRef<string | null>(null);
 
   const selected = executions.find((item) => item.id === selectedId) ?? null;
   const hasActiveFilters = platformFilter !== "" || statusFilter !== "";
@@ -386,9 +387,13 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
     }
   }, [selectedId, executions]);
 
-  // 切换执行任务时清空上一条失败动作的重试理由, 避免原因误写到另一动作.
+  // 仅在实际切换任务时清空重试理由; 首次自动选中是加载结果, 清空会与用户输入产生竞态.
   useEffect(() => {
-    setRetryReason("");
+    const previousId = previousSelectedId.current;
+    previousSelectedId.current = selectedId;
+    if (previousId !== null && previousId !== selectedId) {
+      setRetryReason("");
+    }
   }, [selectedId]);
 
   /** 用全量执行记录排除已有有效平台任务的草稿, 分页或筛选不能改变重复提交判断. */
