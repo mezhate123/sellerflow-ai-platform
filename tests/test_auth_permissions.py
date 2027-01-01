@@ -213,6 +213,52 @@ async def test_roles_and_four_eye_review_are_enforced_by_backend(tmp_path: Path)
         await client.aclose()
 
 
+async def test_source_revision_requires_edit_permission_csrf_and_trusted_actor(
+    tmp_path: Path,
+) -> None:
+    """资料更新派生仅审核员或管理员可执行, 写请求校验 CSRF 并忽略伪造操作人字段."""
+    app = build_secure_app(tmp_path)
+    reviewer, csrf = await login_client(app, "reviewer1")
+    operator, operator_csrf = await login_client(app, "operator")
+    auditor, auditor_csrf = await login_client(app, "auditor")
+    created = await reviewer.post(
+        "/api/v1/listing-drafts", json=SOURCE, headers={"X-CSRF-Token": csrf}
+    )
+    assert created.status_code == 200
+    task_id = created.json()["id"]
+    payload = {
+        "reason": "供应商补充包装清单",
+        "product_name": "权限测试保温杯 升级款",
+        "source_text": SOURCE["source_text"] + "\n包装清单: 1 个杯体",
+    }
+    path = f"/api/v1/listing-drafts/{task_id}/source-revisions"
+
+    missing_csrf = await reviewer.post(path, json=payload)
+    assert missing_csrf.status_code == 403
+    assert missing_csrf.json()["detail"] == "CSRF 校验失败, 请刷新会话后重试"
+    assert (
+        await operator.post(path, json=payload, headers={"X-CSRF-Token": operator_csrf})
+    ).status_code == 403
+    assert (
+        await auditor.post(path, json=payload, headers={"X-CSRF-Token": auditor_csrf})
+    ).status_code == 403
+    forged = await reviewer.post(
+        path,
+        json={**payload, "actor": "伪造管理员"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert forged.status_code == 422
+
+    derived = await reviewer.post(path, json=payload, headers={"X-CSRF-Token": csrf})
+    assert derived.status_code == 200
+    created_event = derived.json()["history"][0]
+    assert created_event["actor"] == "审核一号 (reviewer1)"
+    assert created_event["revision_of_task_id"] == task_id
+    assert created_event["revision_kind"] == "source_update"
+    for client in (reviewer, operator, auditor):
+        await client.aclose()
+
+
 async def test_admin_only_rule_update_uses_authenticated_actor(tmp_path: Path) -> None:
     """运营和审计不能改规则, 管理员更新时审计操作人来自会话而非请求体."""
     app = build_secure_app(tmp_path)

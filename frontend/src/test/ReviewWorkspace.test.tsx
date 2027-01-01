@@ -113,6 +113,8 @@ function renderWorkspace(overrides: Partial<React.ComponentProps<typeof ReviewWo
     onAddComment: vi.fn(async () => true),
     onResolveComment: vi.fn(async () => true),
     onCreateRevision: vi.fn(async () => true),
+    onCreateSourceRevision: vi.fn(async () => true),
+    onOpenTask: vi.fn(),
     onResolveIssue: vi.fn(),
     onClassifyIssue: vi.fn(async () => true),
     onReportMissedIssue: vi.fn(async () => true),
@@ -266,5 +268,87 @@ describe("运营审核工作区", () => {
     expect(screen.getByRole("button", { name: "保存修改" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "退回修改" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "通过并形成内部定稿" })).toBeDisabled();
+  });
+
+  it("提交更新后的商品资料派生任务, 生成期间禁用按钮防止重复点击", async () => {
+    let resolveCreate: (value: boolean) => void = () => undefined;
+    const onCreateSourceRevision = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    renderWorkspace({ onCreateSourceRevision });
+
+    fireEvent.click(screen.getByRole("button", { name: "用更新商品资料派生任务" }));
+    expect(screen.getByLabelText("派生任务商品名称")).toHaveValue("Insulated Bottle");
+    expect(screen.getByLabelText("派生任务商品原文")).toHaveValue(
+      "品牌: ExampleBrand\n材质: 304 stainless steel",
+    );
+    expect(screen.getByRole("button", { name: "创建派生任务" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("派生任务商品名称"), {
+      target: { value: "Insulated Bottle Pro" },
+    });
+    fireEvent.change(screen.getByLabelText("派生任务商品原文"), {
+      target: { value: "品牌: ExampleBrand\n材质: 304 stainless steel\n容量: 750ml" },
+    });
+    fireEvent.change(screen.getByLabelText("派生任务新 SKU"), {
+      target: { value: "BTL-750-BLK" },
+    });
+    fireEvent.change(screen.getByLabelText("派生任务更新原因"), {
+      target: { value: "供应商补充容量资料" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "创建派生任务" }));
+
+    expect(screen.getByRole("button", { name: "生成中…" })).toBeDisabled();
+    expect(onCreateSourceRevision).toHaveBeenCalledWith({
+      reason: "供应商补充容量资料",
+      productName: "Insulated Bottle Pro",
+      sourceText: "品牌: ExampleBrand\n材质: 304 stainless steel\n容量: 750ml",
+      newSku: "BTL-750-BLK",
+    });
+    resolveCreate(true);
+    await waitFor(() => expect(screen.getByRole("button", { name: "创建派生任务" })).toBeEnabled());
+    expect(onCreateSourceRevision).toHaveBeenCalledTimes(1);
+  });
+
+  it("资料派生失败时显示错误并保留已填内容供修正", async () => {
+    const onCreateSourceRevision = vi.fn(async () => false);
+    renderWorkspace({ onCreateSourceRevision });
+
+    fireEvent.click(screen.getByRole("button", { name: "用更新商品资料派生任务" }));
+    fireEvent.change(screen.getByLabelText("派生任务商品名称"), {
+      target: { value: "Insulated Bottle Pro" },
+    });
+    fireEvent.change(screen.getByLabelText("派生任务更新原因"), {
+      target: { value: "供应商补充容量资料" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "创建派生任务" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("派生任务创建失败");
+    expect(screen.getByLabelText("派生任务商品名称")).toHaveValue("Insulated Bottle Pro");
+    expect(screen.getByLabelText("派生任务更新原因")).toHaveValue("供应商补充容量资料");
+  });
+
+  it("派生任务详情展示来源谱系并支持跳回来源任务", () => {
+    const onOpenTask = vi.fn();
+    const derived: ListingTaskDetail = {
+      ...DETAIL,
+      history: [
+        {
+          ...DETAIL.history[0],
+          comment: "供应商补充容量资料",
+          revision_of_task_id: "abcdef12-3456-7890-abcd-ef1234567890",
+          revision_of_version: 2,
+          revision_kind: "source_update",
+        },
+      ],
+    };
+    renderWorkspace({ detail: derived, onOpenTask });
+
+    expect(screen.getByText("商品资料更新派生任务")).toBeInTheDocument();
+    expect(screen.getByText(/派生自任务 ABCDEF12 第 v2 版/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看来源任务" }));
+    expect(onOpenTask).toHaveBeenCalledWith("abcdef12-3456-7890-abcd-ef1234567890");
   });
 });

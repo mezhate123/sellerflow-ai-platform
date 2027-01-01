@@ -257,6 +257,16 @@ export interface ReviewAuditEvent {
   new_due_at?: string | null;
   revision_of_task_id?: string | null;
   revision_of_version?: number | null;
+  /** 区分已批准定稿复制修订与商品资料更新派生, 旧事件为空. */
+  revision_kind?: "approved_final" | "source_update" | null;
+}
+
+/** 用更新后的商品资料派生新任务时提交的请求体. */
+export interface TaskSourceRevisionRequest {
+  reason: string;
+  product_name: string;
+  source_text: string;
+  new_sku: string | null;
 }
 
 export interface ListingTaskSummary {
