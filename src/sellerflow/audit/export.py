@@ -16,6 +16,7 @@ _DOMAIN_LABELS = {
 _RESOURCE_LABELS = {
     "listing_task": "审核任务",
     "platform_execution": "平台执行任务",
+    "inventory_sync_run": "库存同步运行",
     "inventory_rule": "库存规则",
     "auth_account": "认证账号",
 }

@@ -13,6 +13,7 @@ from sellerflow.auth.models import Role
 from sellerflow.auth.store import AuthStore
 from sellerflow.execution.sandbox import SandboxPlatformAdapter
 from sellerflow.execution.store import ExecutionStore
+from sellerflow.inventory_sync.models import InventorySourceItem
 from sellerflow.listing.models import (
     DraftAttribute,
     GeneratedListingContent,
@@ -74,6 +75,18 @@ class FakeGenerator:
         )
 
 
+class PostgresInventoryAdapter:
+    """返回固定补货快照并记录调用次数, 验证 PostgreSQL 上的库存同步闭环."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def fetch_inventory(self, *, sync_run_id: str) -> list[InventorySourceItem]:
+        """记录运行编号并返回一条补货库存事实."""
+        self.calls.append(sync_run_id)
+        return [InventorySourceItem(sku="PG-BTL-001", quantity=5)]
+
+
 def reset_database(url: str) -> None:
     """清空隔离测试库中的业务表, 防止测试数据或序列影响结果."""
     tables = [
@@ -83,6 +96,9 @@ def reset_database(url: str) -> None:
         "auth_sessions",
         "auth_users",
         "inventory_rule_versions",
+        "inventory_sync_events",
+        "inventory_sync_items",
+        "inventory_sync_runs",
         "audit_events",
         "inventory_observations",
         "execution_events",
@@ -106,11 +122,13 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
     assert TEST_DATABASE_URL is not None
     reset_database(TEST_DATABASE_URL)
 
+    inventory_adapter = PostgresInventoryAdapter()
     app = create_app(
         generator=FakeGenerator(),
         task_store=ReviewTaskStore(TEST_DATABASE_URL),
         execution_store=ExecutionStore(TEST_DATABASE_URL),
         platform_adapter=SandboxPlatformAdapter(),
+        inventory_source_adapter=inventory_adapter,
     )
     auth = AuthStore(TEST_DATABASE_URL)
     auth.create_user("pgadmin", "数据库管理员", PASSWORD, Role.ADMIN)
@@ -252,6 +270,28 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
             headers={"X-CSRF-Token": csrf},
         )
         assert paused.json()["status"] == "paused"
+        sync_payload = {
+            "idempotency_key": "pg-inventory-sync",
+            "source": "postgres.warehouse",
+            "actor": "伪造",
+        }
+        synced = await admin.post(
+            "/api/v1/inventory-sync/runs",
+            json=sync_payload,
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert synced.status_code == 200
+        assert synced.json()["status"] == "completed"
+        assert synced.json()["actor"] == "数据库管理员 (pgadmin)"
+        assert synced.json()["items"][0]["decision"] == "auto_resumed"
+        replayed = await admin.post(
+            "/api/v1/inventory-sync/runs",
+            json=sync_payload,
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert replayed.status_code == 200
+        assert replayed.json()["id"] == synced.json()["id"]
+        assert len(inventory_adapter.calls) == 1
         rule = await admin.put(
             "/api/v1/inventory-rules/sandbox-low-stock-pause",
             json={
@@ -278,6 +318,9 @@ async def test_postgres_full_business_flow_uses_real_database() -> None:
         assert audit.status_code == 200
         assert audit.json()["total"] >= 10
         assert any(item["event_type"] == "rule_feedback_triaged" for item in audit.json()["items"])
+        assert any(
+            item["event_type"] == "inventory_sync_completed" for item in audit.json()["items"]
+        )
         domains = {item["domain"] for item in audit.json()["items"]}
         assert {"review", "execution", "inventory", "rules", "auth"}.issubset(domains)
 
@@ -356,7 +399,7 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
     command.upgrade(config, "head")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("20261231_0010",)
+        assert version == ("20261231_0011",)
         login_attempt_columns = {
             str(row[0])
             for row in connection.execute(
@@ -365,6 +408,19 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
             ).fetchall()
         }
         assert "username" in login_attempt_columns
+        inventory_sync_tables = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'public' "
+                "AND table_name LIKE 'inventory_sync_%'"
+            ).fetchall()
+        }
+        assert inventory_sync_tables == {
+            "inventory_sync_runs",
+            "inventory_sync_items",
+            "inventory_sync_events",
+        }
         migrated = connection.execute(
             "SELECT data_source, trial_cohort, priority, due_at FROM listing_tasks "
             "WHERE id = 'legacy-before-provenance'"
@@ -378,5 +434,10 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
             "WHERE table_schema = 'public' AND table_name LIKE 'listing_%'"
         ).fetchone()
         assert remaining == (0,)
+        remaining_sync = connection.execute(
+            "SELECT COUNT(*) FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_name LIKE 'inventory_sync_%'"
+        ).fetchone()
+        assert remaining_sync == (0,)
     command.upgrade(config, "head")
     reset_database(TEST_DATABASE_URL)
