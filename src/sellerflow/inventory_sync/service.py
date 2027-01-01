@@ -16,6 +16,7 @@ from sellerflow.inventory_sync.models import (
     InventorySourceItem,
     InventorySyncItemResult,
     InventorySyncItemStatus,
+    InventorySyncRetryRequest,
     InventorySyncRunDetail,
     InventorySyncRunListResponse,
     InventorySyncRunRequest,
@@ -53,11 +54,7 @@ class InventorySyncService:
 
     async def run(self, request: InventorySyncRunRequest) -> InventorySyncRunDetail:
         """持久化同步意图后读取库存快照; 幂等重放不再访问外部适配器."""
-        if self._adapter is None:
-            # 未配置真实库存源时不消耗外部幂等键, 避免后续配置完成后无法复用请求编号.
-            raise InventorySourceUnavailableError(
-                "尚未配置库存源适配器, 当前仅支持显式注入测试适配器"
-            )
+        adapter = self._require_adapter()
         sync_run, created = self._store.create_run(
             source=request.source,
             actor=request.actor,
@@ -65,13 +62,58 @@ class InventorySyncService:
         )
         if not created:
             return sync_run
+        return await self._execute_run(
+            adapter,
+            sync_run,
+            idempotency_key=request.idempotency_key,
+            actor=request.actor,
+        )
 
+    async def retry_failed_run(
+        self,
+        run_id: str,
+        request: InventorySyncRetryRequest,
+    ) -> InventorySyncRunDetail:
+        """仅对终态失败运行创建新运行并重新读取完整快照, 原记录保持不变."""
+        adapter = self._require_adapter()
+        sync_run, created = self._store.create_retry_run(
+            retry_of_run_id=run_id,
+            actor=request.actor,
+            idempotency_key=request.idempotency_key,
+        )
+        if not created:
+            return sync_run
+        return await self._execute_run(
+            adapter,
+            sync_run,
+            idempotency_key=request.idempotency_key,
+            actor=request.actor,
+        )
+
+    def _require_adapter(self) -> InventorySourceAdapter:
+        """返回已装配适配器; 未配置时在写入任何运行前返回 503."""
+        if self._adapter is None:
+            # 未配置真实库存源时不消耗外部幂等键, 避免后续配置完成后无法复用请求编号.
+            raise InventorySourceUnavailableError(
+                "尚未配置库存源适配器, 当前仅支持显式注入测试适配器"
+            )
+        return self._adapter
+
+    async def _execute_run(
+        self,
+        adapter: InventorySourceAdapter,
+        sync_run: InventorySyncRunDetail,
+        *,
+        idempotency_key: str,
+        actor: str,
+    ) -> InventorySyncRunDetail:
+        """执行已持久化运行, 统一处理适配器边界、逐项校验和规则应用."""
         self._store.mark_running(sync_run.id)
         try:
             # 适配器可能违反协议或返回畸形数据, 先用 object 承接再做运行时边界校验.
             snapshot = cast(
                 object,
-                await self._adapter.fetch_inventory(sync_run_id=sync_run.id),
+                await adapter.fetch_inventory(sync_run_id=sync_run.id),
             )
             if not isinstance(snapshot, Sequence) or isinstance(snapshot, (str, bytes, bytearray)):
                 raise TypeError
@@ -98,7 +140,12 @@ class InventorySyncService:
         self._store.create_items(sync_run.id, items)
         eligible = [item for item in items if item.status is InventorySyncItemStatus.PENDING]
         if eligible:
-            items = await self._apply_rules(request, items, eligible)
+            items = await self._apply_rules(
+                idempotency_key=idempotency_key,
+                actor=actor,
+                items=items,
+                eligible=eligible,
+            )
         return self._finish(sync_run.id, items)
 
     def list_runs(self, limit: int, offset: int) -> InventorySyncRunListResponse:
@@ -111,7 +158,9 @@ class InventorySyncService:
 
     async def _apply_rules(
         self,
-        request: InventorySyncRunRequest,
+        *,
+        idempotency_key: str,
+        actor: str,
         items: list[InventorySyncItemResult],
         eligible: list[InventorySyncItemResult],
     ) -> list[InventorySyncItemResult]:
@@ -120,8 +169,8 @@ class InventorySyncService:
             items=[
                 InventoryBatchItem(sku=item.sku, quantity=item.quantity or 0) for item in eligible
             ],
-            idempotency_key=request.idempotency_key,
-            actor=request.actor,
+            idempotency_key=idempotency_key,
+            actor=actor,
         )
         try:
             response = await self._execution_service.batch_update_inventory(batch_request)

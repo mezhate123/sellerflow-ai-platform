@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
-from sellerflow.database import DatabaseTarget, database_connection
+from sellerflow.database import DatabaseTarget, database_connection, is_postgres_target
 from sellerflow.execution.models import ExecutionStatus
 from sellerflow.inventory_sync.errors import (
     InventorySyncIdempotencyConflictError,
     InventorySyncNotFoundError,
+    InventorySyncNotRetryableError,
 )
 from sellerflow.inventory_sync.models import (
     InventorySyncDecision,
@@ -24,9 +25,10 @@ from sellerflow.inventory_sync.models import (
     InventorySyncRunSummary,
 )
 
-_SCHEMA = """
+_TABLES = """
 CREATE TABLE IF NOT EXISTS inventory_sync_runs (
     id TEXT PRIMARY KEY,
+    retry_of_run_id TEXT,
     source TEXT NOT NULL,
     actor TEXT NOT NULL,
     idempotency_key TEXT NOT NULL UNIQUE,
@@ -42,7 +44,8 @@ CREATE TABLE IF NOT EXISTS inventory_sync_runs (
     created_at TEXT NOT NULL,
     started_at TEXT,
     completed_at TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (retry_of_run_id) REFERENCES inventory_sync_runs(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS inventory_sync_items (
@@ -71,9 +74,13 @@ CREATE TABLE IF NOT EXISTS inventory_sync_events (
     detail TEXT,
     FOREIGN KEY (run_id) REFERENCES inventory_sync_runs(id) ON DELETE CASCADE
 );
+"""
 
+_INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_inventory_sync_runs_updated
     ON inventory_sync_runs(updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_inventory_sync_runs_retry_of
+    ON inventory_sync_runs(retry_of_run_id);
 CREATE INDEX IF NOT EXISTS idx_inventory_sync_items_run
     ON inventory_sync_items(run_id, position);
 CREATE INDEX IF NOT EXISTS idx_inventory_sync_events_run
@@ -117,8 +124,21 @@ class InventorySyncStore:
     def _connection(self) -> Generator[sqlite3.Connection, None, None]:
         """打开连接并确保同步表存在."""
         with database_connection(self._database_target) as connection:
-            connection.executescript(_SCHEMA)
+            connection.executescript(_TABLES)
+            if not is_postgres_target(self._database_target):
+                self._migrate_sqlite(connection)
+            connection.executescript(_INDEXES)
             yield connection
+
+    @staticmethod
+    def _migrate_sqlite(connection: sqlite3.Connection) -> None:
+        """旧 SQLite 同步运行表补充可空重试谱系字段, 保留全部既有运行与事件."""
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(inventory_sync_runs)").fetchall()
+        }
+        if "retry_of_run_id" not in columns:
+            connection.execute("ALTER TABLE inventory_sync_runs ADD COLUMN retry_of_run_id TEXT")
 
     @contextmanager
     def _transaction(self) -> Generator[sqlite3.Connection, None, None]:
@@ -189,6 +209,84 @@ class InventorySyncStore:
             if existing is None:
                 raise
             self._validate_idempotency(existing, source, actor)
+            run_id = str(existing["id"])
+            created = False
+        return self.get_run(run_id), created
+
+    def create_retry_run(
+        self,
+        *,
+        retry_of_run_id: str,
+        actor: str,
+        idempotency_key: str,
+    ) -> tuple[InventorySyncRunDetail, bool]:
+        """为终态失败运行创建新运行; 同键同原运行重放, 跨运行或操作人冲突."""
+        run_id = str(uuid4())
+        now = _now()
+        created = True
+        try:
+            with self._transaction() as connection:
+                original = self._fetch_run_row(connection, retry_of_run_id)
+                self._validate_retryable_status(original)
+                source = str(original["source"])
+                existing = connection.execute(
+                    "SELECT * FROM inventory_sync_runs WHERE idempotency_key = ?",
+                    (idempotency_key,),
+                ).fetchone()
+                if existing is not None:
+                    self._validate_retry_idempotency(
+                        existing,
+                        retry_of_run_id=retry_of_run_id,
+                        source=source,
+                        actor=actor,
+                    )
+                    run_id = str(existing["id"])
+                    created = False
+                else:
+                    connection.execute(
+                        """
+                        INSERT INTO inventory_sync_runs (
+                            id, retry_of_run_id, source, actor, idempotency_key,
+                            status, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            run_id,
+                            retry_of_run_id,
+                            source,
+                            actor,
+                            idempotency_key,
+                            InventorySyncRunStatus.PENDING.value,
+                            now,
+                            now,
+                        ),
+                    )
+                    self._insert_event(
+                        connection,
+                        run_id,
+                        "inventory_sync_retry_requested",
+                        actor,
+                        now,
+                        "库存同步受控重试请求已持久化",
+                    )
+        except sqlite3.IntegrityError:
+            # 并发同键重试由唯一约束决出胜者; 失败方重新读取并核对谱系语义.
+            with self._connection() as connection:
+                original = self._fetch_run_row(connection, retry_of_run_id)
+                self._validate_retryable_status(original)
+                source = str(original["source"])
+                existing = connection.execute(
+                    "SELECT * FROM inventory_sync_runs WHERE idempotency_key = ?",
+                    (idempotency_key,),
+                ).fetchone()
+            if existing is None:
+                raise
+            self._validate_retry_idempotency(
+                existing,
+                retry_of_run_id=retry_of_run_id,
+                source=source,
+                actor=actor,
+            )
             run_id = str(existing["id"])
             created = False
         return self.get_run(run_id), created
@@ -361,14 +459,53 @@ class InventorySyncStore:
         actor: str,
     ) -> None:
         """同键请求必须来源和可信操作人一致, 防止复用外部编号覆盖语义."""
-        if str(row["source"]) != source or str(row["actor"]) != actor:
-            raise InventorySyncIdempotencyConflictError("该幂等键已用于其他库存同步来源或操作人")
+        if (
+            row["retry_of_run_id"] is not None
+            or str(row["source"]) != source
+            or str(row["actor"]) != actor
+        ):
+            raise InventorySyncIdempotencyConflictError(
+                "该幂等键已用于其他库存同步请求、来源或操作人"
+            )
+
+    @staticmethod
+    def _validate_retryable_status(row: sqlite3.Row) -> None:
+        """只允许已收口的失败或部分失败运行触发重试, 防止重复处理进行中任务."""
+        if str(row["status"]) not in {
+            InventorySyncRunStatus.FAILED.value,
+            InventorySyncRunStatus.PARTIAL_FAILED.value,
+        }:
+            raise InventorySyncNotRetryableError("只有失败或部分失败的库存同步运行可以重试")
+
+    @staticmethod
+    def _validate_retry_idempotency(
+        row: sqlite3.Row,
+        *,
+        retry_of_run_id: str,
+        source: str,
+        actor: str,
+    ) -> None:
+        """重试幂等键必须绑定同一原运行、继承来源和可信操作人."""
+        persisted_retry_of = (
+            str(row["retry_of_run_id"]) if row["retry_of_run_id"] is not None else None
+        )
+        if (
+            persisted_retry_of != retry_of_run_id
+            or str(row["source"]) != source
+            or str(row["actor"]) != actor
+        ):
+            raise InventorySyncIdempotencyConflictError(
+                "该幂等键已用于其他库存同步重试请求或操作人"
+            )
 
     @staticmethod
     def _build_summary(row: sqlite3.Row) -> InventorySyncRunSummary:
         """把数据库运行行还原为强类型摘要."""
         return InventorySyncRunSummary(
             id=str(row["id"]),
+            retry_of_run_id=(
+                str(row["retry_of_run_id"]) if row["retry_of_run_id"] is not None else None
+            ),
             source=str(row["source"]),
             idempotency_key=str(row["idempotency_key"]),
             actor=str(row["actor"]),

@@ -400,7 +400,7 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
     command.upgrade(config, "head")
     with psycopg.connect(TEST_DATABASE_URL) as connection:
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == ("20261231_0012",)
+        assert version == ("20261231_0013",)
         login_attempt_columns = {
             str(row[0])
             for row in connection.execute(
@@ -422,6 +422,14 @@ def test_postgres_alembic_upgrade_downgrade_and_reapply(
             "inventory_sync_items",
             "inventory_sync_events",
         }
+        inventory_sync_columns = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'inventory_sync_runs'"
+            ).fetchall()
+        }
+        assert "retry_of_run_id" in inventory_sync_columns
         migrated = connection.execute(
             "SELECT data_source, trial_cohort, priority, due_at FROM listing_tasks "
             "WHERE id = 'legacy-before-provenance'"

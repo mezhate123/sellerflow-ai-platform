@@ -176,6 +176,7 @@ SELECT
         WHEN 'inventory_sync_completed' THEN '库存同步完成'
         WHEN 'inventory_sync_partial_failed' THEN '库存同步部分失败'
         WHEN 'inventory_sync_failed' THEN '库存同步失败'
+        WHEN 'inventory_sync_retry_requested' THEN '库存同步受控重试'
         ELSE '库存同步事件'
     END AS summary,
     e.detail AS raw_detail,
