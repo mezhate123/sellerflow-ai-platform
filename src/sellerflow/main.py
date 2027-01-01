@@ -45,8 +45,9 @@ def create_app(
     platform_adapter: PlatformAdapter | None = None,
     auth_enabled: bool = True,
     cookie_secure: bool = False,
+    shopify_adapter: PlatformAdapter | None = None,
 ) -> FastAPI:
-    """创建并配置 HTTP 应用, 测试时可以注入模拟模型、临时数据库和平台适配器."""
+    """创建并配置 HTTP 应用, 可显式注入模拟模型、临时数据库和平台适配器."""
     application = FastAPI(title="SellerFlow AI", version=__version__)
     # 观测中间件位于业务路由外、服务器异常处理内, 所有业务响应保持原状态码和正文.
     application.add_middleware(RequestObservabilityMiddleware)
@@ -72,11 +73,17 @@ def create_app(
     # SLA 提醒使用独立追加式表, 只生成站内通知, 不反向修改审核状态或分配关系.
     sla_store = ReviewSlaStore(database_target)
     application.include_router(create_review_sla_router(sla_store, auth_store, access))
-    # 执行表与审核任务共用 SQLite 文件, 当前只装配模拟平台, 不包含任何真实店铺凭据.
+    # 执行表与审核任务共用数据库; sandbox 始终可用, Shopify 只由调用方显式注入.
     exec_store = execution_store if execution_store is not None else ExecutionStore(database_target)
     adapter = platform_adapter if platform_adapter is not None else SandboxPlatformAdapter()
     rule_store = InventoryRuleStore(database_target)
-    execution_service = PlatformExecutionService(review_store, exec_store, adapter, rule_store)
+    execution_service = PlatformExecutionService(
+        review_store,
+        exec_store,
+        adapter,
+        rule_store,
+        shopify_adapter=shopify_adapter,
+    )
     application.include_router(create_execution_router(execution_service, access))
     application.include_router(create_inventory_rule_router(rule_store, access))
     # 审计中心读取三类既有不可变记录, 自身只提供只读查询和导出, 不创建第二套影子日志.
@@ -100,6 +107,13 @@ def create_app(
         return HealthResponse()
 
     return application
+
+
+def create_shopify_dev_app() -> FastAPI:
+    """显式启用 Shopify 开发测试店适配器, 供受控本机联调明确调用."""
+    from sellerflow.execution.shopify import ShopifyPlatformAdapter
+
+    return create_app(shopify_adapter=ShopifyPlatformAdapter.from_environment())
 
 
 # uvicorn 通过 sellerflow.main:app 加载这个模块级应用实例; HTTPS 部署必须开启 Secure Cookie.

@@ -99,9 +99,9 @@ SELECT
     CAST(NULL AS INTEGER) AS rule_enabled,
     CASE e.event_type
         WHEN 'submission_requested' THEN '提交已批准草稿'
-        WHEN 'submission_confirmed' THEN '模拟平台提交已确认'
-        WHEN 'submission_failed' THEN '模拟平台提交失败'
-        WHEN 'submission_unknown' THEN '模拟平台提交结果未知'
+        WHEN 'submission_confirmed' THEN '平台提交已确认'
+        WHEN 'submission_failed' THEN '平台提交失败'
+        WHEN 'submission_unknown' THEN '平台提交结果未知'
         WHEN 'pause_requested' THEN '请求暂停商品'
         WHEN 'pause_confirmed' THEN '商品暂停已确认'
         WHEN 'pause_failed' THEN '商品暂停失败'

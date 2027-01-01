@@ -8,7 +8,7 @@ import httpx
 from sellerflow.auth.models import Role
 from sellerflow.auth.store import AuthStore
 from sellerflow.execution.errors import PlatformDefinitiveError, PlatformUnknownOutcomeError
-from sellerflow.execution.models import PlatformReceipt
+from sellerflow.execution.models import ApprovedListingPayload, PlatformReceipt
 from sellerflow.execution.sandbox import SandboxPlatformAdapter
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.listing.models import (
@@ -228,9 +228,14 @@ async def test_unknown_outcome_reconciles_without_blind_retry(tmp_path: Path) ->
 class AmbiguousSubmitAdapter(SandboxPlatformAdapter):
     """平台已创建商品但响应丢失的故障适配器."""
 
-    async def submit_listing(self, *, operation_key: str, sku: str, title: str) -> PlatformReceipt:
+    async def submit_listing(
+        self,
+        *,
+        operation_key: str,
+        draft: ApprovedListingPayload,
+    ) -> PlatformReceipt:
         """先创建模拟商品, 再抛出未知结果异常."""
-        await super().submit_listing(operation_key=operation_key, sku=sku, title=title)
+        await super().submit_listing(operation_key=operation_key, draft=draft)
         raise PlatformUnknownOutcomeError("提交响应丢失")
 
 
@@ -615,12 +620,17 @@ class FailOnceSubmitAdapter(SandboxPlatformAdapter):
 
     attempts = 0
 
-    async def submit_listing(self, *, operation_key: str, sku: str, title: str) -> PlatformReceipt:
+    async def submit_listing(
+        self,
+        *,
+        operation_key: str,
+        draft: ApprovedListingPayload,
+    ) -> PlatformReceipt:
         """模拟平台瞬态拒绝, 用于验证同任务重试不会重复创建商品."""
         self.attempts += 1
         if self.attempts == 1:
             raise PlatformDefinitiveError("平台临时校验失败")
-        return await super().submit_listing(operation_key=operation_key, sku=sku, title=title)
+        return await super().submit_listing(operation_key=operation_key, draft=draft)
 
 
 async def test_failed_submission_retries_in_same_execution_with_audit(tmp_path: Path) -> None:

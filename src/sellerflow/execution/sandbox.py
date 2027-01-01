@@ -3,7 +3,11 @@
 from typing import Protocol
 
 from sellerflow.execution.errors import PlatformDefinitiveError
-from sellerflow.execution.models import PlatformObservation, PlatformReceipt
+from sellerflow.execution.models import (
+    ApprovedListingPayload,
+    PlatformObservation,
+    PlatformReceipt,
+)
 
 
 class PlatformAdapter(Protocol):
@@ -13,8 +17,7 @@ class PlatformAdapter(Protocol):
         self,
         *,
         operation_key: str,
-        sku: str,
-        title: str,
+        draft: ApprovedListingPayload,
     ) -> PlatformReceipt: ...
 
     async def pause_listing(self, external_id: str) -> PlatformReceipt: ...
@@ -42,15 +45,13 @@ class SandboxPlatformAdapter:
         self,
         *,
         operation_key: str,
-        sku: str,
-        title: str,
+        draft: ApprovedListingPayload,
     ) -> PlatformReceipt:
         """按执行任务标识幂等创建模拟商品并返回外部编号."""
-        del title
         existing = self._by_operation.get(operation_key)
         if existing is not None:
             return existing
-        external_id = f"sandbox-{sku}-{operation_key[:8]}"
+        external_id = f"sandbox-{draft.sku}-{operation_key[:8]}"
         receipt = PlatformReceipt(external_id=external_id, state="active")
         self._by_operation[operation_key] = receipt
         self._by_external[external_id] = receipt
