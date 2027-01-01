@@ -26,11 +26,12 @@ import ReviewAssignmentPanel from "./ReviewAssignmentPanel";
 import ReviewPlanPanel from "./ReviewPlanPanel";
 import TaskCommentsPanel from "./TaskCommentsPanel";
 import TaskRevisionAction from "./TaskRevisionAction";
+import TaskSourceRevisionAction from "./TaskSourceRevisionAction";
 import TaskPlanBadges from "./TaskPlanBadges";
 import StatusBadge from "./StatusBadge";
 import VersionHistoryPanel from "./VersionHistoryPanel";
 
-export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "restore" | "resolve" | "feedback" | "assign" | "plan" | "comment" | "revision" | null;
+export type ReviewBusyAction = "save" | "approve" | "return" | "reopen" | "export" | "restore" | "resolve" | "feedback" | "assign" | "plan" | "comment" | "revision" | "source-revision" | null;
 
 interface ReviewWorkspaceProps {
   /** 当前任务的完整详情, 包含当前稿、AI 原稿和操作历史. */
@@ -78,6 +79,15 @@ interface ReviewWorkspaceProps {
   onAddComment: (body: string) => Promise<boolean>;
   onResolveComment: (commentId: number, note: string) => Promise<boolean>;
   onCreateRevision: (reason: string, newSku: string | null) => Promise<boolean>;
+  /** 用更新后的商品资料派生新任务. */
+  onCreateSourceRevision: (input: {
+    reason: string;
+    productName: string;
+    sourceText: string;
+    newSku: string | null;
+  }) => Promise<boolean>;
+  /** 打开来源任务详情, 用于谱系跳转. */
+  onOpenTask: (taskId: string) => void;
   /** 记录当前版本某条问题的接受风险或不适用结论. */
   onResolveIssue: (issueId: string, decision: IssueResolution["decision"], reason: string) => void;
   /** 反馈一条检查问题是否有效或属于误报. */
@@ -121,6 +131,8 @@ export default function ReviewWorkspace({
   onAddComment,
   onResolveComment,
   onCreateRevision,
+  onCreateSourceRevision,
+  onOpenTask,
   onResolveIssue,
   onClassifyIssue,
   onReportMissedIssue,
@@ -134,6 +146,8 @@ export default function ReviewWorkspace({
   const resolvedIds = new Set(resolutions.map((item) => item.issue_id));
   const unresolvedBlocking = issues.filter((issue) => issue.severity === "blocking" && !resolvedIds.has(issue.id));
   const canApprove = canReview && unresolvedBlocking.length === 0;
+  // 创建事件保留来源任务与版本, 供详情页展示谱系并跳回来源任务.
+  const lineageEvent = detail.history.find((event) => event.revision_of_task_id);
 
   /** 修改标题文本, 保留原有事实引用关系. */
   function changeTitle(text: string) {
@@ -199,6 +213,37 @@ export default function ReviewWorkspace({
           <span>更新 {formatDateTime(detail.updated_at)}</span>
         </div>
       </header>
+
+      {lineageEvent ? (
+        <div className="decision-banner lineage-banner" role="note">
+          <strong>
+            {lineageEvent.revision_kind === "source_update" ? "商品资料更新派生任务" : "定稿复制修订任务"}
+          </strong>
+          <span>
+            派生自任务 {lineageEvent.revision_of_task_id?.slice(0, 8).toUpperCase()}
+            {lineageEvent.revision_of_version ? ` 第 v${lineageEvent.revision_of_version} 版` : ""}
+            {lineageEvent.comment ? ` · ${lineageEvent.comment}` : ""}
+          </span>
+          <button
+            className="secondary-button"
+            type="button"
+            onClick={() => onOpenTask(lineageEvent.revision_of_task_id ?? "")}
+            disabled={busy !== null}
+          >
+            查看来源任务
+          </button>
+        </div>
+      ) : null}
+
+      <div className="source-revision-entry">
+        <TaskSourceRevisionAction
+          key={detail.id}
+          currentName={detail.source.product_name}
+          currentSourceText={detail.source.source_text}
+          busy={busy !== null}
+          onCreate={onCreateSourceRevision}
+        />
+      </div>
 
       {detail.status === "approved" ? (
         <div className="decision-banner approved" role="status">

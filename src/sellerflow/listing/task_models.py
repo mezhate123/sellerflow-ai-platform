@@ -208,6 +208,19 @@ class TaskRevisionRequest(BaseModel):
     new_sku: str | None = Field(default=None, min_length=1, max_length=100)
 
 
+class TaskSourceRevisionRequest(BaseModel):
+    """用修正或补充后的商品资料从现有任务派生新任务时提交的请求."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(min_length=2, max_length=1000)
+    # 商品名称和原文必须显式提交, 后端会与来源任务比较, 拒绝原样复制的请求.
+    product_name: str = Field(min_length=1, max_length=500)
+    source_text: str = Field(min_length=1, max_length=20_000)
+    # 可选更换 SKU; 不提交时沿用来源任务 SKU, 其余来源属性一律由服务端继承.
+    new_sku: str | None = Field(default=None, min_length=1, max_length=100)
+
+
 class TaskCommentCreateRequest(BaseModel):
     """新增跟进备注; 正文中的 @username 由服务端解析为启用账号."""
 
@@ -387,6 +400,8 @@ class ReviewAuditEvent(BaseModel):
     new_due_at: datetime | None = None
     revision_of_task_id: str | None = None
     revision_of_version: int | None = None
+    # 区分“已批准定稿复制修订”和“商品资料更新派生”, 旧事件没有该字段时为空.
+    revision_kind: Literal["approved_final", "source_update"] | None = None
 
 
 class ListingVersionSummary(BaseModel):

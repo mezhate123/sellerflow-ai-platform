@@ -13,9 +13,10 @@ SellerFlow AI 的长期定位是跨境电商运营的 AI 执行层。当前实�
 - 商品事实原文依据核对和确定性风险检查；
 - 审核任务、不可变版本、操作事件和试用反馈持久化；开发环境可使用 SQLite，本机与 PostgreSQL 部署共用领域存储接口；
 - 审核任务优先级、可选截止时间、服务端 UTC 逾期 SLA、队列筛选排序与个人工作台风险汇总；
+- 审核 SLA 站内到期提醒、逾期提醒、逾期升级提醒和接收人幂等已读；
 - 平台执行适配器协议、内存 `sandbox`、幂等与对账底座，以及仅供显式开发入口启用的 Shopify Admin GraphQL 测试店连接器；该连接器尚未完成真实授权测试店联调；
 - React + TypeScript 运营审核工作台；
-- 后端 170 个测试通过且 2 项 PostgreSQL 集成测试按配置跳过、前端 93 个测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
+- 后端 194 个测试通过且 2 项 PostgreSQL 集成测试按配置跳过、前端 114 个测试和前端生产构建；真实模型与管理员审核链路另以 `docs/status.md` 的验证记录为准。
 
 当前明确没有实现的能力：
 
@@ -58,8 +59,14 @@ flowchart LR
 | `listing/task_models.py` | 定义审核任务状态、优先级、计划更新请求、人工修改请求、审核请求、摘要、详情和操作事件模型 |
 | `listing/task_service.py` | 编排任务生成、计划调整、人工修改、风险重算和审核结论提交 |
 | `listing/task_store.py` | 通过统一数据库连接保存任务、不可变版本、操作事件、问题处理和试用反馈，并实现事务、列表筛选和读取 |
+| `listing/review_sla_models.py` | 定义 SLA 扫描阈值、三阶段提醒类型、个人分页结果和固定模板文案边界 |
+| `listing/review_sla_store.py` | 扫描活动任务、解析接收人、按任务/类型/截止时间/接收人幂等写入提醒，并处理个人查询和已读 |
 | `listing/errors.py` | 定义模型生成和审核任务的业务异常，供接口层统一转换 HTTP 错误 |
+| `listing/metrics.py` | 按任务来源聚合审核效率、质量指标与 UTC 日/周趋势，保留无样本空值并限制查询与导出桶数 |
+| `listing/metrics_export.py` | 把趋势聚合编码为带 UTF-8 BOM、中文表头和公式注入保护的 CSV，不读取商品或反馈文本 |
+| `api/review_metrics.py` | 提供审核指标汇总、趋势分页和 CSV 导出接口，复用 `listing:read` 权限与固定中文错误语义 |
 | `listing/export.py` | 只读白名单导出已批准定稿的 JSON/CSV，负责版本校验、BOM、公式转义和安全文件名 |
+| `api/review_sla.py` | 提供管理员扫描、当前用户提醒列表和接收人幂等已读 HTTP 入口 |
 | `execution/models.py` | 定义执行状态、动作、审计事件、适配器回执和接口请求响应 |
 | `execution/sandbox.py` | 定义平台适配器协议和白名单载荷入口，并实现不连接真实店铺的内存模拟平台 |
 | `execution/shopify.py` | 实现显式启用的 Shopify Admin GraphQL 开发测试店适配器，负责固定域名校验、白名单映射、错误分类、商品状态读回与凭据隔离 |
@@ -125,6 +132,7 @@ flowchart LR
 - `listing_issue_accuracy_feedback`：按任务、版本和问题编号追加有效问题或误报判断；新判断不会覆盖旧证据，指标只采用最后一条。
 - `listing_missed_issue_reports`：记录现有规则未提示的疑似漏报、类别、位置、原文片段和理由，已关闭任务也可补充。
 - `listing_task_comments`：追加任务版本跟进备注、@ 启用账号快照、解决状态、解决人和结论。
+- `review_sla_notifications`：独立追加的审核 SLA 站内提醒表，保存任务编号、接收人编号与姓名快照、提醒类型、截止时间、触发时间、扫描操作人、SHA-256 幂等键、固定标题/正文和可空已读时间。`task_id + notification_type + due_at + recipient_user_id` 决定唯一幂等键，按接收人未读状态和任务阶段建立索引；修改截止时间会自然进入新提醒周期，不覆盖旧提醒。
 
 ### 5.2 状态机
 
@@ -155,6 +163,8 @@ stateDiagram-v2
 - 只有 `returned` 任务可以重开，重开原因至少两个字符；状态更新和 `reopened` 事件在同一事务完成，避免任务已回到队列却没有审计记录。
 - 优先级只允许 `low/normal/high/urgent`，新任务默认 `normal`；截止时间允许为空，非空输入必须带时区并统一转换为 UTC，新设置或修改值必须晚于服务端当前时间。
 - 计划和对应 `plan_updated` 事件在同一事务提交；已批准任务拒绝调整。`is_overdue` 不作为持久化字段，而由服务端用当前 UTC 时间计算，仅待审核/已退回且截止时间已过的任务为逾期，计算不会修改审核状态。
+- SLA 扫描只追加 `review_sla_notifications`，不修改任务状态、负责人、优先级、截止时间或草稿版本；每个任务在一次扫描中最多命中即将到期、逾期或逾期升级一个阶段。
+- SLA 提醒正文只使用 SKU 和 UTC 截止时间生成固定模板，不保存商品名称、商品原文、提示词正文、完整请求体、密钥或完整请求头。
 
 ## 6. 主要数据流
 
@@ -180,9 +190,15 @@ stateDiagram-v2
 
 审核人通过任务详情给当前版本的检查问题追加“有效”或“误报”判断，也可以记录当前规则没有发现的疑似漏报。后端校验问题确实存在于当前版本，以认证身份、任务版本和时间写入独立反馈表；该动作不改变草稿、问题处理结论或审核状态。指标只统计明确提交的判断：误报率的分母为已判断问题数，无样本时为空；有效问题数只计明确确认项，漏报数表示待评估线索。
 
-### 6.5 来源过滤与业务指标
+### 6.5 来源过滤、业务指标与质量趋势
 
 指标存储查询同时返回任务来源，并在计算前过滤任务、编辑事件、问题反馈和漏报记录。默认 `scope=real_trial` 只统计真实试用；`scope=internal` 只统计构造样例和测试；`scope=all` 包含全部，历史未分类只进入该范围和来源计数。响应中的来源计数不随筛选变化，便于发现零真实样本但存在若干内部任务的情况。
+
+`GET /api/v1/review-metrics/trends` 接受必填的 `from`（含）与 `to`（不含），把无时区输入按 UTC 解释并转换带偏移时间；`bucket=day|week` 分别按 UTC 00:00 日界和周一 00:00 UTC 周界生成完整桶。查询跨度最多 730 天，`limit` 为 1 至 100、`offset` 为 0 至 10,000，分页只截取桶序列，顶层 `total_buckets` 与 `has_samples` 始终描述完整查询范围。任务按 `created_at` 入桶，人工编辑按 `occurred_at`，有效问题/误报按同一问题的最新反馈时间，漏报线索按 `reported_at`，规则反馈处置按每条反馈最新处置的 `recorded_at`；来源映射先按完整任务集合建立，确保查询区间内发生的旧任务事件不会串入其他来源。
+
+趋势桶复用现有汇总指标字段，新增规则反馈接受与拒绝计数；没有人工编辑、已完成周期或问题分类时，对应平均值与误报率返回 `null`，空桶显式返回 `has_samples=false` 与 `sample_status=no_samples`，不生成趋势改善等推断。`GET /api/v1/review-metrics/trends/export` 导出同一范围的完整桶，超过 366 桶时整单返回中文 422，不静默截断；CSV 带 UTF-8 BOM、中文表头、安全 ASCII 文件名和公式注入保护，空指标保留空单元格。趋势响应与 CSV 只含聚合计数、时间桶与固定枚举，不读取商品原文、提示词、完整反馈理由、操作人或凭据。
+
+当前统一审计是既有审核、执行、库存和规则表的只读查询投影，没有通用追加日志表；因此趋势查询和 CSV 导出暂不写入安全审计事件，也不另建影子日志。真实生产环境若要求下载访问审计，应先补全统一审计写入模型，再接入这两个只读接口。
 
 ### 6.6 已批准定稿交接导出
 
@@ -226,7 +242,25 @@ stateDiagram-v2
 
 Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `username` 与索引, 使改密时能按目标账号精确清除跨来源锁定。升级前旧记录的摘要无法反推账号, 因此迁移清空这段短暂限流状态, 保留全部账号、角色、会话历史与认证审计。
 
-### 6.13 Shopify 开发测试店连接器
+### 6.13 审核 SLA 到期提醒与逾期升级
+
+`POST /api/v1/review-sla/scan` 仅接受启用管理员的认证会话和 CSRF。扫描默认在截止前 1440 分钟内生成 `upcoming`，截止时间早于服务端当前 UTC 时间且尚未达到升级阈值时生成 `overdue`，逾期时间大于等于升级阈值时生成 `escalated`；扫描参数允许把到期窗口调整到 1 至 10080 分钟、把升级阈值调整到 1 至 43200 分钟。恰好到期归即将到期，恰好达到升级阈值归逾期升级，每个任务在一次扫描中只进入一个阶段。
+
+接收人由启用账号解析：未启用认证时发给扫描操作人；普通提醒优先发给仍启用且具备管理员或审核员角色的任务负责人，缺失、停用或角色不符时回退到全部启用管理员；升级提醒合并合规的负责人与全部启用管理员并去重；没有任何可用管理员时回退扫描操作人。幂等键来自任务、阶段、截止时间和接收人的 SHA-256，重复扫描不重复创建；修改 `due_at` 会为新周期生成新键，旧提醒仍保留。
+
+`GET /api/v1/review-sla/notifications` 只读取当前登录用户自己的提醒，支持 `unread_only`、`limit` 和 `offset`，分别返回筛选后的 `total` 与全部 `unread_count`。`POST /api/v1/review-sla/notifications/{notification_id}/read` 只允许接收人幂等标记已读；通知不存在或属于其他用户时统一返回 404，避免泄露归属。扫描、列表和已读均不改变审核业务状态。
+
+每次新建提醒进入统一审计时映射为 `review` 域的 `review_sla_notified` 事件，`source_id` 使用 `1_000_000_000_000 + notification.id`，避开审核事件正数编号和规则反馈负数编号；展示内容只含固定模板文案与任务标签。Alembic `20261231_0011` 创建 `review_sla_notifications` 及两个索引，不回填、不改写既有任务、版本、事件或认证数据。
+
+### 6.14 商品资料更新派生与任务谱系
+
+`POST /api/v1/listing-drafts/{task_id}/source-revisions` 允许从任意状态的现有任务（待审核、已退回或已批准）使用修正或补充后的商品资料派生新任务。请求必须提供至少两个字符的 `reason`、完整 `product_name` 和 `source_text`，可选 `new_sku`；服务端继承来源任务的 `target_marketplace`、`data_source` 与 `trial_cohort`，客户端不能借派生入口改写来源归属。商品名称和原文都与来源任务一致时返回 422，任务不存在返回 404。
+
+派生动作重新调用模型并执行当前依据核对与确定性规则检查，只有生成成功后才在一个事务内创建新的待审核任务、AI 版本 1 和创建事件；模型不可用仍返回 503、模型或依据失败返回 502，且不会写入半成品任务。新任务继续保持 `needs_review` 与版本 1，来源任务的状态、版本、原文、评论、反馈和审核结论均保持不变。
+
+任务谱系复用 `listing_task_events.details_json`，不新增数据库迁移：创建事件记录 `revision_of_task_id`、派生时来源任务的 `revision_of_version`、`revision_kind`（`source_update` 或 `approved_final`）、`changed_fields` 和 `comment`。详情接口把上述字段映射进事件；前端在派生任务顶部展示来源任务摘要与跳转入口。前端在模型生成期间禁用提交按钮以减少重复点击，但接口未引入幂等键，重复提交仍会各自创建独立派生任务，操作时只应点击一次。
+
+### 6.15 Shopify 开发测试店连接器
 
 普通入口 `sellerflow.main:app` 不读取任何 `SHOPIFY_*` 配置，只装配 `sandbox`。需要受控联调时，调用方必须显式注入适配器，或通过 `sellerflow.main:create_shopify_dev_app()` 启动开发入口；配置缺失、域名非法或同时提供直连令牌与 Client Credentials 凭据时在应用创建阶段失败。请求 `platform=shopify` 但进程未装配该连接器时返回固定 503，且在写入本地执行意图前终止，不留下虚假执行任务。
 
@@ -253,6 +287,7 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 | `GET /api/v1/listing-drafts/{task_id}/versions/{version}` | 200，指定版本的草稿、事实和检查报告 | 404 任务或版本不存在；422 版本号无效 |
 | `POST /api/v1/listing-drafts/{task_id}/versions/{version}/restore` | 200，追加新版本并返回更新后的任务详情 | 404 任务或版本不存在；409 非待审核或来源为当前版本；422 原因/引用无效 |
 | `POST /api/v1/listing-drafts/{task_id}/revisions` | 200，从已批准定稿创建新的待审核修订任务 | 404 任务不存在；409 未批准或版本不一致；422 原因无效 |
+| `POST /api/v1/listing-drafts/{task_id}/source-revisions` | 200，用更新后的商品资料重新生成并派生待审核任务，写入来源谱系 | 404 任务不存在；422 名称和原文未变化或输入无效；502 模型失败或输出无法核验；503 缺模型凭据 |
 | `PUT /api/v1/listing-drafts/{task_id}/assignment` | 200，更新负责人并追加 assigned/unassigned 事件 | 404 任务/账号不存在；403 越权认领；409 已批准或负责人未变化 |
 | `PATCH /api/v1/listing-drafts/{task_id}/plan` | 200，更新优先级/截止时间并追加 plan_updated 事件 | 404；403 无审核编辑权限；409 已批准或值未变化；422 非法/空计划、无时区或过去截止时间 |
 | `PATCH /api/v1/listing-drafts/{task_id}` | 200，更新后的任务详情 | 404；409 已关闭；422 草稿或事实引用无效 |
@@ -263,6 +298,11 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 | `POST /api/v1/listing-drafts/{task_id}/feedback/issues` | 200，追加有效问题或误报判断后的任务详情 | 404；409 当前版本无此问题；422 请求无效 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/missed` | 200，记录疑似漏报后的任务详情 | 404；422 请求无效 |
 | `GET /api/v1/review-metrics/summary?scope=real_trial` | 200，默认仅统计真实试用；`internal` 和 `all` 用于内部验证及总量核对 | 422 scope 无效 |
+| `GET /api/v1/review-metrics/trends` | 200，UTC 日/周桶分页趋势、样本状态与完整范围元数据 | 401；403 缺少 `listing:read`；422 范围、时间、分桶或分页无效 |
+| `GET /api/v1/review-metrics/trends/export` | 200，带 UTF-8 BOM、中文表头和公式保护的完整趋势 CSV | 401；403 缺少 `listing:read`；422 范围无效或超过 366 桶 |
+| `POST /api/v1/review-sla/scan` | 200，管理员按阈值扫描并幂等生成站内提醒，返回各阶段新建数与幂等跳过数 | 401 未认证；403 非管理员或 CSRF 无效；422 阈值越界或含未知字段 |
+| `GET /api/v1/review-sla/notifications` | 200，按稳定顺序分页返回当前用户自己的提醒及全局未读数 | 401 未认证；422 `unread_only/limit/offset` 无效 |
+| `POST /api/v1/review-sla/notifications/{notification_id}/read` | 200，接收人幂等标记已读并返回提醒记录 | 401 未认证；403 角色权限不足或 CSRF 无效；404 提醒不存在或不属于当前用户 |
 | `POST /api/v1/executions/listings` | 200，提交后的执行任务；`platform` 支持 `sandbox` 和 `shopify`，默认 `sandbox` | 404 审核任务不存在；409 未批准、幂等键冲突或跨平台复用；422 请求无效；503 目标平台连接器未配置 |
 | `GET /api/v1/executions`、`GET /api/v1/executions/{id}` | 200，执行列表或详情 | 404 执行任务不存在 |
 | `POST /api/v1/executions/{id}/pause`、`/resume`、`/reconcile` | 200，更新后的执行状态、动作和审计事件 | 404；409 当前状态不允许或幂等键冲突 |
@@ -280,6 +320,7 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 - 数据来源由提交人声明，系统当前不能独立证明资料真实或已获授权；真实试用批次只提供分组与审计线索，不替代数据授权检查。
 - `DEEPSEEK_API_KEY` 从环境变量或本地 `.env` 读取；`.env` 被 Git 忽略，代码、日志和响应中不写入密钥。
 - 访问日志使用固定白名单字段并限制路径长度；`Authorization`、`Cookie`、CSRF、数据库 URL、DeepSeek 密钥、商品原文、提示词正文和完整请求体都不进入访问日志，外部请求编号在记录前先校验字符与长度。
+- SLA 站内提醒与统一审计同样只保存固定模板中的 SKU、UTC 截止时间和提醒阶段，不保存商品名称、商品原文、提示词正文、密钥、完整请求体或请求头；通知列表和已读操作按认证用户编号隔离，非接收人不能探测提醒归属。
 - 审核写操作使用服务端可撤销会话和角色权限，并由认证身份覆盖请求中的本地操作人字段；本地密码变化会撤销全部目标会话并清除目标锁定，管理员不能无当前密码自重置。当前身份仍限于本地账号和单机部署，外部身份、多租户和生产 HTTPS 部署继续由 M1-10 推进。
 - SQLite 只适用于单机试运行，不提供生产级并发、备份和审计留存保证。
 - 审核通过只形成内部定稿，不会自动提交平台。普通入口只装配内存模拟平台；Shopify 开发测试店连接器只能由显式开发入口或依赖注入启用，尚未完成真实测试店联调，不属于生产能力。

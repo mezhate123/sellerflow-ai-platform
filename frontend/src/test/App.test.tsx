@@ -25,6 +25,7 @@ const apiMocks = vi.hoisted(() => ({
   changeOwnPassword: vi.fn(),
   assignListingTask: vi.fn(),
   updateListingPlan: vi.fn(),
+  createListingSourceRevision: vi.fn(),
 }));
 
 vi.mock("../api", async () => {
@@ -477,5 +478,80 @@ describe("运营审核工作台根组件", () => {
       screen.getByRole("button", { name: "应用视图 高优逾期" }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/当前视图：/)).not.toBeInTheDocument();
+  });
+
+  /** 验证更新商品资料会调用派生接口, 并按新任务刷新详情与提示. */
+  it("用更新商品资料派生任务后打开新任务并显示来源谱系", async () => {
+    const derived: ListingTaskDetail = {
+      ...DETAIL,
+      id: "task-2",
+      sku: "BTL-750-BLK",
+      product_name: "Insulated Bottle Pro",
+      source: {
+        ...DETAIL.source,
+        sku: "BTL-750-BLK",
+        product_name: "Insulated Bottle Pro",
+        source_text: "品牌: ExampleBrand\n材质: 304 stainless steel\n容量: 750ml",
+      },
+      history: [
+        {
+          id: 2,
+          event_type: "created",
+          actor: "审核一号",
+          version: 1,
+          occurred_at: "2026-12-30T09:00:00+00:00",
+          comment: "供应商补充容量资料",
+          changed_fields: ["product_name", "source_text", "sku"],
+          revision_of_task_id: "task-1",
+          revision_of_version: 1,
+          revision_kind: "source_update",
+        },
+      ],
+    };
+    apiMocks.listListingTasks.mockResolvedValue({
+      items: [
+        SUMMARY,
+        {
+          ...SUMMARY,
+          id: "task-2",
+          product_name: "Insulated Bottle Pro",
+          sku: "BTL-750-BLK",
+        },
+      ],
+      total: 2,
+      limit: 20,
+      offset: 0,
+    });
+    apiMocks.getListingTask.mockImplementation(async (taskId: string) =>
+      taskId === "task-2" ? derived : DETAIL,
+    );
+    apiMocks.createListingSourceRevision.mockResolvedValue(derived);
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "审核工作台" }));
+    await screen.findByRole("heading", { name: "Insulated Bottle" });
+    fireEvent.click(screen.getByRole("button", { name: "用更新商品资料派生任务" }));
+    fireEvent.change(screen.getByLabelText("派生任务商品名称"), {
+      target: { value: "Insulated Bottle Pro" },
+    });
+    fireEvent.change(screen.getByLabelText("派生任务商品原文"), {
+      target: { value: "品牌: ExampleBrand\n材质: 304 stainless steel\n容量: 750ml" },
+    });
+    fireEvent.change(screen.getByLabelText("派生任务新 SKU"), {
+      target: { value: "BTL-750-BLK" },
+    });
+    fireEvent.change(screen.getByLabelText("派生任务更新原因"), {
+      target: { value: "供应商补充容量资料" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "创建派生任务" }));
+
+    expect(await screen.findByRole("heading", { name: "Insulated Bottle Pro" })).toBeInTheDocument();
+    expect(apiMocks.createListingSourceRevision).toHaveBeenCalledWith("task-1", {
+      reason: "供应商补充容量资料",
+      product_name: "Insulated Bottle Pro",
+      source_text: "品牌: ExampleBrand\n材质: 304 stainless steel\n容量: 750ml",
+      new_sku: "BTL-750-BLK",
+    });
+    expect(await screen.findByText(/已用更新后的商品资料派生新任务 BTL-750-BLK/)).toBeInTheDocument();
   });
 });
