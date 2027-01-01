@@ -856,6 +856,68 @@ class ReviewTaskStore:
             [dict(row) for row in missed_rows],
         )
 
+    def get_review_quality_trend_rows(
+        self,
+    ) -> tuple[
+        list[dict[str, object]],
+        list[dict[str, object]],
+        list[dict[str, object]],
+        list[dict[str, object]],
+        list[dict[str, object]],
+    ]:
+        """读取趋势聚合所需的事件时间与结果, 不读取商品原文和反馈理由."""
+        with self._connection() as connection:
+            # 任务按创建时间形成趋势队列, 当前版本只用于统计风险和缺失标记.
+            rows = connection.execute(
+                """
+                SELECT t.id, t.status, t.data_source, t.created_at, t.reviewed_at,
+                       v.review_json,
+                       (SELECT COUNT(*) FROM listing_task_versions hv
+                        WHERE hv.task_id = t.id AND hv.author_type = 'human') AS human_versions
+                FROM listing_tasks t JOIN listing_task_versions v
+                  ON v.task_id = t.id AND v.version = t.current_version
+                """
+            ).fetchall()
+            edit_rows = connection.execute(
+                "SELECT task_id, occurred_at, details_json "
+                "FROM listing_task_events WHERE event_type = ?",
+                (ReviewEventType.DRAFT_EDITED.value,),
+            ).fetchall()
+            # 同一问题多次改判时只聚合最后结果, 并按最终记录的 UTC 时间入桶.
+            feedback_rows = connection.execute(
+                """
+                SELECT f.task_id, f.classification, f.recorded_at
+                FROM listing_issue_accuracy_feedback f
+                JOIN (
+                    SELECT task_id, version, issue_id, MAX(id) AS latest_id
+                    FROM listing_issue_accuracy_feedback
+                    GROUP BY task_id, version, issue_id
+                ) latest ON latest.latest_id = f.id
+                """
+            ).fetchall()
+            missed_rows = connection.execute(
+                "SELECT task_id, reported_at FROM listing_missed_issue_reports"
+            ).fetchall()
+            # 每个反馈项只取最新处置, 重复改判不会让同一反馈被多次计入接受或拒绝.
+            disposition_rows = connection.execute(
+                """
+                SELECT d.task_id, d.decision, d.recorded_at
+                FROM listing_rule_feedback_dispositions d
+                JOIN (
+                    SELECT feedback_kind, feedback_id, MAX(id) AS latest_id
+                    FROM listing_rule_feedback_dispositions
+                    GROUP BY feedback_kind, feedback_id
+                ) latest ON latest.latest_id = d.id
+                """
+            ).fetchall()
+        return (
+            [dict(row) for row in rows],
+            [dict(row) for row in edit_rows],
+            [dict(row) for row in feedback_rows],
+            [dict(row) for row in missed_rows],
+            [dict(row) for row in disposition_rows],
+        )
+
     def save_human_version(
         self,
         task_id: str,
