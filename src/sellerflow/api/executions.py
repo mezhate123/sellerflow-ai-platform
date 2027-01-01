@@ -28,6 +28,9 @@ from sellerflow.execution.models import (
 )
 from sellerflow.execution.service import PlatformExecutionService
 
+# 限制分页偏移可避免超出 SQLite 整数范围引发 500, 同时与趋势查询的越界语义保持一致.
+MAX_EXECUTION_LIST_OFFSET = 10_000
+
 
 def create_execution_router(service: PlatformExecutionService, access: AccessControl) -> APIRouter:
     """使用已装配的服务创建平台执行路由."""
@@ -69,7 +72,7 @@ def create_execution_router(service: PlatformExecutionService, access: AccessCon
     def list_executions(
         user: Annotated[User, Depends(access.require(Permission.EXECUTION_READ))],
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
-        offset: Annotated[int, Query(ge=0)] = 0,
+        offset: Annotated[int, Query(ge=0, le=MAX_EXECUTION_LIST_OFFSET)] = 0,
         platform: Annotated[ExecutionPlatform | None, Query()] = None,
         execution_status: Annotated[ExecutionStatus | None, Query(alias="status")] = None,
     ) -> ExecutionListResponse:

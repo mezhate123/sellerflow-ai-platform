@@ -236,6 +236,30 @@ describe("平台执行中心筛选与分页", () => {
     expect(await screen.findByText("SKU-21")).toBeInTheDocument();
   });
 
+  /** 服务端数据减少导致当前页越界时, 刷新应自动回到最后一个有效页. */
+  it("当前页越界时刷新回退到最后一个有效页", async () => {
+    dataset = Array.from({ length: 45 }, (_, index) => makeExecution(index + 1));
+    render(<ExecutionCenter operator="运营小王" onOperatorChange={vi.fn()} />);
+    expect(await screen.findByText("SKU-1")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await waitFor(() =>
+      expect(apiMocks.listExecutions).toHaveBeenLastCalledWith({ limit: 20, offset: 20 }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(await screen.findByText("SKU-41")).toBeInTheDocument();
+
+    // 模拟其他操作删减了记录, 原第三页已不存在; 刷新先得到空页再回退到第 2 页.
+    dataset = dataset.slice(0, 25);
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+
+    expect(await screen.findByText("SKU-21")).toBeInTheDocument();
+    expect(screen.queryByText("SKU-41")).not.toBeInTheDocument();
+    expect(screen.getAllByText("第 2 / 2 页")).toHaveLength(2);
+    expect(apiMocks.listExecutions).toHaveBeenCalledWith({ limit: 20, offset: 40 });
+    expect(apiMocks.listExecutions).toHaveBeenLastCalledWith({ limit: 20, offset: 20 });
+  });
+
   /** 过滤总数决定页码文本, 第二页只有剩余三项且下一页禁用. */
   it("筛选结果展示过滤后的总数和页码", async () => {
     dataset = [

@@ -493,12 +493,35 @@ async def test_execution_list_rejects_invalid_filter_and_pagination(tmp_path: Pa
         {"limit": 0},
         {"limit": 101},
         {"offset": -1},
+        {"offset": 10_001},
+        # 超出 SQLite 64 位整数范围的值也必须在参数校验阶段拒绝, 不能落入存储层返回 500.
+        {"offset": "9" * 40},
     ]
 
     for params in invalid_queries:
         response = await request(app, "GET", "/api/v1/executions", params=params)
         assert response.status_code == 422, params
         assert isinstance(response.json()["detail"], list)
+
+
+async def test_execution_list_accepts_exact_pagination_limits(tmp_path: Path) -> None:
+    """分页上限本身应被接受, 空库返回显式空页并原样回显 limit 与 offset."""
+    app = build_app(tmp_path)
+
+    response = await request(
+        app,
+        "GET",
+        "/api/v1/executions",
+        params={"limit": 100, "offset": 10_000},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "items": [],
+        "total": 0,
+        "limit": 100,
+        "offset": 10_000,
+    }
 
 
 async def test_execution_list_requires_authentication_and_read_permission(

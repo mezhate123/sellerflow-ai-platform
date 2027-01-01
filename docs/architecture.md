@@ -275,7 +275,7 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 
 `GET /api/v1/executions/platforms` 需要 `execution:read` 权限，只返回 `sandbox` 与 `shopify` 的平台标识和 `available` 布尔值：`sandbox` 始终可用，`shopify` 仅在当前进程显式注入适配器时为 `true`。响应不包含店铺域名、令牌、Client Secret、URL、适配器类型或配置细节。前端单份提交默认选择 `sandbox`，仅把能力接口报告为可用的平台列为可选；普通入口中的 Shopify 选项显示“未启用”并禁用，页面不提供任何凭据配置输入。单份提交的幂等键按“平台 + 草稿”隔离，切换平台不会复用另一平台的键；同一平台网络失败后继续重试则保留原键。批量提交面板仍固定为 sandbox。
 
-`GET /api/v1/executions` 需要 `execution:read` 权限，支持可选的 `platform=sandbox|shopify`、`status=submitting|active|pausing|paused|resuming|reconciling|failed`、`limit`（1 至 100，默认 20）与 `offset`（不得为负）。平台和状态通过参数绑定过滤，列表与 `COUNT(*)` 复用同一条件，因此 `total` 始终是过滤后的总数；结果按 `updated_at` 与编号倒序排列。未知平台或状态、空筛选值和越界分页统一返回 422。历史 Shopify 执行只依赖数据库记录，连接器当前是否启用不影响只读查询；未启用的连接器只阻止新的 Shopify 动作。
+`GET /api/v1/executions` 需要 `execution:read` 权限，支持可选的 `platform=sandbox|shopify`、`status=submitting|active|pausing|paused|resuming|reconciling|failed`、`limit`（1 至 100，默认 20）与 `offset`（0 至 10,000，默认 0）。平台和状态通过参数绑定过滤，列表与 `COUNT(*)` 复用同一条件，因此 `total` 始终是过滤后的总数；结果按 `updated_at` 与编号倒序排列。未知平台或状态、空筛选值和越界分页统一返回 422。分页偏移设置上限可避免超大整数进入 SQLite 后触发未预期错误，同时限制无界偏移扫描。历史 Shopify 执行只依赖数据库记录，连接器当前是否启用不影响只读查询；未启用的连接器只阻止新的 Shopify 动作。
 
 平台执行中心每页请求 20 条服务端筛选结果，提供平台、状态、失败、待对账、已暂停和可售快捷定位，并展示过滤后的总数与页码。请求序号会丢弃较晚返回的旧筛选响应；数据库为空与当前筛选无结果使用不同文案。为避免分页或筛选掩盖已有执行，页面在允许单份或批量提交前会循环读取全部平台、全部状态的执行目录，并检查空页、观察到的总数、无新增和无进展；目录无法完整核对时保持提交锁定。单份、批量、暂停、恢复、对账、重试和库存动作成功后，页面先合并本次操作响应，再刷新当前筛选页与全量目录；服务端记录更新时间不旧于本地操作结果时才清除待合并项，防止较慢的旧响应把界面状态回滚。
 

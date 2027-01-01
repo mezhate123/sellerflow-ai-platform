@@ -262,7 +262,7 @@ Copy-Item -LiteralPath 'data\sellerflow.db' -Destination 'backups\sellerflow-202
 GET /api/v1/executions?platform=shopify&status=reconciling&limit=20&offset=0
 ```
 
-`platform` 可选 `sandbox` 或 `shopify`，`status` 可选 `submitting`、`active`、`pausing`、`paused`、`resuming`、`reconciling` 或 `failed`；`total` 是过滤后的总数。非法平台、状态、空筛选值或越界分页返回 422。普通入口即使没有启用 Shopify 连接器，也可用 `platform=shopify` 查询重启前留下的历史 Shopify 执行；未启用连接器只会阻止新的 Shopify 动作，不影响只读历史查询。页面上的“全部平台”“模拟平台执行记录”“Shopify 执行记录”与状态筛选使用同一接口，“失败”“待对账”“已暂停”“可售”用于快捷定位；每页 20 条并显示过滤后的页码。
+`platform` 可选 `sandbox` 或 `shopify`，`status` 可选 `submitting`、`active`、`pausing`、`paused`、`resuming`、`reconciling` 或 `failed`；`total` 是过滤后的总数，`limit` 为 1 至 100，`offset` 为 0 至 10,000。非法平台、状态、空筛选值或越界分页返回 422。普通入口即使没有启用 Shopify 连接器，也可用 `platform=shopify` 查询重启前留下的历史 Shopify 执行；未启用连接器只会阻止新的 Shopify 动作，不影响只读历史查询。页面上的“全部平台”“模拟平台执行记录”“Shopify 执行记录”与状态筛选使用同一接口，“失败”“待对账”“已暂停”“可售”用于快捷定位；每页 20 条并显示过滤后的页码。
 
 页面会在提交前核对全部平台、全部状态的执行记录，核对尚未完成或失败时提交按钮保持锁定；这一步可能发出多次每页 100 条的只读查询，用于在分页和筛选之外仍能阻止重复创建平台任务。单份或批量操作成功后，页面会按当前筛选重新查询；若筛选不再匹配，刚操作的记录会从当前页移出。
 
