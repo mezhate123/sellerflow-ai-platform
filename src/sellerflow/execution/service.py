@@ -28,6 +28,11 @@ from sellerflow.execution.models import (
     InventoryBatchRequest,
     InventoryBatchResponse,
     InventoryBatchResult,
+    InventoryHealthIssue,
+    InventoryHealthItem,
+    InventoryHealthRecord,
+    InventoryHealthResponse,
+    InventoryHealthSummary,
     InventoryUpdateRequest,
     RetryExecutionRequest,
     SeasonalScheduleApplyRequest,
@@ -102,6 +107,103 @@ class PlatformExecutionService:
                 ),
             ]
         )
+
+    def get_inventory_health(
+        self,
+        *,
+        issue_filter: InventoryHealthIssue | None,
+        limit: int,
+        offset: int,
+    ) -> InventoryHealthResponse:
+        """按当前只读规则汇总库存健康, 再对全量问题清单筛选和分页."""
+        rule = self._rules.get_current_read_only()
+        # 规则表不存在或尚无版本时以产品默认基线展示, 不在只读查询中写入默认规则.
+        rule_enabled = rule.enabled if rule is not None else True
+        threshold = rule.threshold if rule is not None else 0
+        records = self._store.list_inventory_health_records()
+        issue_pairs = [
+            (record, self._inventory_health_issues(record, threshold)) for record in records
+        ]
+        summary = InventoryHealthSummary(
+            total_executions=len(records),
+            reported_inventory=sum(
+                1 for record in records if record.inventory_quantity is not None
+            ),
+            unreported_inventory=sum(1 for record in records if record.inventory_quantity is None),
+            zero_stock=sum(1 for record in records if record.inventory_quantity == 0),
+            active_stock_total=sum(
+                record.inventory_quantity or 0
+                for record in records
+                if record.status is ExecutionStatus.ACTIVE and record.inventory_quantity is not None
+            ),
+            at_or_below_threshold=sum(
+                1
+                for record in records
+                if record.inventory_quantity is not None and record.inventory_quantity <= threshold
+            ),
+            inventory_rule_paused=sum(
+                1
+                for record in records
+                if record.status is ExecutionStatus.PAUSED and record.paused_by_inventory
+            ),
+            manual_paused=sum(
+                1
+                for record in records
+                if record.status is ExecutionStatus.PAUSED and not record.paused_by_inventory
+            ),
+        )
+        filtered = [
+            (record, issues)
+            for record, issues in issue_pairs
+            if issue_filter is None or issue_filter in issues
+        ]
+        items = [
+            InventoryHealthItem(
+                id=record.id,
+                listing_task_id=record.listing_task_id,
+                listing_version=record.listing_version,
+                sku=record.sku,
+                platform=record.platform,
+                external_id=record.external_id,
+                status=record.status,
+                inventory_quantity=record.inventory_quantity,
+                paused_by_inventory=record.paused_by_inventory,
+                updated_at=record.updated_at,
+                issues=issues,
+            )
+            for record, issues in filtered[offset : offset + limit]
+        ]
+        return InventoryHealthResponse(
+            rule_enabled=rule_enabled,
+            threshold=threshold,
+            summary=summary,
+            items=items,
+            total=len(filtered),
+            limit=limit,
+            offset=offset,
+        )
+
+    @staticmethod
+    def _inventory_health_issues(
+        record: InventoryHealthRecord, threshold: int
+    ) -> list[InventoryHealthIssue]:
+        """按确定性顺序计算问题标签, 低库存判断不因规则停用而失效."""
+        issues: list[InventoryHealthIssue] = []
+        quantity = record.inventory_quantity
+        if quantity is None:
+            issues.append(InventoryHealthIssue.UNREPORTED_INVENTORY)
+        else:
+            if quantity == 0:
+                issues.append(InventoryHealthIssue.ZERO_STOCK)
+            if quantity <= threshold:
+                issues.append(InventoryHealthIssue.LOW_STOCK)
+        if record.status is ExecutionStatus.PAUSED:
+            issues.append(
+                InventoryHealthIssue.INVENTORY_RULE_PAUSED
+                if record.paused_by_inventory
+                else InventoryHealthIssue.MANUAL_PAUSED
+            )
+        return issues
 
     async def update_inventory(
         self, execution_id: str, request: InventoryUpdateRequest

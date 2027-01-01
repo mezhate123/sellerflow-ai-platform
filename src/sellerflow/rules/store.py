@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sellerflow.database import DatabaseTarget, database_connection
+from sellerflow.database import DatabaseTarget, database_connection, is_postgres_target
 from sellerflow.rules.errors import (
     RuleIdempotencyConflictError,
     RuleNotFoundError,
@@ -99,6 +99,29 @@ class InventoryRuleStore:
         with self._connection() as connection:
             row = self._current_row(connection)
         return self._build(row)
+
+    def get_current_read_only(self) -> InventoryRuleConfig | None:
+        """只读查询当前规则; 表不存在或尚无版本时返回 None 且绝不写入默认版本."""
+        with database_connection(self._database_target, read_only=True) as connection:
+            if is_postgres_target(self._database_target):
+                exists = connection.execute(
+                    "SELECT to_regclass('public.inventory_rule_versions') AS table_name"
+                ).fetchone()
+                if exists is None or exists["table_name"] is None:
+                    return None
+            else:
+                exists = connection.execute(
+                    "SELECT 1 AS found FROM sqlite_master "
+                    "WHERE type = 'table' AND name = 'inventory_rule_versions'"
+                ).fetchone()
+                if exists is None:
+                    return None
+            row = connection.execute(
+                "SELECT * FROM inventory_rule_versions WHERE rule_key = ? "
+                "ORDER BY version DESC LIMIT 1",
+                (INVENTORY_RULE_KEY,),
+            ).fetchone()
+        return self._build(row) if row is not None else None
 
     def get_history(self) -> InventoryRuleHistory:
         """返回当前版本及不可变历史, 最新版本在前."""

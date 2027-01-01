@@ -1,22 +1,37 @@
-// 库存中心测试: 用模拟执行记录验证汇总口径、暂停来源、筛选、分页和失败恢复.
+// 库存中心测试: 验证服务端只读健康视图的摘要、问题筛选、分页和错误恢复.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ExecutionDetail, ExecutionListResponse } from "../types";
+import type {
+  InventoryHealthItem,
+  InventoryHealthResponse,
+  InventoryHealthSummary,
+} from "../types";
 
 const apiMocks = vi.hoisted(() => ({
-  listExecutions: vi.fn(),
+  getInventoryHealth: vi.fn(),
 }));
 
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
-  return { ...actual, listExecutions: apiMocks.listExecutions };
+  return { ...actual, getInventoryHealth: apiMocks.getInventoryHealth };
 });
 
 import InventoryCenter from "../components/InventoryCenter";
 
-/** 构造一条字段完整的 sandbox 执行记录, 单个测试只覆盖与场景有关的字段. */
-function makeExecution(overrides: Partial<ExecutionDetail> = {}): ExecutionDetail {
+const EMPTY_SUMMARY: InventoryHealthSummary = {
+  total_executions: 0,
+  reported_inventory: 0,
+  unreported_inventory: 0,
+  zero_stock: 0,
+  active_stock_total: 0,
+  at_or_below_threshold: 0,
+  inventory_rule_paused: 0,
+  manual_paused: 0,
+};
+
+/** 构造一条库存健康记录, 单个测试只覆盖与场景有关的字段. */
+function makeItem(overrides: Partial<InventoryHealthItem> = {}): InventoryHealthItem {
   return {
     id: "execution-1",
     listing_task_id: "12345678-abcd-ef00-1234-567890abcdef",
@@ -25,21 +40,31 @@ function makeExecution(overrides: Partial<ExecutionDetail> = {}): ExecutionDetai
     platform: "sandbox",
     external_id: "sandbox-SKU-001-1",
     status: "active",
-    actor: "运营",
-    last_error: null,
-    inventory_quantity: null,
+    inventory_quantity: 12,
     paused_by_inventory: false,
-    created_at: "2026-12-30T08:00:00+00:00",
     updated_at: "2026-12-30T09:00:00+00:00",
-    actions: [],
-    events: [],
+    issues: [],
     ...overrides,
   };
 }
 
-/** 按后端分页结构包装当前页记录, 便于验证页面是否按总数继续加载. */
-function page(items: ExecutionDetail[], total = items.length, offset = 0): ExecutionListResponse {
-  return { items, total, limit: 100, offset };
+/** 构造后端库存健康响应, 允许各测试覆盖摘要或分页字段. */
+function makeHealth(
+  overrides: Omit<Partial<InventoryHealthResponse>, "summary"> & {
+    summary?: Partial<InventoryHealthSummary>;
+  } = {},
+): InventoryHealthResponse {
+  const { summary, ...responseOverrides } = overrides;
+  return {
+    rule_enabled: true,
+    threshold: 5,
+    summary: { ...EMPTY_SUMMARY, ...summary },
+    items: [],
+    total: 0,
+    limit: 20,
+    offset: 0,
+    ...responseOverrides,
+  };
 }
 
 /** 读取指标卡上的真实数值, 避免页面中相同数字导致测试误匹配. */
@@ -49,7 +74,7 @@ function metricValue(label: string): string | null | undefined {
 }
 
 beforeEach(() => {
-  apiMocks.listExecutions.mockResolvedValue(page([]));
+  apiMocks.getInventoryHealth.mockResolvedValue(makeHealth());
 });
 
 afterEach(() => {
@@ -57,104 +82,124 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("sandbox 库存中心", () => {
-  it("按当前状态统计库存和暂停来源, 不把已恢复商品的旧标记算作自动暂停", async () => {
-    const executions = [
-      makeExecution({ id: "active-reported", sku: "SKU-ACTIVE", inventory_quantity: 12 }),
-      makeExecution({
-        id: "active-stale",
-        sku: "SKU-STALE",
-        inventory_quantity: 5,
-        paused_by_inventory: true,
-      }),
-      makeExecution({ id: "unreported", sku: "SKU-UNREPORTED" }),
-      makeExecution({
-        id: "auto-paused",
-        sku: "SKU-AUTO",
-        status: "paused",
-        inventory_quantity: 0,
-        paused_by_inventory: true,
-      }),
-      makeExecution({
-        id: "manual-paused",
-        sku: "SKU-MANUAL",
-        status: "paused",
-        inventory_quantity: 25,
-      }),
-    ];
-    apiMocks.listExecutions.mockResolvedValue(page(executions));
+describe("sandbox 库存健康视图", () => {
+  it("展示规则基线、全量摘要和同一商品叠加的问题标签", async () => {
+    const health = makeHealth({
+      rule_enabled: false,
+      threshold: 7,
+      summary: {
+        total_executions: 3,
+        reported_inventory: 2,
+        unreported_inventory: 1,
+        zero_stock: 1,
+        active_stock_total: 18,
+        at_or_below_threshold: 2,
+        inventory_rule_paused: 1,
+        manual_paused: 1,
+      },
+      items: [
+        makeItem({
+          sku: "SKU-LOW-ZERO",
+          status: "paused",
+          inventory_quantity: 0,
+          paused_by_inventory: true,
+          issues: ["zero_stock", "low_stock", "inventory_rule_paused"],
+        }),
+      ],
+      total: 1,
+    });
+    apiMocks.getInventoryHealth.mockResolvedValue(health);
 
     render(<InventoryCenter onOpenExecutions={vi.fn()} />);
 
-    expect(await screen.findByText("SKU-STALE")).toBeInTheDocument();
-    expect(metricValue("已上报库存记录")).toBe("4");
-    expect(metricValue("可售库存合计")).toBe("17");
+    const ruleState = await screen.findByLabelText("库存规则状态");
+    expect(within(ruleState).getByText("已停用")).toBeInTheDocument();
+    expect(within(ruleState).getByText("7")).toBeInTheDocument();
+    expect(metricValue("执行任务")).toBe("3");
+    expect(metricValue("可售库存合计")).toBe("18");
     expect(metricValue("零库存记录")).toBe("1");
+    expect(metricValue("达到或低于阈值")).toBe("2");
     expect(metricValue("库存规则暂停")).toBe("1");
     expect(metricValue("人工暂停")).toBe("1");
 
-    const staleRow = screen.getByText("SKU-STALE").closest("tr");
-    expect(staleRow).not.toBeNull();
-    expect(within(staleRow as HTMLTableRowElement).getByText("非暂停")).toBeInTheDocument();
-    expect(within(staleRow as HTMLTableRowElement).queryByText("库存规则暂停")).toBeNull();
-
-    const autoPausedRow = screen.getByText("SKU-AUTO").closest("tr");
-    expect(autoPausedRow).not.toBeNull();
+    const row = (await screen.findByText("SKU-LOW-ZERO")).closest("tr");
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLTableRowElement).getByText("零库存")).toBeInTheDocument();
+    expect(within(row as HTMLTableRowElement).getByText("低库存")).toBeInTheDocument();
     expect(
-      within(autoPausedRow as HTMLTableRowElement).getByText("库存规则暂停"),
-    ).toBeInTheDocument();
+      within(row as HTMLTableRowElement).getAllByText("库存规则暂停"),
+    ).toHaveLength(2);
   });
 
-  it("按可售、已暂停和未上报筛选清单", async () => {
-    const executions = [
-      makeExecution({ id: "active", sku: "SKU-ACTIVE", inventory_quantity: 8 }),
-      makeExecution({
-        id: "paused",
-        sku: "SKU-PAUSED",
-        status: "paused",
-        inventory_quantity: 0,
-        paused_by_inventory: true,
-      }),
-      makeExecution({ id: "unreported", sku: "SKU-UNREPORTED" }),
+  it("五种问题标签都作为服务端筛选参数发送, 并回到第一页", async () => {
+    apiMocks.getInventoryHealth.mockResolvedValue(makeHealth({ items: [makeItem()], total: 1 }));
+    render(<InventoryCenter onOpenExecutions={vi.fn()} />);
+    await screen.findByText("SKU-001");
+
+    const filters: Array<[string, string]> = [
+      ["零库存", "zero_stock"],
+      ["低库存", "low_stock"],
+      ["未上报", "unreported_inventory"],
+      ["规则暂停", "inventory_rule_paused"],
+      ["人工暂停", "manual_paused"],
     ];
-    apiMocks.listExecutions.mockResolvedValue(page(executions));
-    render(<InventoryCenter onOpenExecutions={vi.fn()} />);
-    await screen.findByText("SKU-ACTIVE");
+    for (const [label, issueFilter] of filters) {
+      fireEvent.click(screen.getByRole("tab", { name: label }));
+      await waitFor(() => {
+        expect(apiMocks.getInventoryHealth).toHaveBeenLastCalledWith({
+          issue_filter: issueFilter,
+          limit: 20,
+          offset: 0,
+        });
+      });
+    }
 
-    fireEvent.click(screen.getByRole("tab", { name: "未上报" }));
-    expect(screen.getByText("SKU-UNREPORTED")).toBeInTheDocument();
-    expect(screen.queryByText("SKU-ACTIVE")).toBeNull();
-
-    fireEvent.click(screen.getByRole("tab", { name: "已暂停" }));
-    expect(screen.getByText("SKU-PAUSED")).toBeInTheDocument();
-    expect(screen.queryByText("SKU-UNREPORTED")).toBeNull();
-
-    fireEvent.click(screen.getByRole("tab", { name: "可售" }));
-    expect(screen.getByText("SKU-ACTIVE")).toBeInTheDocument();
-    expect(screen.queryByText("SKU-PAUSED")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "全部" }));
+    await waitFor(() => {
+      expect(apiMocks.getInventoryHealth).toHaveBeenLastCalledWith({ limit: 20, offset: 0 });
+    });
+    expect(apiMocks.getInventoryHealth).toHaveBeenCalledTimes(7);
   });
 
-  it("总数超过一页时继续读取下一页, 不遗漏后续库存记录", async () => {
-    const firstPage = Array.from({ length: 100 }, (_, index) =>
-      makeExecution({ id: `exec-${index}`, sku: `SKU-${String(index).padStart(3, "0")}` }),
+  it("通过服务端分页读取下一页, 并可返回上一页", async () => {
+    const firstPage = makeHealth({
+      summary: { total_executions: 21 },
+      items: [makeItem({ id: "execution-1", sku: "SKU-FIRST" })],
+      total: 21,
+    });
+    const secondPage = makeHealth({
+      summary: { total_executions: 21 },
+      items: [makeItem({ id: "execution-21", sku: "SKU-LAST" })],
+      total: 21,
+      offset: 20,
+    });
+    apiMocks.getInventoryHealth.mockImplementation(
+      async (query: { limit?: number; offset?: number }) =>
+        (query.offset ?? 0) === 0 ? firstPage : secondPage,
     );
-    const lastItem = makeExecution({ id: "exec-100", sku: "SKU-LAST" });
-    apiMocks.listExecutions
-      .mockResolvedValueOnce(page(firstPage, 101))
-      .mockResolvedValueOnce(page([lastItem], 101, 100));
-
     render(<InventoryCenter onOpenExecutions={vi.fn()} />);
+    await screen.findByText("SKU-FIRST");
 
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     expect(await screen.findByText("SKU-LAST")).toBeInTheDocument();
-    expect(apiMocks.listExecutions).toHaveBeenNthCalledWith(1, 100, 0);
-    expect(apiMocks.listExecutions).toHaveBeenNthCalledWith(2, 100, 100);
-    expect(metricValue("已上报库存记录")).toBe("0");
+    expect(apiMocks.getInventoryHealth).toHaveBeenNthCalledWith(2, { limit: 20, offset: 20 });
+    expect(screen.getByText("第 21-21 条，共 21 条")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+    expect(await screen.findByText("SKU-FIRST")).toBeInTheDocument();
+    expect(apiMocks.getInventoryHealth).toHaveBeenNthCalledWith(3, { limit: 20, offset: 0 });
   });
 
   it("接口失败时显示中文错误, 刷新成功后恢复库存清单", async () => {
-    apiMocks.listExecutions
+    apiMocks.getInventoryHealth
       .mockRejectedValueOnce(new Error("库存服务暂不可用"))
-      .mockResolvedValueOnce(page([makeExecution({ sku: "SKU-RECOVERED", inventory_quantity: 3 })]));
+      .mockResolvedValueOnce(
+        makeHealth({
+          summary: { total_executions: 1, reported_inventory: 1 },
+          items: [makeItem({ sku: "SKU-RECOVERED", inventory_quantity: 3 })],
+          total: 1,
+        }),
+      );
     render(<InventoryCenter onOpenExecutions={vi.fn()} />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("库存服务暂不可用");
@@ -165,12 +210,31 @@ describe("sandbox 库存中心", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("没有执行记录时说明下一步, 并可前往执行中心", async () => {
+  it("空数据库说明下一步, 并可前往执行中心", async () => {
     const onOpenExecutions = vi.fn();
     render(<InventoryCenter onOpenExecutions={onOpenExecutions} />);
 
     expect(await screen.findByText("还没有库存演练数据")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "去执行中心演练库存规则" }));
     expect(onOpenExecutions).toHaveBeenCalledOnce();
+  });
+
+  it("数据库非空但当前筛选没有记录时只显示空筛选提示", async () => {
+    apiMocks.getInventoryHealth.mockImplementation(
+      async (query: { issue_filter?: string }) =>
+        query.issue_filter
+          ? makeHealth({ summary: { total_executions: 3 } })
+          : makeHealth({
+              summary: { total_executions: 3 },
+              items: [makeItem({ sku: "SKU-HEALTHY" })],
+              total: 1,
+            }),
+    );
+    render(<InventoryCenter onOpenExecutions={vi.fn()} />);
+    await screen.findByText("SKU-HEALTHY");
+
+    fireEvent.click(screen.getByRole("tab", { name: "零库存" }));
+    expect(await screen.findByText("当前筛选条件下没有待办记录")).toBeInTheDocument();
+    expect(screen.queryByText("还没有库存演练数据")).toBeNull();
   });
 });
