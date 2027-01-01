@@ -126,6 +126,36 @@ WHERE e.event_type != 'inventory_reported'
 UNION ALL
 
 SELECT
+    'review' AS domain,
+    -- SLA 通知使用独立高位区间, 避开审核事件正数 ID 与规则反馈负数 ID 的冲突.
+    1000000000000 + n.id AS source_id,
+    'review_sla_notified' AS event_type,
+    n.created_by AS actor,
+    n.triggered_at AS occurred_at,
+    'listing_task' AS resource_type,
+    n.task_id AS resource_id,
+    n.task_id AS listing_task_id,
+    '审核 SLA 站内提醒' AS resource_name,
+    t.sku AS sku,
+    NULL AS external_id,
+    CAST(NULL AS INTEGER) AS version,
+    CAST(NULL AS INTEGER) AS quantity,
+    CAST(NULL AS INTEGER) AS threshold,
+    CAST(NULL AS INTEGER) AS rule_enabled,
+    CASE n.notification_type
+        WHEN 'upcoming' THEN '发送审核即将到期提醒'
+        WHEN 'overdue' THEN '发送审核逾期提醒'
+        WHEN 'escalated' THEN '发送审核逾期升级提醒'
+        ELSE '发送审核 SLA 提醒'
+    END AS summary,
+    n.message AS raw_detail,
+    n.message || ' ' || n.notification_type AS search_text
+FROM review_sla_notifications n
+JOIN listing_tasks t ON t.id = n.task_id
+
+UNION ALL
+
+SELECT
     'inventory' AS domain,
     i.id AS source_id,
     'inventory_reported' AS event_type,
@@ -306,8 +336,11 @@ class AuditStore:
         domain = AuditDomain(str(row["domain"]))
         event_type = str(row["event_type"])
         raw_detail = str(row["raw_detail"]) if row["raw_detail"] is not None else None
-        # 规则反馈处置的 raw_detail 是处置理由原文; 其余审核事件才需要解析 JSON.
-        if domain is AuditDomain.REVIEW and event_type != "rule_feedback_triaged":
+        # 规则反馈处置和 SLA 通知的 raw_detail 是固定模板文本; 其余审核事件才解析 JSON.
+        if domain is AuditDomain.REVIEW and event_type not in {
+            "rule_feedback_triaged",
+            "review_sla_notified",
+        }:
             detail = AuditStore._review_detail(event_type, raw_detail)
         else:
             detail = raw_detail
