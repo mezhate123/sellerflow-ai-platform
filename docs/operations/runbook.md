@@ -291,9 +291,9 @@ GET /api/v1/executions?platform=shopify&status=reconciling&limit=20&offset=0
 uv run --frozen uvicorn sellerflow.main:create_shopify_simulator_app --factory --reload
 ```
 
-该入口不读取进程环境或 `.env` 中的 `SHOPIFY_*`，也不需要真实店铺、访问令牌、Client ID 或 Client Secret；它仍使用真实 `ShopifyPlatformAdapter` 生成 Admin GraphQL 请求，但传输层只访问当前进程内存，不打开真实网络连接。启动后 `GET /api/v1/executions/platforms` 应返回 `shopify: true`；刷新平台执行中心后，可选择“Shopify 开发测试店”提交已批准草稿，并继续执行暂停、恢复、幂等重放和读回对账。该页签只是复用既有平台标识，在本入口下操作的是本地协议模拟器。
+该入口不读取进程环境或 `.env` 中的 `SHOPIFY_*`，也不需要真实店铺、访问令牌、Client ID 或 Client Secret；它仍使用真实 `ShopifyPlatformAdapter` 生成 Admin GraphQL 请求，但传输层只访问当前进程内存，不打开真实网络连接。启动后 `GET /api/v1/executions/platforms` 应返回 `shopify: true`；刷新平台执行中心后，可选择“Shopify 开发测试店”提交已批准草稿，并继续执行暂停、恢复、幂等重放和读回对账。该页签只是复用既有平台标识，在本入口下操作的是本地协议模拟器。入口默认开启认证，新数据库首次启动前需按 README 创建本地账号，例如执行 `uv run python -m sellerflow.auth.cli create-user --username simulator-admin --display-name "模拟管理员" --role admin`，密码由隐藏输入读取。
 
-模拟器只保留商品编号、确定性 handle 和状态，不保存草稿正文、商品原文、审核意见、反馈理由、Cookie 或 Authorization；默认不记录请求。内存商品会在后端重启后清空，此时数据库中的执行记录仍在，对账会按平台不存在处理。响应丢失和顶层 GraphQL 错误只能通过测试中的 Python 模拟器实例注入，不提供 HTTP 故障控制入口。新生成审核草稿仍沿用普通 DeepSeek 配置；没有模型凭据时，可复用数据库中已有的已批准任务验证 Shopify 执行链路。
+模拟器只保留商品编号、确定性 handle 和状态，不保存草稿正文、商品原文、审核意见、反馈理由、Cookie 或 Authorization；默认不记录请求。内存商品会在后端重启后清空，此时数据库中的执行记录仍在，对账会按平台不存在处理。响应丢失和顶层 GraphQL 错误只能通过测试中的 Python 模拟器实例注入，不提供 HTTP 故障控制入口。本地入口同时装配 `LocalListingGenerator`，只从受支持的结构化商品字段组装英文审核骨架和可核对依据，不调用 DeepSeek、不读取模型或 Shopify 凭据，也不代表真实模型质量；新建草稿仍须人工审核批准后才能提交模拟器。普通入口和真实开发测试店入口仍按原方式读取 DeepSeek 配置。
 
 该入口不是真实 Shopify 测试店联调，也不证明第三方授权、实际限流或生产能力；不要为了本地演练创建真实店铺或填写真实 Shopify 凭据。
 

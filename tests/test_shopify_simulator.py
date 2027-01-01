@@ -31,7 +31,7 @@ from sellerflow.listing.models import (
     ListingFact,
     ProductSource,
 )
-from sellerflow.listing.provider import DeepSeekListingGenerator, ListingGenerator
+from sellerflow.listing.provider import LOCAL_MODEL_NAME
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.main import create_app
 
@@ -46,6 +46,7 @@ ENV_SHOP_SENTINEL = "https://real-shop.invalid.example"
 ENV_TOKEN_SENTINEL = "shpat_real_env_sentinel_9f3a"
 ENV_CLIENT_ID_SENTINEL = "env-client-id-sentinel-9f3a"
 ENV_CLIENT_SECRET_SENTINEL = "env-client-secret-sentinel-9f3a"
+ENV_DEEPSEEK_SENTINEL = "env-deepseek-sentinel-9f3a"
 PASSWORD = "correct-horse-battery"
 
 SOURCE: dict[str, Any] = {
@@ -202,6 +203,8 @@ def _assert_no_sensitive_text(text: str) -> None:
         SENSITIVE_DB_URL,
         SENSITIVE_COOKIE,
         SENSITIVE_AUTH,
+        ENV_DEEPSEEK_SENTINEL,
+        PASSWORD,
         ALLOWED_DRAFT_ONLY,
         SOURCE_TEXT_SNIPPET,
         "source_fields",
@@ -246,38 +249,29 @@ async def test_shopify_simulator_app_factory_ignores_real_shopify_environment(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """显式模拟入口不读取 SHOPIFY_* 配置, 可在认证下完成真实协议链路."""
+    """显式模拟入口不读取模型或店铺凭据, 可在认证下跑通完整本地闭环."""
     database = tmp_path / "simulator-factory.db"
-    setup_app = build_app(tmp_path, database=database)
-    task_id, _ = await approved_task(setup_app)
-
     auth = AuthStore(database)
-    auth.create_user("simulator-operator", "模拟运营", PASSWORD, Role.OPERATOR)
+    auth.ensure_schema()
+    auth.create_user("simulator-admin", "模拟管理员", PASSWORD, Role.ADMIN)
 
     monkeypatch.setenv("SHOPIFY_SHOP", ENV_SHOP_SENTINEL)
     monkeypatch.setenv("SHOPIFY_ADMIN_ACCESS_TOKEN", ENV_TOKEN_SENTINEL)
     monkeypatch.setenv("SHOPIFY_CLIENT_ID", ENV_CLIENT_ID_SENTINEL)
     monkeypatch.setenv("SHOPIFY_CLIENT_SECRET", ENV_CLIENT_SECRET_SENTINEL)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", ENV_DEEPSEEK_SENTINEL)
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://deepseek.invalid.example")
+    monkeypatch.setenv("SELLERFLOW_DATABASE_URL", SENSITIVE_DB_URL)
 
-    def fake_tasks(cls: type[ReviewTaskStore]) -> ReviewTaskStore:
-        """把显式模拟入口的任务存储指向临时 SQLite."""
-        del cls
-        return ReviewTaskStore(database)
-
-    def fake_generator(cls: type[DeepSeekListingGenerator]) -> ListingGenerator:
-        """把显式模拟入口的模型替换为固定草稿生成器."""
-        del cls
-        return FakeGenerator()
-
-    monkeypatch.setattr(ReviewTaskStore, "from_environment", classmethod(fake_tasks))
-    monkeypatch.setattr(
-        DeepSeekListingGenerator,
-        "from_environment",
-        classmethod(fake_generator),
+    simulator = ShopifySimulator(record_requests=True)
+    simulator.drop_next_create_response = True
+    app = main_module.create_shopify_simulator_app(
+        task_store=ReviewTaskStore(database),
+        auth_enabled=True,
+        simulator=simulator,
     )
-
-    app = main_module.create_shopify_simulator_app()
-    client, csrf = await login_client(app, "simulator-operator")
+    client, csrf = await login_client(app, "simulator-admin")
+    write_headers = {"X-CSRF-Token": csrf}
     try:
         capabilities = await client.get("/api/v1/executions/platforms")
         assert capabilities.status_code == 200
@@ -287,6 +281,38 @@ async def test_shopify_simulator_app_factory_ignores_real_shopify_environment(
                 {"platform": "shopify", "available": True},
             ]
         }
+
+        created = await client.post(
+            "/api/v1/listing-drafts",
+            json=SOURCE,
+            headers=write_headers,
+        )
+        assert created.status_code == 200
+        created_payload = cast(dict[str, Any], created.json())
+        assert created_payload["generator_model"] == LOCAL_MODEL_NAME
+        assert created_payload["status"] == "needs_review"
+        task_id = str(created_payload["id"])
+        facts = {
+            str(item["field"]): str(item["value"])
+            for item in cast(list[dict[str, Any]], created_payload["facts"])
+        }
+        assert facts == {
+            "product_name": SOURCE["product_name"],
+            "brand": "ExampleBrand",
+            "material": "304 stainless steel",
+        }
+        approved = await client.post(
+            f"/api/v1/listing-drafts/{task_id}/review",
+            json={
+                "action": "approve",
+                "reviewer_name": "伪造审核人",
+                "comment": "本地确定性草稿已人工核对",
+            },
+            headers=write_headers,
+        )
+        assert approved.status_code == 200
+        assert approved.json()["status"] == "approved"
+
         submitted = await client.post(
             "/api/v1/executions/listings",
             json={
@@ -295,28 +321,92 @@ async def test_shopify_simulator_app_factory_ignores_real_shopify_environment(
                 "idempotency_key": "simulator-factory-submit",
                 "actor": "伪造运营",
             },
-            headers={"X-CSRF-Token": csrf},
+            headers=write_headers,
         )
         assert submitted.status_code == 200
         execution = cast(dict[str, Any], submitted.json())
         assert execution["platform"] == "shopify"
-        assert execution["status"] == "active"
-        assert execution["external_id"] == "gid://shopify/Product/1001"
-        assert execution["actor"] == "模拟运营 (simulator-operator)"
+        assert execution["status"] == "reconciling"
+        assert execution["external_id"] is None
+        assert execution["actor"] == "模拟管理员 (simulator-admin)"
+        execution_id = str(execution["id"])
+        assert len(simulator.products) == 1
+
+        reconciled = await client.post(
+            f"/api/v1/executions/{execution_id}/reconcile",
+            json={"idempotency_key": "simulator-factory-reconcile", "actor": "伪造主管"},
+            headers=write_headers,
+        )
+        paused = await client.post(
+            f"/api/v1/executions/{execution_id}/pause",
+            json={"idempotency_key": "simulator-factory-pause", "actor": "伪造运营"},
+            headers=write_headers,
+        )
+        resumed = await client.post(
+            f"/api/v1/executions/{execution_id}/resume",
+            json={"idempotency_key": "simulator-factory-resume", "actor": "伪造运营"},
+            headers=write_headers,
+        )
+
+        assert reconciled.status_code == 200
+        assert reconciled.json()["status"] == "active"
+        assert reconciled.json()["external_id"] == "gid://shopify/Product/1001"
+        assert paused.status_code == 200
+        assert paused.json()["status"] == "paused"
+        assert resumed.status_code == 200
+        assert resumed.json()["status"] == "active"
+        assert simulator.products["gid://shopify/Product/1001"]["status"] == "ACTIVE"
+
+        audit = await client.get(
+            "/api/v1/audit-events",
+            params={"domain": "execution", "limit": 100},
+        )
+        exported = await client.get(
+            "/api/v1/audit-events/export",
+            params={"domain": "execution"},
+        )
+        assert audit.status_code == 200
+        assert exported.status_code == 200
+        assert exported.content.startswith(b"\xef\xbb\xbf")
+        audit_payload = cast(dict[str, Any], audit.json())
+        csv_text = exported.content.decode("utf-8-sig")
+
         serialized = json.dumps(
-            {"capabilities": capabilities.json(), "execution": execution},
+            {
+                "capabilities": capabilities.json(),
+                "submitted": submitted.json(),
+                "reconciled": reconciled.json(),
+                "paused": paused.json(),
+                "resumed": resumed.json(),
+                "audit": audit_payload,
+            },
             ensure_ascii=False,
         )
+        _assert_no_sensitive_text(serialized)
+        _assert_no_sensitive_text(csv_text)
         for secret in (
             ENV_SHOP_SENTINEL,
             ENV_TOKEN_SENTINEL,
             ENV_CLIENT_ID_SENTINEL,
             ENV_CLIENT_SECRET_SENTINEL,
+            ENV_DEEPSEEK_SENTINEL,
             SIMULATOR_ACCESS_TOKEN,
             SIMULATOR_SHOP_DOMAIN,
             SIMULATOR_GRAPHQL_URL,
         ):
             assert secret not in serialized
+            assert secret not in csv_text
+        for outbound in simulator.graphql_requests:
+            outbound_text = outbound.content.decode("utf-8")
+            for secret in (
+                SENSITIVE_SOURCE,
+                SENSITIVE_DB_URL,
+                ENV_DEEPSEEK_SENTINEL,
+                ENV_SHOP_SENTINEL,
+                ENV_TOKEN_SENTINEL,
+                SIMULATOR_ACCESS_TOKEN,
+            ):
+                assert secret not in outbound_text
     finally:
         await client.aclose()
 

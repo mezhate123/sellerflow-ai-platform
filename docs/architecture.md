@@ -54,7 +54,7 @@ flowchart LR
 | `api/listing_drafts.py` | 提供草稿生成、任务查询、人工修改、审核结论、问题处理和试用反馈等 HTTP 入口，并把业务异常映射为 404/409/422/502/503 |
 | `listing/models.py` | 定义商品输入、事实、依据引用、草稿、检查结果和生成响应模型 |
 | `listing/prompts.py` | 构造发给模型的系统提示与商品数据，要求只提取原文事实、输出固定 JSON 并避免无依据宣传 |
-| `listing/provider.py` | 封装 DeepSeek `/chat/completions` 调用、JSON 模式、响应解析和模型错误转换 |
+| `listing/provider.py` | 封装 DeepSeek `/chat/completions` 调用、JSON 模式、响应解析和模型错误转换；另提供不读凭据、不访问网络的 `LocalListingGenerator` 供本地协议模拟闭环使用 |
 | `listing/review.py` | 核对 evidence 是否存在于原文、文案是否只引用已提取事实，并执行缺失字段和风险表达规则 |
 | `listing/service.py` | 串联模型生成、原文依据核对和确定性检查，模型结果不能绕过本地校验 |
 | `listing/task_models.py` | 定义审核任务状态、优先级、计划更新请求、人工修改请求、审核请求、摘要、详情和操作事件模型 |
@@ -271,7 +271,7 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 
 ### 6.15 Shopify 协议入口：本地模拟与开发测试店
 
-普通入口 `sellerflow.main:app` 不读取任何 `SHOPIFY_*` 配置，只装配 `sandbox`。需要无真实店铺凭据地演练 Shopify 执行闭环时，通过 `sellerflow.main:create_shopify_simulator_app()` 显式启动本地协议模拟器：它使用完全合成的店铺、占位令牌和固定 Admin GraphQL `2026-10` 端点，不读取进程环境中的 `SHOPIFY_*`，并把真实 `ShopifyPlatformAdapter` 的传输层替换为进程内存模拟器。需要受控真实联调时，才通过 `create_shopify_dev_app()` 启动开发入口；配置缺失、域名非法或同时提供直连令牌与 Client Credentials 凭据时在应用创建阶段失败。请求 `platform=shopify` 但进程未装配任一适配器时返回固定 503，且在写入本地执行意图前终止，不留下虚假执行任务。
+普通入口 `sellerflow.main:app` 不读取任何 `SHOPIFY_*` 配置，只装配 `sandbox`。需要无真实店铺凭据地演练 Shopify 执行闭环时，通过 `sellerflow.main:create_shopify_simulator_app()` 显式启动本地协议模拟器：它使用完全合成的店铺、占位令牌和固定 Admin GraphQL `2026-10` 端点，不读取进程环境中的 `SHOPIFY_*`，并把真实 `ShopifyPlatformAdapter` 的传输层替换为进程内存模拟器；同时注入不读取模型配置、不访问网络的 `LocalListingGenerator`，从受支持的结构化商品字段构造英文审核骨架和可逐字核对的依据，使用户无需 DeepSeek 凭据也能跑通任务创建、人工批准、提交、暂停、恢复和对账。该生成器不代表真实模型质量，草稿仍必须通过统一依据核验和人工审核门禁。需要受控真实联调时，才通过 `create_shopify_dev_app()` 启动开发入口；配置缺失、域名非法或同时提供直连令牌与 Client Credentials 凭据时在应用创建阶段失败。请求 `platform=shopify` 但进程未装配任一适配器时返回固定 503，且在写入本地执行意图前终止，不留下虚假执行任务。
 
 `GET /api/v1/executions/platforms` 需要 `execution:read` 权限，只返回 `sandbox` 与 `shopify` 的平台标识和 `available` 布尔值：`sandbox` 始终可用，`shopify` 仅在当前进程显式注入适配器时为 `true`。响应不包含店铺域名、令牌、Client Secret、URL、适配器类型或配置细节。前端单份提交默认选择 `sandbox`，仅把能力接口报告为可用的平台列为可选；普通入口中的 Shopify 选项显示“未启用”并禁用，页面不提供任何凭据配置输入。单份提交的幂等键按“平台 + 草稿”隔离，切换平台不会复用另一平台的键；同一平台网络失败后继续重试则保留原键。批量提交面板仍固定为 sandbox。
 
@@ -287,7 +287,7 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 
 第三方错误正文不会进入异常详情、响应或审计；审计只记录固定业务文案和确认后的外部编号。由于尚未使用合法授权的真实 Shopify 测试店完成网络联调，该连接器只通过 `httpx.MockTransport` 验证协议、失败分类、脱敏和对账，不代表生产能力。
 
-本地协议模拟器只实现平台执行当前使用的四个 GraphQL 操作：`productCreate`、`productUpdate`、`productByIdentifier` 和 `SellerFlowProductById`。它只保存商品编号、确定性 handle 和状态，不保存标题、描述、metafield 正文或请求头；默认也不保留请求对象。响应丢失与顶层 GraphQL 错误只能由 Python 对象显式注入，不暴露 HTTP 控制接口，用于验证未知结果进入 `reconciling` 后按 handle 或外部编号读回对账、且不重复发送写命令。模拟店铺仅存在于当前进程内存，重启即清空；合成令牌和域名不会出现在接口响应、CSV、审计或日志中。模拟器证明协议、状态机、幂等、对账和脱敏，不代表真实 Shopify 授权、限流或网络联调；生成新审核草稿仍复用普通模型配置。
+本地协议模拟器只实现平台执行当前使用的四个 GraphQL 操作：`productCreate`、`productUpdate`、`productByIdentifier` 和 `SellerFlowProductById`。它只保存商品编号、确定性 handle 和状态，不保存标题、描述、metafield 正文或请求头；默认也不保留请求对象。响应丢失与顶层 GraphQL 错误只能由 Python 对象显式注入，不暴露 HTTP 控制接口，用于验证未知结果进入 `reconciling` 后按 handle 或外部编号读回对账、且不重复发送写命令。模拟店铺仅存在于当前进程内存，重启即清空；合成令牌和域名不会出现在接口响应、CSV、审计或日志中。模拟器证明协议、状态机、幂等、对账和脱敏，不代表真实 Shopify 授权、限流或网络联调；只有本地模拟入口注入 `LocalListingGenerator`，普通入口与真实开发测试店入口仍使用 DeepSeek 模型配置。
 
 ### 6.16 库存源同步运行闭环
 

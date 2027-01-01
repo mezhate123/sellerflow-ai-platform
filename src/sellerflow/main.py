@@ -22,11 +22,19 @@ from sellerflow.auth.store import AuthStore
 from sellerflow.database import database_readiness_error
 from sellerflow.execution.sandbox import PlatformAdapter, SandboxPlatformAdapter
 from sellerflow.execution.service import PlatformExecutionService
+from sellerflow.execution.shopify_simulator import (
+    ShopifySimulator,
+    create_shopify_simulator_adapter,
+)
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.inventory_sync.service import InventorySyncService
 from sellerflow.inventory_sync.source import InventorySourceAdapter
 from sellerflow.inventory_sync.store import InventorySyncStore
-from sellerflow.listing.provider import DeepSeekListingGenerator, ListingGenerator
+from sellerflow.listing.provider import (
+    DeepSeekListingGenerator,
+    ListingGenerator,
+    LocalListingGenerator,
+)
 from sellerflow.listing.review_sla_store import ReviewSlaStore
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.observability import (
@@ -134,15 +142,27 @@ def create_shopify_dev_app() -> FastAPI:
     return create_app(shopify_adapter=ShopifyPlatformAdapter.from_environment())
 
 
-def create_shopify_simulator_app() -> FastAPI:
+def create_shopify_simulator_app(
+    *,
+    task_store: ReviewTaskStore | None = None,
+    auth_enabled: bool = True,
+    cookie_secure: bool = False,
+    simulator: ShopifySimulator | None = None,
+) -> FastAPI:
     """显式启用本地 Shopify 协议模拟入口, 不读取任何真实 Shopify 配置.
 
     该入口复用真实 ShopifyPlatformAdapter 与协议请求, 只把出站传输层替换为
-    进程内存模拟器, 便于在无真实店铺凭据时跑通提交、暂停、恢复和对账闭环.
+    进程内存模拟器和本地确定性草稿生成器, 便于在无模型或店铺凭据时跑通
+    任务创建、人工审核、提交、暂停、恢复和对账闭环. 可选参数只用于本地
+    装配与测试注入, 不暴露任何对外配置入口.
     """
-    from sellerflow.execution.shopify_simulator import create_shopify_simulator_adapter
-
-    return create_app(shopify_adapter=create_shopify_simulator_adapter())
+    return create_app(
+        generator=LocalListingGenerator(),
+        task_store=task_store,
+        auth_enabled=auth_enabled,
+        cookie_secure=cookie_secure,
+        shopify_adapter=create_shopify_simulator_adapter(simulator),
+    )
 
 
 # uvicorn 通过 sellerflow.main:app 加载这个模块级应用实例; HTTPS 部署必须开启 Secure Cookie.

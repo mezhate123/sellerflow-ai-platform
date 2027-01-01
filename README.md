@@ -130,7 +130,7 @@ CommerceOps AI Service：一个面向电商运营的独立 Python 执行微服�
 uv run --frozen uvicorn sellerflow.main:create_shopify_simulator_app --factory --reload
 ```
 
-该入口不读取任何 `SHOPIFY_*` 配置，也不打开真实 Shopify 网络连接；它仍使用真实 `ShopifyPlatformAdapter` 生成协议请求，只把出站传输层替换为进程内存模拟器，因此可以完整演练提交、幂等重放、暂停、恢复、未知结果对账、审计和 CSV 导出。供应商原文、审核意见和反馈理由不会写入模拟器；模拟器只保留商品编号、确定性 handle 和状态。内存店铺在进程重启后清空，故障注入也不提供 HTTP 控制接口。新生成审核草稿仍沿用普通模型配置；没有模型凭据时，可复用数据库中已有的已批准任务验证 Shopify 执行链路。
+该入口不读取任何 `SHOPIFY_*` 配置，也不打开真实 Shopify 网络连接；它仍使用真实 `ShopifyPlatformAdapter` 生成协议请求，只把出站传输层替换为进程内存模拟器，因此可以完整演练提交、幂等重放、暂停、恢复、未知结果对账、审计和 CSV 导出。供应商原文、审核意见和反馈理由不会写入模拟器；模拟器只保留商品编号、确定性 handle 和状态。内存店铺在进程重启后清空，故障注入也不提供 HTTP 控制接口。本地入口同时装配 `LocalListingGenerator`，只从商品名称和受支持的结构化字段构造英文审核骨架，不调用 DeepSeek、不读取模型或 Shopify 凭据，也不代表真实模型质量；生成结果仍必须经过统一依据核验和人工审核，批准后才能提交到内存模拟器。首次使用认证数据库时，按“认证与本地单机运行”先创建本地账号。普通 `sellerflow.main:app` 与真实开发测试店入口的模型配置行为不变。
 
 需要连接已取得合法授权的真实 Shopify 开发测试店时，改用环境配置入口：
 
