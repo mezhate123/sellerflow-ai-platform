@@ -497,7 +497,7 @@ uv run --no-sync pytest tests/test_inventory_health.py -q
 当前只支持本机开发运行，不应直接暴露到公网或交给多人正式使用。生产化前至少需要：
 
 - M1-10 的登录、不可伪造的操作人身份、角色和权限；
-- 受管 PostgreSQL、版本化 DDL 迁移、自动备份和恢复演练；
+- 受管 PostgreSQL、版本化 DDL 迁移、生产托管/异地备份、备份失败告警和恢复演练；当前仅有本机脚本触发的自动备份与隔离恢复校验；
 - 前端生产构建的静态托管、HTTPS、访问控制和与 API 的正式地址配置；
 - 集中日志采集、链路追踪、指标与告警；当前已具备单行 JSON 访问日志和固定白名单脱敏，但仍不足以替代生产观测体系；
 - 真实 ERP/仓库库存源连接器、授权管理、字段映射和 M3-05 生产库存同步；当前只有适配器协议、持久化运行闭环、sandbox 库存健康只读视图和规则验证，默认未配置适配器时返回 503；
@@ -516,14 +516,27 @@ docker compose ps
 docker compose logs --tail 100 postgres
 ```
 
-不要执行 `docker compose down -v`，该参数会删除持久化卷和全部业务数据。修改 `.env` 后需重建应用进程才能重新读取数据库配置。手工备份可在容器健康时执行：
+不要执行 `docker compose down -v`，该参数会删除持久化卷和全部业务数据。修改 `.env` 后需重建应用进程才能重新读取数据库配置。自动备份与隔离恢复校验可由计划任务入口或命令手工触发：
 
 ```powershell
-docker exec sellerflow-postgres pg_dump -U sellerflow -d sellerflow --format=custom --file=/tmp/sellerflow.dump
-docker cp sellerflow-postgres:/tmp/sellerflow.dump .\artifacts\sellerflow.dump
+.\scripts\run-backup.ps1 -Keep 7
+uv run python -m sellerflow.db_backup scheduled-run --output-dir artifacts/backups --keep 7
 ```
 
-备份优先使用 `uv run python -m sellerflow.db_backup backup --keep 7`，生成带 SHA-256、Alembic 版本和逐表行数清单的自定义格式转储。恢复演练使用 `restore-verify <manifest> --target-database sellerflow_restore_verify`，工具拒绝覆盖原业务库并在校验通过后删除隔离库。当前仍需接入 Windows 计划任务实现定时自动执行。连接失败时先确认容器健康、端口只绑定本机及 `.env` 中 URL 与 `POSTGRES_*` 一致；日志和命令输出不得打印完整数据库 URL。
+每次运行先在 `artifacts/backups/backup-run.lock` 创建排他锁，防止同一目录的重叠任务；随后生成带 SHA-256、Alembic 版本和全部表行数清单的自定义格式转储，恢复到随机 `sellerflow_restore_auto_*` 隔离库核对迁移版本与逐表行数，成功后删除隔离库并按保留数量轮转旧备份。每次成功或失败都会原子写入 `artifacts/backups/backup-status.json`，只包含固定字段、固定错误码和中文原因，不包含完整数据库 URL、密码、Docker 原始错误或凭据；失败时退出码非零。
+
+若状态文件记录 `backup_already_running`，说明已有任务持锁，不要删除活动任务的锁。若状态记录 `restore_verification_mismatch`，会同时保留 `restore_removed=false` 和隔离库名，需先保留现场排查，确认不再需要后再用容器内 `dropdb` 清理，例如 `docker exec sellerflow-postgres dropdb -U sellerflow --force <隔离库名>`。进程异常退出遗留锁时，先确认锁文件中的 `pid` 和 `started_at` 对应任务已不存在，再人工删除 `backup-run.lock`。
+
+Windows 计划任务由运维按实际环境显式注册，例如让任务执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <仓库绝对路径>\scripts\run-backup.ps1 -Keep 7`，并使用能访问本机 Docker 与运行配置的账号、在任务失败时告警。仓库脚本不会自动注册或修改系统计划任务，当前主机尚未实际注册；本机自动备份不等同于生产级托管或异地备份，也不包含跨机恢复演练。连接失败时先确认容器健康、端口只绑定本机及 `.env` 中 URL 与 `POSTGRES_*` 一致；日志和命令输出不得打印完整数据库 URL。
+
+单步备份与恢复演练仍可使用：
+
+```powershell
+uv run python -m sellerflow.db_backup backup --keep 7
+uv run python -m sellerflow.db_backup restore-verify artifacts/backups/清单.json --target-database sellerflow_restore_verify
+```
+
+工具拒绝覆盖原业务库，隔离恢复只允许 `sellerflow_restore_` 前缀，校验通过后默认删除隔离库；已有目标必须显式传入 `--replace`。备份默认保留最近 7 份，保留数量至少为 1。
 
 数据库结构升级使用：
 
