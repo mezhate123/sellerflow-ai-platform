@@ -19,7 +19,7 @@ from sellerflow.execution.models import (
 from sellerflow.execution.sandbox import SandboxPlatformAdapter
 from sellerflow.execution.service import PlatformExecutionService
 from sellerflow.execution.store import ExecutionStore
-from sellerflow.inventory_sync.models import InventorySourceItem
+from sellerflow.inventory_sync.models import InventorySourceItem, InventorySyncRunStatus
 from sellerflow.inventory_sync.source import InventorySourceAdapter
 from sellerflow.inventory_sync.store import InventorySyncStore
 from sellerflow.listing.models import (
@@ -686,6 +686,226 @@ async def test_list_detail_pagination_and_not_found(tmp_path: Path) -> None:
     assert "不存在" in missing.json()["detail"]
 
 
+async def test_list_runs_empty_and_filters_all_supported_dimensions(tmp_path: Path) -> None:
+    """空表返回明确空列表, 来源、状态和重试谱系可单独或组合筛选."""
+    app = build_app(
+        tmp_path / "filters.db",
+        SequenceInventoryAdapter(
+            [
+                [InventorySourceItem(sku="", quantity=1)],
+                [],
+                [],
+                [
+                    InventorySourceItem(sku="", quantity=1),
+                    InventorySourceItem(sku="M3-UNKNOWN-FOR-PARTIAL", quantity=1),
+                ],
+            ]
+        ),
+    )
+
+    empty = await request(app, "GET", "/api/v1/inventory-sync/runs")
+    assert empty.status_code == 200
+    assert empty.json() == {
+        "items": [],
+        "total": 0,
+        "limit": 20,
+        "offset": 0,
+    }
+
+    failed = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("filter-failed", source="erp-main"),
+    )
+    failed_id = str(failed.json()["id"])
+    retried = await request(
+        app,
+        "POST",
+        f"/api/v1/inventory-sync/runs/{failed_id}/retry",
+        retry_payload("filter-retry"),
+    )
+    retried_id = str(retried.json()["id"])
+    other = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("filter-other", source="erp-east"),
+    )
+    other_id = str(other.json()["id"])
+    partial = await request(
+        app,
+        "POST",
+        "/api/v1/inventory-sync/runs",
+        sync_payload("filter-partial", source="erp-west"),
+    )
+    partial_id = str(partial.json()["id"])
+
+    assert failed.json()["status"] == "failed"
+    assert retried.json()["status"] == "completed"
+    assert retried.json()["retry_of_run_id"] == failed_id
+    assert other.json()["status"] == "completed"
+    assert partial.json()["status"] == "partial_failed"
+
+    by_source = await request(
+        app,
+        "GET",
+        "/api/v1/inventory-sync/runs",
+        params={"source": "erp-main"},
+    )
+    by_status = await request(
+        app,
+        "GET",
+        "/api/v1/inventory-sync/runs",
+        params={"status": "completed"},
+    )
+    retries_only = await request(
+        app,
+        "GET",
+        "/api/v1/inventory-sync/runs",
+        params={"retry_only": "true"},
+    )
+    non_retries = await request(
+        app,
+        "GET",
+        "/api/v1/inventory-sync/runs",
+        params={"retry_only": "false"},
+    )
+    combined = await request(
+        app,
+        "GET",
+        "/api/v1/inventory-sync/runs",
+        params={"source": "erp-main", "status": "completed", "retry_only": "true"},
+    )
+    no_match = await request(
+        app,
+        "GET",
+        "/api/v1/inventory-sync/runs",
+        params={"source": "erp-west", "status": "completed"},
+    )
+
+    assert by_source.status_code == 200
+    assert by_source.json()["total"] == 2
+    assert {item["id"] for item in by_source.json()["items"]} == {failed_id, retried_id}
+    assert by_status.json()["total"] == 2
+    assert {item["id"] for item in by_status.json()["items"]} == {retried_id, other_id}
+    assert retries_only.json()["total"] == 1
+    assert [item["id"] for item in retries_only.json()["items"]] == [retried_id]
+    assert non_retries.json()["total"] == 3
+    assert {item["id"] for item in non_retries.json()["items"]} == {
+        failed_id,
+        other_id,
+        partial_id,
+    }
+    assert combined.json()["total"] == 1
+    assert [item["id"] for item in combined.json()["items"]] == [retried_id]
+    assert no_match.json()["items"] == []
+    assert no_match.json()["total"] == 0
+
+
+async def test_filtered_run_pagination_is_stable_when_updated_at_ties(tmp_path: Path) -> None:
+    """筛选后的总数独立计算, 更新时间相同时按运行编号倒序稳定翻页."""
+    database = tmp_path / "filtered-pages.db"
+    app = build_app(database, StaticInventoryAdapter([]))
+    main_ids: list[str] = []
+    other_ids: list[str] = []
+    for index in range(5):
+        created = await request(
+            app,
+            "POST",
+            "/api/v1/inventory-sync/runs",
+            sync_payload(f"filter-page-main-{index}", source="erp-main"),
+        )
+        main_ids.append(str(created.json()["id"]))
+    for index in range(2):
+        created = await request(
+            app,
+            "POST",
+            "/api/v1/inventory-sync/runs",
+            sync_payload(f"filter-page-other-{index}", source="erp-other"),
+        )
+        other_ids.append(str(created.json()["id"]))
+
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE inventory_sync_runs SET updated_at = ? WHERE source = ?",
+            ("2027-01-01T00:00:00+00:00", "erp-main"),
+        )
+
+    pages = [
+        await request(
+            app,
+            "GET",
+            "/api/v1/inventory-sync/runs",
+            params={"source": "erp-main", "limit": 2, "offset": offset},
+        )
+        for offset in (0, 2, 4)
+    ]
+    beyond = await request(
+        app,
+        "GET",
+        "/api/v1/inventory-sync/runs",
+        params={"source": "erp-main", "limit": 2, "offset": 5},
+    )
+
+    assert all(page.status_code == 200 for page in pages)
+    assert all(page.json()["total"] == 5 for page in pages)
+    ordered_ids = [item["id"] for page in pages for item in page.json()["items"]]
+    assert ordered_ids == sorted(main_ids, reverse=True)
+    assert len(set(ordered_ids)) == 5
+    assert set(ordered_ids).isdisjoint(other_ids)
+    assert beyond.json()["items"] == []
+    assert beyond.json()["total"] == 5
+
+
+@pytest.mark.parametrize(
+    ("params", "secret"),
+    [
+        ({"source": ""}, None),
+        ({"source": "erp/bad"}, None),
+        ({"source": "s" * 65}, None),
+        (
+            {"source": "postgresql://user:SECRET_FILTER_SOURCE@db/sellerflow"},
+            "SECRET_FILTER_SOURCE",
+        ),
+        ({"status": "unknown"}, None),
+        ({"status": "SECRET_FILTER_STATUS"}, "SECRET_FILTER_STATUS"),
+        ({"retry_only": "SECRET_FILTER_BOOLEAN"}, "SECRET_FILTER_BOOLEAN"),
+        ({"limit": 0}, None),
+        ({"limit": 101}, None),
+        ({"limit": "SECRET_INTEGER_LIMIT"}, "SECRET_INTEGER_LIMIT"),
+        ({"offset": -1}, None),
+        ({"offset": "SECRET_INTEGER_OFFSET"}, "SECRET_INTEGER_OFFSET"),
+    ],
+)
+async def test_invalid_run_filters_return_fixed_sanitized_422(
+    tmp_path: Path,
+    params: dict[str, str | int],
+    secret: str | None,
+) -> None:
+    """非法来源、状态、重试布尔值和分页返回固定 422, 不回显也不落库查询值."""
+    database = tmp_path / "invalid-filters.db"
+    app = build_app(database)
+    initial = await request(app, "GET", "/api/v1/inventory-sync/runs")
+
+    response = await request(
+        app,
+        "GET",
+        "/api/v1/inventory-sync/runs",
+        params=params,
+    )
+
+    assert initial.status_code == 200
+    assert response.status_code == 422
+    assert response.json() == {"detail": "库存同步筛选或分页参数无效"}
+    if secret is not None:
+        assert secret not in response.text
+        assert secret.encode() not in database.read_bytes()
+    with sqlite3.connect(database) as connection:
+        total = connection.execute("SELECT COUNT(*) FROM inventory_sync_runs").fetchone()
+    assert total == (0,)
+
+
 async def test_permissions_trusted_actor_and_csrf_for_sync_routes(tmp_path: Path) -> None:
     """审计员不能写, 运营写请求必须带 CSRF, 认证模式用可信身份覆盖伪造操作人."""
     database = tmp_path / "permissions.db"
@@ -716,6 +936,10 @@ async def test_permissions_trusted_actor_and_csrf_for_sync_routes(tmp_path: Path
             base_url="http://testserver",
         ) as operator,
     ):
+        anonymous = await auditor.get(
+            "/api/v1/inventory-sync/runs",
+            params={"source": "erp-main"},
+        )
         auditor_login = await auditor.post(
             "/api/v1/auth/login",
             json={"username": "sync_auditor", "password": "correct-horse-battery"},
@@ -744,8 +968,17 @@ async def test_permissions_trusted_actor_and_csrf_for_sync_routes(tmp_path: Path
             json=payload,
             headers={"X-CSRF-Token": operator_csrf},
         )
-        readable = await auditor.get("/api/v1/inventory-sync/runs")
+        readable = await auditor.get(
+            "/api/v1/inventory-sync/runs",
+            params={
+                "source": "erp-main",
+                "status": "completed",
+                "retry_only": "false",
+            },
+        )
 
+    assert anonymous.status_code == 401
+    assert anonymous.json() == {"detail": "请先登录"}
     assert forbidden_role.status_code == 403
     assert missing_csrf.status_code == 403
     assert created.status_code == 200
@@ -1506,4 +1739,13 @@ def test_legacy_sqlite_inventory_sync_schema_adds_retry_lineage_column(
     assert "retry_of_run_id" in columns
     assert migrated == ("legacy-sync-run", None)
     assert store.list_runs(limit=20, offset=0).total == 1
+    filtered = store.list_runs(
+        limit=20,
+        offset=0,
+        source="legacy-erp",
+        status=InventorySyncRunStatus.COMPLETED,
+        retry_only=False,
+    )
+    assert filtered.total == 1
+    assert [item.id for item in filtered.items] == ["legacy-sync-run"]
     assert store.get_run("legacy-sync-run").retry_of_run_id is None

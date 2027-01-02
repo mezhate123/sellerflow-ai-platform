@@ -148,9 +148,23 @@ class InventorySyncService:
             )
         return self._finish(sync_run.id, items)
 
-    def list_runs(self, limit: int, offset: int) -> InventorySyncRunListResponse:
-        """分页查询同步运行摘要, 由接口层复用认证权限."""
-        return self._store.list_runs(limit=limit, offset=offset)
+    def list_runs(
+        self,
+        limit: int,
+        offset: int,
+        *,
+        source: str | None = None,
+        status: InventorySyncRunStatus | None = None,
+        retry_only: bool | None = None,
+    ) -> InventorySyncRunListResponse:
+        """按来源、状态和重试谱系筛选后分页查询同步运行摘要."""
+        return self._store.list_runs(
+            limit=limit,
+            offset=offset,
+            source=source,
+            status=status,
+            retry_only=retry_only,
+        )
 
     def get_run(self, run_id: str) -> InventorySyncRunDetail:
         """读取单次同步运行和逐项处理结果."""
