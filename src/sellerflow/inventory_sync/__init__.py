@@ -3,6 +3,7 @@
 from sellerflow.inventory_sync.errors import (
     InventorySourceUnavailableError,
     InventorySyncError,
+    InventorySyncExportTooLargeError,
     InventorySyncIdempotencyConflictError,
     InventorySyncNotFoundError,
     InventorySyncNotRetryableError,
@@ -27,6 +28,7 @@ __all__ = [
     "InventorySourceItem",
     "InventorySourceUnavailableError",
     "InventorySyncError",
+    "InventorySyncExportTooLargeError",
     "InventorySyncIdempotencyConflictError",
     "InventorySyncItemResult",
     "InventorySyncItemStatus",
