@@ -181,7 +181,7 @@ uv run python -m sellerflow.auth.cli create-user --username admin --display-name
 
 同一账号与直连来源在 15 分钟内连续失败 5 次会锁定 15 分钟，正确密码在锁定期内也不能绕过。管理员可在“账号管理”页面或 `/api/v1/auth/users` 创建、启停和调整角色；最后一名启用管理员不能被停用或降级。登录、注销和账号变更进入统一审计，密码和原始令牌不会进入事件。
 
-本地 HTTP 调试保持 `SELLERFLOW_COOKIE_SECURE=false`；生产 HTTPS 部署必须设为 `true`。当前是单机本地认证基线，账号和会话可随领域存储使用 SQLite 或 PostgreSQL；外部身份、多租户、密码自助重置、自动备份和正式部署尚未完成。
+本地 HTTP 调试保持 `SELLERFLOW_COOKIE_SECURE=false`；生产 HTTPS 部署必须设为 `true`。当前是单机本地认证基线，账号和会话可随领域存储使用 SQLite 或 PostgreSQL；外部身份、多租户、密码自助重置、生产级托管/异地备份、备份失败告警和正式部署尚未完成。本机自动备份与隔离恢复校验已提供，但需由运维显式注册计划任务，不能视为生产备份方案。
 
 ## PostgreSQL 数据库
 
@@ -219,9 +219,10 @@ uv run python -m sellerflow.sqlite_to_postgres --source data/sellerflow.db
 ```powershell
 uv run python -m sellerflow.db_backup backup --keep 7
 uv run python -m sellerflow.db_backup restore-verify artifacts/backups/清单.json --target-database sellerflow_restore_verify
+uv run python -m sellerflow.db_backup scheduled-run --output-dir artifacts/backups --keep 7
 ```
 
-备份使用容器内 `pg_dump` 自定义格式，配套 JSON 清单包含 UTC 时间、Alembic revision、各表行数、大小和 SHA-256。恢复只允许 `sellerflow_restore_` 前缀的隔离库，校验通过后默认删除隔离库；已有目标必须显式 `--replace`。备份默认保留最近 7 份，尚未接入 Windows 计划任务，仍需配置定时执行。
+备份使用容器内 `pg_dump` 自定义格式，配套 JSON 清单包含 UTC 时间、Alembic revision、全部表行数、大小和 SHA-256；恢复只允许 `sellerflow_restore_` 前缀的隔离库，校验通过后默认删除隔离库，已有目标必须显式 `--replace`。`scheduled-run` 或 `scripts/run-backup.ps1 -Keep 7` 会在排他锁保护下依次完成备份、随机隔离库恢复校验和轮转，并把固定字段结果原子写入 `artifacts/backups/backup-status.json`；迁移版本或表行数不一致时保留备份与隔离库，并只记录固定错误码和中文原因。备份默认保留最近 7 份。仓库提供计划任务入口脚本，但不会自动注册系统计划任务；当前主机仍需运维显式配置定时执行，本机自动备份也不等同于生产级托管或异地备份。命令输出、状态文件和日志不包含完整数据库 URL、密码或底层异常文本。
 
 PostgreSQL 集成测试默认跳过，使用独立测试库时可以运行：
 
