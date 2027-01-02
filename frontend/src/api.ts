@@ -1,5 +1,6 @@
 // 统一封装与 FastAPI 后端的 HTTP 交互, 页面组件不直接拼接请求地址.
 import type {
+  ActiveSession,
   AuditCsvDownload,
   AuditEventListResponse,
   AuditEventQuery,
@@ -57,6 +58,7 @@ import type {
   IssueAccuracyFeedbackRecord,
   MissedIssueCategory,
   FeedbackSection,
+  SessionMutationResponse,
 } from "./types";
 
 // 开发环境默认为空字符串, 请求 /api 会由 Vite 代理到 FastAPI; 部署时可用环境变量指定后端地址.
@@ -660,6 +662,26 @@ export async function changeOwnPassword(
   });
   rememberCsrfToken(null);
   return result;
+}
+
+/** 读取当前账号的活动会话; 响应只包含公开编号、时间和当前标记. */
+export function listActiveSessions(): Promise<ActiveSession[]> {
+  return request<ActiveSession[]>("/api/v1/auth/sessions");
+}
+
+/** 撤销本人的一条其他会话; 写请求自动携带内存 CSRF, 当前会话令牌保持不变. */
+export function revokeActiveSession(sessionId: string): Promise<SessionMutationResponse> {
+  return request<SessionMutationResponse>(
+    `/api/v1/auth/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** 撤销本人除当前浏览器外的全部会话; 幂等返回本次实际撤销数量. */
+export function revokeOtherActiveSessions(): Promise<SessionMutationResponse> {
+  return request<SessionMutationResponse>("/api/v1/auth/sessions/revoke-others", {
+    method: "POST",
+  });
 }
 
 /** 管理员查询本地账号; 后端仍会拒绝非管理员调用. */

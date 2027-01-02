@@ -126,6 +126,30 @@ describe("独立审计中心", () => {
     });
   });
 
+  it("认证领域筛选提供会话撤销事件并组合为后端查询", async () => {
+    render(<AuditCenter onOpenDomain={vi.fn()} />);
+    await screen.findByText("共 2 条 · 当前 1–2");
+
+    fireEvent.change(screen.getByLabelText("业务领域"), { target: { value: "auth" } });
+    const eventSelect = screen.getByLabelText("事件类型");
+    expect(within(eventSelect).getByRole("option", { name: "撤销登录会话" })).toBeInTheDocument();
+    expect(
+      within(eventSelect).getByRole("option", { name: "撤销其他登录会话" }),
+    ).toBeInTheDocument();
+
+    fireEvent.change(eventSelect, { target: { value: "other_sessions_revoked" } });
+    fireEvent.click(screen.getByRole("button", { name: "应用筛选" }));
+
+    await waitFor(() => {
+      expect(apiMocks.listAuditEvents).toHaveBeenLastCalledWith({
+        domain: "auth",
+        event_type: "other_sessions_revoked",
+        limit: 25,
+        offset: 0,
+      });
+    });
+  });
+
   it("按后端总数分页并在下一页请求新的偏移量", async () => {
     const firstPage = Array.from({ length: 25 }, (_, index) => ({
       ...REVIEW_EVENT,

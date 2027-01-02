@@ -75,6 +75,8 @@ const EVENT_OPTIONS: Record<AuditDomain, Array<[string, string]>> = {
     ["logout", "退出登录"],
     ["user_created", "创建本地账号"],
     ["user_updated", "更新本地账号"],
+    ["session_revoked", "撤销登录会话"],
+    ["other_sessions_revoked", "撤销其他登录会话"],
   ],
 };
 

@@ -91,11 +91,28 @@ class SessionResponse(BaseModel):
 
 
 class SessionRecord(BaseModel):
-    """服务端验证会话后返回的内部上下文."""
+    """服务端验证会话后返回的内部上下文; 公开编号不能暴露数据库令牌摘要."""
 
     user: User
     csrf_token: str
     expires_at: datetime
+    session_id: str | None = None
+
+
+class ActiveSession(BaseModel):
+    """登录会话管理列表中的安全公开视图, 不返回令牌、摘要或 CSRF 值."""
+
+    session_id: str
+    created_at: datetime
+    expires_at: datetime
+    is_current: bool
+
+
+class SessionMutationResponse(BaseModel):
+    """撤销登录会话后的固定中文结果和受影响数量, 不包含任何会话材料."""
+
+    message: str
+    revoked_count: int
 
 
 class SessionGrant(BaseModel):

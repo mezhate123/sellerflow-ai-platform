@@ -1,31 +1,48 @@
 """登录、当前会话与注销 HTTP 接口."""
 
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 
 from sellerflow.auth.access import SESSION_COOKIE, AccessControl, authenticate_request
 from sellerflow.auth.errors import (
+    CurrentSessionRevocationError,
     InvalidCredentialsError,
     InvalidCurrentPasswordError,
     LastAdminProtectionError,
     PasswordUnchangedError,
     SelfPasswordResetError,
+    SessionNotFoundError,
     UserAlreadyExistsError,
     UserNotFoundError,
 )
 from sellerflow.auth.models import (
+    ActiveSession,
     LoginRequest,
     PasswordChangeRequest,
     PasswordMutationResponse,
     PasswordResetRequest,
     Permission,
+    SessionMutationResponse,
+    SessionRecord,
     SessionResponse,
     User,
     UserCreateRequest,
     UserUpdateRequest,
 )
 from sellerflow.auth.store import AuthStore
+
+_SESSION_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _validate_session_id(session_id: str) -> None:
+    """拒绝不符合固定格式的公开会话编号, 并统一返回中文 422 原因."""
+    if _SESSION_ID_PATTERN.fullmatch(session_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="会话编号格式无效",
+        )
 
 
 def create_auth_router(
@@ -133,6 +150,72 @@ def create_auth_router(
         response.delete_cookie(SESSION_COOKIE, path="/", samesite="lax", secure=cookie_secure)
         response.status_code = status.HTTP_204_NO_CONTENT
         return response
+
+    @router.get("/sessions", response_model=list[ActiveSession], summary="查看本人活动会话")
+    def list_active_sessions(
+        record: Annotated[
+            SessionRecord,
+            Depends(access.require_session(Permission.AUTH_SELF)),
+        ],
+    ) -> list[ActiveSession]:
+        """只读返回当前账号有效会话, 当前浏览器会话以标记区分且响应不含令牌材料."""
+        if record.session_id is None:
+            return []
+        return store.list_active_sessions(record.user.id, record.session_id)
+
+    @router.post(
+        "/sessions/revoke-others",
+        response_model=SessionMutationResponse,
+        summary="撤销其他全部登录会话",
+    )
+    def revoke_other_active_sessions(
+        record: Annotated[
+            SessionRecord,
+            Depends(access.require_session(Permission.AUTH_SELF)),
+        ],
+    ) -> SessionMutationResponse:
+        """幂等撤销当前账号其他全部会话; 没有其他会话时返回零且不追加审计."""
+        if record.session_id is None:
+            revoked_count = 0
+        else:
+            revoked_count = store.revoke_other_sessions(
+                record.user.id,
+                record.session_id,
+                record.user.audit_actor,
+            )
+        return SessionMutationResponse(
+            message="已撤销其他全部活动会话",
+            revoked_count=revoked_count,
+        )
+
+    @router.delete(
+        "/sessions/{session_id}",
+        response_model=SessionMutationResponse,
+        summary="撤销本人的一条其他登录会话",
+    )
+    def revoke_active_session(
+        session_id: str,
+        record: Annotated[
+            SessionRecord,
+            Depends(access.require_session(Permission.AUTH_SELF)),
+        ],
+    ) -> SessionMutationResponse:
+        """撤销当前账号的其他有效会话; 当前会话、无效目标和非法编号分别明确拒绝."""
+        _validate_session_id(session_id)
+        if record.session_id is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="登录会话不存在")
+        try:
+            store.revoke_other_session(
+                record.user.id,
+                record.session_id,
+                session_id,
+                record.user.audit_actor,
+            )
+        except CurrentSessionRevocationError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except SessionNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return SessionMutationResponse(message="登录会话已撤销", revoked_count=1)
 
     @router.post(
         "/change-password",

@@ -42,20 +42,54 @@ class AccessControl:
             session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE),
         ) -> User:
             """验证浏览器会话与写请求 CSRF, 再检查路由要求的最小权限."""
-            record = authenticate_request(self._store, request, session_token)
-            if permission not in self._permissions(record.user.role):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"当前角色 {record.user.role.value} 无权执行此操作",
-                )
-            if request.method in _UNSAFE_METHODS and not self._csrf_valid(request, record):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="CSRF 校验失败, 请刷新会话后重试",
-                )
-            return record.user
+            return self._authorized_session(permission, request, session_token).user
 
         return dependency
+
+    def require_session(self, permission: Permission) -> Callable[..., SessionRecord]:
+        """返回已认证会话上下文, 让会话管理接口能识别当前浏览器会话."""
+        if not self.enabled:
+
+            def local_session() -> SessionRecord:
+                """兼容模式使用不含原始令牌与 CSRF 的合成会话, 不提供真实账号会话管理."""
+                return SessionRecord(
+                    user=_LEGACY_LOCAL_USER,
+                    csrf_token="",
+                    expires_at=datetime.max.replace(tzinfo=UTC),
+                    session_id=None,
+                )
+
+            return local_session
+
+        def dependency(
+            request: Request,
+            session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+        ) -> SessionRecord:
+            """校验 Cookie 会话、权限矩阵与写请求 CSRF 后返回可信会话上下文."""
+            return self._authorized_session(permission, request, session_token)
+
+        return dependency
+
+    def _authorized_session(
+        self,
+        permission: Permission,
+        request: Request,
+        session_token: str | None,
+    ) -> SessionRecord:
+        """统一执行认证、角色授权和写请求 CSRF 检查, 避免各入口产生权限差异."""
+        record = authenticate_request(self._store, request, session_token)
+        if permission not in self._permissions(record.user.role):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"当前角色 {record.user.role.value} 无权执行此操作",
+            )
+        # authenticate_request 已校验写请求 CSRF; 此处保留统一防御检查, 防止未来调用方绕过.
+        if request.method in _UNSAFE_METHODS and not self._csrf_valid(request, record):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="CSRF 校验失败, 请刷新会话后重试",
+            )
+        return record
 
     @staticmethod
     def _permissions(role: Role) -> frozenset[Permission]:

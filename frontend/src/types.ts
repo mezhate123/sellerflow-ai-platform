@@ -691,6 +691,22 @@ export interface AuthSession {
   expires_at: string;
 }
 
+export interface ActiveSession {
+  /** 后端派生的公开会话编号, 只用于定位目标, 不包含令牌或数据库摘要. */
+  session_id: string;
+  created_at: string;
+  expires_at: string;
+  /** 当前浏览器正在使用的会话标记, 界面据此隐藏单条撤销入口. */
+  is_current: boolean;
+}
+
+export interface SessionMutationResponse {
+  /** 后端固定中文结果说明, 不包含令牌、摘要或数据库信息. */
+  message: string;
+  /** 本次实际撤销的其他会话数量; 零项表示没有可撤销目标. */
+  revoked_count: number;
+}
+
 export interface UserCreateInput {
   username: string;
   display_name: string;
