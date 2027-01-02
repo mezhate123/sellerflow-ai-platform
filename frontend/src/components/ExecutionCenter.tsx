@@ -8,6 +8,7 @@ import {
   listExecutionPlatforms,
   listListingTasks,
   pauseExecution,
+  preflightExecutions,
   reconcileExecution,
   resumeExecution,
   retryExecution,
@@ -15,6 +16,12 @@ import {
   updateExecutionInventory,
 } from "../api";
 import { availableExecutionTasks } from "../batchExecution";
+import {
+  canReplayExistingExecution,
+  parseExecutionPreflightResponse,
+  preflightErrorMessage,
+  preflightIssueSummary,
+} from "../executionPreflight";
 import {
   executionActionLabel,
   executionActionStatusLabel,
@@ -31,6 +38,7 @@ import type {
   ExecutionStatus,
   InventoryBatchResult,
   ListingTaskSummary,
+  SafeExecutionPreflightItem,
 } from "../types";
 import BatchSandboxSubmitPanel from "./BatchSandboxSubmitPanel";
 
@@ -217,12 +225,18 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
   const [batchRunning, setBatchRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [preflightResult, setPreflightResult] = useState<{
+    platform: ExecutionPlatform;
+    taskId: string;
+    item: SafeExecutionPreflightItem;
+  } | null>(null);
   // 幂等键只在成功收到后端响应后移除; 超时重试继续使用同一键.
   const pendingKeys = useRef<Record<string, string>>({});
   // 操作响应先立即合并到界面; 随后的服务端刷新继续叠加这些最新结果, 防止旧 Mock 或慢响应回滚.
   const pendingResults = useRef<Map<string, ExecutionDetail>>(new Map());
   const pageRequestId = useRef(0);
   const catalogRequestId = useRef(0);
+  const preflightRequestId = useRef(0);
   const previousSelectedId = useRef<string | null>(null);
 
   const selected = executions.find((item) => item.id === selectedId) ?? null;
@@ -379,6 +393,12 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
     void reloadAll();
   }, []);
 
+  // 平台或任务变化后清除旧预检结论, 并让尚未返回的旧响应失效.
+  useEffect(() => {
+    preflightRequestId.current += 1;
+    setPreflightResult(null);
+  }, [selectedPlatform, selectedTaskId]);
+
   // 选中不同执行任务时显示它最近一次库存; 尚未上报过则默认输入 0 方便演练缺货规则.
   useEffect(() => {
     const current = executions.find((item) => item.id === selectedId);
@@ -463,12 +483,32 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
     setError(null);
     setNotice(null);
     const platform = selectedPlatform;
+    const taskId = selectedTaskId;
     // 操作键包含平台与任务, 切换平台后不会误复用另一平台的幂等键.
-    const operation = `submit:${platform}:${selectedTaskId}`;
+    const operation = `submit:${platform}:${taskId}`;
+    const requestId = ++preflightRequestId.current;
+    let formalSubmissionStarted = false;
     try {
+      const rawPreflight = await preflightExecutions(platform, [taskId]);
+      if (requestId !== preflightRequestId.current) return;
+      const preflight = parseExecutionPreflightResponse(
+        rawPreflight,
+        platform,
+        [taskId],
+      );
+      const preflightItem = preflight.items[0]!;
+      setPreflightResult({ platform, taskId, item: preflightItem });
+      const existingKey = pendingKeys.current[operation];
+      const canReplay = canReplayExistingExecution(preflightItem, existingKey !== undefined);
+      if (!preflightItem.submittable && !canReplay) {
+        // 阻断时保留零写入边界: 不生成新幂等键, 也不调用正式提交接口.
+        return;
+      }
+
+      formalSubmissionStarted = true;
       const result = await submitListingToPlatform(
-        selectedTaskId,
-        keyFor(operation, "submit"),
+        taskId,
+        existingKey ?? keyFor(operation, "submit"),
         operator.trim(),
         platform,
       );
@@ -484,7 +524,12 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
           : `平台结果状态为 ${executionStatusLabel(result.status)}，请按页面提示继续处理。`,
       );
     } catch (caught) {
-      setError(`${getErrorMessage(caught)} 可以直接重试，本次操作会复用同一个幂等键。`);
+      if (requestId !== preflightRequestId.current) return;
+      setError(
+        formalSubmissionStarted
+          ? `${getErrorMessage(caught)} 可以直接重试，本次操作会复用同一个幂等键。`
+          : preflightErrorMessage(caught),
+      );
     } finally {
       setBusy(null);
     }
@@ -693,6 +738,21 @@ export default function ExecutionCenter({ operator, onOperatorChange }: Executio
           <button className="primary-button" type="button" onClick={() => void handleSubmit()} disabled={busy !== null || batchRunning || !catalogReady || !selectedTaskId || !operator.trim() || !selectedPlatformAvailable}>{busy === "submit" ? "正在提交…" : `提交到${PLATFORM_LABELS[selectedPlatform]}`}</button>
           <button className="secondary-button" type="button" onClick={() => void reloadAll()} disabled={loading || catalogLoading || busy !== null || batchRunning}>{loading || catalogLoading ? "刷新中…" : "刷新"}</button>
         </div>
+        {preflightResult ? (
+          <div
+            className={`execution-preflight-result ${preflightResult.item.submittable ? "passed" : "blocked"}`}
+            role={preflightResult.item.submittable ? "status" : "alert"}
+          >
+            <strong>
+              {preflightResult.item.submittable ? "发布前预检通过" : "发布前预检阻断"}
+            </strong>
+            <span>
+              {preflightResult.item.submittable
+                ? "当前任务满足提交条件，已进入正式提交流程。"
+                : preflightIssueSummary(preflightResult.item)}
+            </span>
+          </div>
+        ) : null}
       </section>
 
       <BatchSandboxSubmitPanel

@@ -24,6 +24,11 @@ from sellerflow.execution.models import (
     ExecutionPlatform,
     ExecutionPlatformCapability,
     ExecutionPlatformListResponse,
+    ExecutionPreflightIssue,
+    ExecutionPreflightIssueCode,
+    ExecutionPreflightItem,
+    ExecutionPreflightRequest,
+    ExecutionPreflightResponse,
     ExecutionStatus,
     InventoryBatchRequest,
     InventoryBatchResponse,
@@ -44,10 +49,20 @@ from sellerflow.execution.models import (
 )
 from sellerflow.execution.sandbox import PlatformAdapter
 from sellerflow.execution.store import ExecutionStore
+from sellerflow.listing.models import ListingDraft
 from sellerflow.listing.task_models import ListingTaskDetail, ListingTaskStatus
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.rules.models import InventoryRuleConfig
 from sellerflow.rules.store import InventoryRuleStore
+
+_PREFLIGHT_ISSUE_MESSAGES: dict[ExecutionPreflightIssueCode, str] = {
+    ExecutionPreflightIssueCode.LISTING_TASK_NOT_FOUND: "审核任务不存在",
+    ExecutionPreflightIssueCode.LISTING_TASK_NOT_APPROVED: "审核任务尚未批准",
+    ExecutionPreflightIssueCode.APPROVED_VERSION_NOT_CURRENT: "已批准版本不是当前版本",
+    ExecutionPreflightIssueCode.EFFECTIVE_EXECUTION_EXISTS: "该草稿已有有效执行任务",
+    ExecutionPreflightIssueCode.PLATFORM_UNAVAILABLE: "目标平台未装配可用适配器",
+    ExecutionPreflightIssueCode.APPROVED_PAYLOAD_INVALID: "定稿无法构造可提交的平台白名单载荷",
+}
 
 
 def _utc_now() -> datetime:
@@ -107,6 +122,87 @@ class PlatformExecutionService:
                 ),
             ]
         )
+
+    def preflight_listings(self, request: ExecutionPreflightRequest) -> ExecutionPreflightResponse:
+        """只读判定批量定稿能否提交, 不创建执行、动作、审计或幂等键."""
+        snapshots = self._tasks.get_preflight_snapshots(request.listing_task_ids)
+        effective_task_ids = self._store.find_effective_listing_task_ids(request.listing_task_ids)
+        # 仅检查进程内是否显式装配连接器, 不调用任何适配器方法, 也不返回配置细节.
+        platform_available = request.platform == "sandbox" or self._shopify_adapter is not None
+        items: list[ExecutionPreflightItem] = []
+        for task_id in request.listing_task_ids:
+            snapshot = snapshots.get(task_id)
+            issues: list[ExecutionPreflightIssue] = []
+            if snapshot is None:
+                issues.append(
+                    self._preflight_issue(ExecutionPreflightIssueCode.LISTING_TASK_NOT_FOUND)
+                )
+            else:
+                approved_is_current = False
+                if (
+                    snapshot.status != ListingTaskStatus.APPROVED.value
+                    or snapshot.approved_version is None
+                ):
+                    issues.append(
+                        self._preflight_issue(ExecutionPreflightIssueCode.LISTING_TASK_NOT_APPROVED)
+                    )
+                elif snapshot.approved_version != snapshot.current_version:
+                    issues.append(
+                        self._preflight_issue(
+                            ExecutionPreflightIssueCode.APPROVED_VERSION_NOT_CURRENT
+                        )
+                    )
+                else:
+                    approved_is_current = True
+
+                if task_id in effective_task_ids:
+                    issues.append(
+                        self._preflight_issue(
+                            ExecutionPreflightIssueCode.EFFECTIVE_EXECUTION_EXISTS
+                        )
+                    )
+                if not platform_available:
+                    issues.append(
+                        self._preflight_issue(ExecutionPreflightIssueCode.PLATFORM_UNAVAILABLE)
+                    )
+                # 只有当前批准版本明确时才解析定稿, 避免对未批准任务产生级联误报.
+                if approved_is_current and not self._preflight_payload_valid(
+                    snapshot.sku, snapshot.draft_json
+                ):
+                    issues.append(
+                        self._preflight_issue(ExecutionPreflightIssueCode.APPROVED_PAYLOAD_INVALID)
+                    )
+            items.append(
+                ExecutionPreflightItem(
+                    listing_task_id=task_id,
+                    submittable=not issues,
+                    issues=issues,
+                )
+            )
+        return ExecutionPreflightResponse(
+            platform=request.platform,
+            submittable=all(item.submittable for item in items),
+            items=items,
+        )
+
+    @staticmethod
+    def _preflight_issue(
+        code: ExecutionPreflightIssueCode,
+    ) -> ExecutionPreflightIssue:
+        """把稳定问题代码转换为固定中文原因, 不拼接任何输入或异常文本."""
+        return ExecutionPreflightIssue(code=code, message=_PREFLIGHT_ISSUE_MESSAGES[code])
+
+    def _preflight_payload_valid(self, sku: str, draft_json: str | None) -> bool:
+        """验证已批准定稿可构造现有白名单载荷; 损坏数据统一视为不可提交."""
+        if draft_json is None:
+            return False
+        try:
+            draft = ListingDraft.model_validate_json(draft_json)
+            self._approved_payload_from_draft(sku, draft)
+        except Exception:
+            # 持久化草稿或字段可能已损坏; 预检只返回固定问题代码, 不回传异常内容和输入值.
+            return False
+        return True
 
     def get_inventory_health(
         self,
@@ -1146,15 +1242,20 @@ class PlatformExecutionService:
     @staticmethod
     def _approved_payload(task: ListingTaskDetail) -> ApprovedListingPayload:
         """从已批准草稿复制最小白名单字段, 排除原文、事实依据和审核内部信息."""
+        return PlatformExecutionService._approved_payload_from_draft(task.sku, task.draft)
+
+    @staticmethod
+    def _approved_payload_from_draft(sku: str, draft: ListingDraft) -> ApprovedListingPayload:
+        """按现有平台白名单从 SKU 与草稿构造载荷, 供真实提交和只读预检共用."""
         return ApprovedListingPayload(
-            sku=task.sku,
-            title=task.draft.title.text,
-            key_points=[item.text for item in task.draft.key_points],
-            description=task.draft.description.text,
-            search_terms=list(task.draft.search_terms),
+            sku=sku,
+            title=draft.title.text,
+            key_points=[item.text for item in draft.key_points],
+            description=draft.description.text,
+            search_terms=list(draft.search_terms),
             attributes=[
                 ApprovedListingAttribute(name=item.name, value=item.value)
-                for item in task.draft.attributes
+                for item in draft.attributes
             ],
         )
 

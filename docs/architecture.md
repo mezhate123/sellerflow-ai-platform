@@ -59,7 +59,7 @@ flowchart LR
 | `listing/service.py` | 串联模型生成、原文依据核对和确定性检查，模型结果不能绕过本地校验 |
 | `listing/task_models.py` | 定义审核任务状态、优先级、计划更新请求、人工修改请求、审核请求、摘要、详情和操作事件模型 |
 | `listing/task_service.py` | 编排任务生成、计划调整、人工修改、风险重算和审核结论提交 |
-| `listing/task_store.py` | 通过统一数据库连接保存任务、不可变版本、操作事件、问题处理和试用反馈，并实现事务、列表筛选和读取 |
+| `listing/task_store.py` | 通过统一数据库连接保存任务、不可变版本、操作事件、问题处理和试用反馈，并实现事务、列表筛选、读取，以及预检所需的最小任务快照只读查询 |
 | `listing/review_sla_models.py` | 定义 SLA 扫描阈值、三阶段提醒类型、个人分页结果和固定模板文案边界 |
 | `listing/review_sla_store.py` | 扫描活动任务、解析接收人、按任务/类型/截止时间/接收人幂等写入提醒，并处理个人查询和已读 |
 | `listing/errors.py` | 定义模型生成和审核任务的业务异常，供接口层统一转换 HTTP 错误 |
@@ -68,13 +68,14 @@ flowchart LR
 | `api/review_metrics.py` | 提供审核指标汇总、趋势分页和 CSV 导出接口，复用 `listing:read` 权限与固定中文错误语义 |
 | `listing/export.py` | 只读白名单导出已批准定稿的 JSON/CSV，负责版本校验、BOM、公式转义和安全文件名 |
 | `api/review_sla.py` | 提供管理员扫描、当前用户提醒列表和接收人幂等已读 HTTP 入口 |
-| `execution/models.py` | 定义执行状态、动作、审计事件、适配器回执、季节窗口请求响应和接口请求响应 |
+| `execution/models.py` | 定义执行状态、动作、审计事件、适配器回执、发布前预检请求响应、季节窗口请求响应和接口请求响应 |
 | `execution/sandbox.py` | 定义平台适配器协议和白名单载荷入口，并实现不连接真实店铺的内存模拟平台 |
 | `execution/shopify.py` | 实现显式启用的 Shopify Admin GraphQL 开发测试店适配器，负责固定域名校验、白名单映射、错误分类、商品状态读回与凭据隔离 |
 | `execution/shopify_simulator.py` | 为真实 Shopify 适配器提供进程内 Admin GraphQL 传输层、合成配置、隔离的故障注入和最小商品状态存储；不读取 `SHOPIFY_*`，也不访问真实网络 |
-| `execution/store.py` | 保存执行任务、唯一幂等动作和不可变审计事件，根据状态与动作历史计算明确失败的可重试类型，并通过只读连接提供库存健康最小投影与旧表降级 |
-| `execution/service.py` | 审核门禁、按平台路由适配器、先写意图后调用、失败分类、暂停恢复、季节窗口规则、未知结果对账、明确失败动作的受控重试，以及库存问题标签和全量摘要计算 |
+| `execution/store.py` | 保存执行任务、唯一幂等动作和不可变审计事件，根据状态与动作历史计算明确失败的可重试类型，并通过只读连接提供有效执行编号查询、库存健康最小投影与旧表降级 |
+| `execution/service.py` | 审核门禁、发布前确定性预检、按平台路由适配器、先写意图后调用、失败分类、暂停恢复、季节窗口规则、未知结果对账、明确失败动作的受控重试，以及库存问题标签和全量摘要计算 |
 | `api/executions.py` | 提供提交、列表、平台能力查询、详情、暂停、恢复、季节窗口应用、对账和重试 HTTP 接口 |
+| `api/execution_preflight.py` | 提供受可信会话、CSRF 与执行写权限保护的只读发布前预检接口，并把 422 校验错误清洗为不泄露输入的固定结构 |
 | `api/inventory_health.py` | 提供库存健康只读查询接口，复用执行读取权限并限制问题筛选与分页参数 |
 | `inventory_sync/models.py`、`inventory_sync/source.py` | 定义库存源条目、同步运行与逐项结果模型，以及可替换库存源适配器协议；当前不包含真实 ERP/仓库连接器 |
 | `inventory_sync/store.py` | 使用统一数据库连接保存同步运行、逐项结果、失败重试谱系和不可变事件，执行幂等校验与原子状态收口 |
@@ -106,17 +107,18 @@ flowchart LR
 | --- | --- |
 | `main.tsx` | 挂载 React 应用 |
 | `App.tsx` | 管理任务队列、筛选、当前详情、草稿副本、操作人、审核动作、错误和成功提示 |
-| `api.ts` | 统一封装审核任务与平台执行接口的 HTTP 请求和中文错误提取 |
-| `types.ts` | 与后端 JSON 对应的 TypeScript 类型 |
+| `api.ts` | 统一封装审核任务、平台执行与发布前预检接口的 HTTP 请求和中文错误提取；预检请求只发送平台和任务编号 |
+| `types.ts` | 与后端 JSON 对应的 TypeScript 类型，并区分原始预检响应与经前端清洗的安全结论 |
 | `format.ts` | 状态、字段、事件、时间和风险位置的中文展示转换 |
 | `sampleTask.ts` | 本地试运行用保温杯样例 |
 | `components/QueueSidebar.tsx` | 左侧状态筛选、任务列表、刷新与新建入口 |
 | `components/NewTaskDialog.tsx` | 新建审核任务表单，支持填入样例和生成中状态 |
 | `components/ReviewWorkspace.tsx` | 原文与事实依据、可编辑英文草稿、检查报告、人工审核面板和操作历史 |
 | `components/StatusBadge.tsx` | 待审核、已通过、已退回状态徽标 |
-| `components/ExecutionCenter.tsx` | 平台执行中心: 按后端能力为单份提交选择 sandbox 或已启用的 Shopify 开发测试店，支持服务端筛选分页、异常快捷定位、全量防重复核对、批量 sandbox 提交、暂停/恢复/对账、受控重试和审计时间线 |
-| `components/BatchSandboxSubmitPanel.tsx` | 批量 sandbox 提交: 多选无有效执行的定稿、五份小批次并发、逐项状态、批次边界停止和仅继续失败/未处理项 |
+| `components/ExecutionCenter.tsx` | 平台执行中心: 按后端能力为单份提交选择 sandbox 或已启用的 Shopify 开发测试店，提交前展示只读预检结论，并支持服务端筛选分页、异常快捷定位、全量防重复核对、批量 sandbox 提交、暂停/恢复/对账、受控重试和审计时间线 |
+| `components/BatchSandboxSubmitPanel.tsx` | 批量 sandbox 提交: 多选无有效执行的定稿，先按稳定顺序完成 50 项分片预检，再以五份小批次并发提交；逐项展示固定阻断原因，支持批次边界停止和仅继续失败/未处理项 |
 | `batchExecution.ts` | 批量提交纯规则: 候选过滤、独立幂等键、结果分类、进度统计和可继续项判定 |
+| `executionPreflight.ts` | 预检协议清洗: 校验 1 至 50 项输入和响应结构、顺序与布尔关系，丢弃后端自由文案并映射固定中文，限制旧幂等键只在唯一有效执行问题上复用 |
 | `components/OverviewPage.tsx` | 运营总览: 汇总审核/执行关键数量、端到端流程导航和待办异常列表 |
 | `components/ReviewInsightsCenter.tsx` | 审核洞察: 默认真实试用的 UTC 日/周桶趋势查询与分页、完整范围 CSV 安全下载、无样本语义，以及当前登录用户的 SLA 提醒、管理员幂等扫描和已读操作 |
 | `components/ReviewPlanPanel.tsx` | 任务计划: 设置优先级、截止时间或取消截止, 已批准定稿锁定只读 |
@@ -335,6 +337,29 @@ Alembic `20261231_0013` 为 `inventory_sync_runs` 增加可空 `retry_of_run_id`
 
 该视图只是现有 sandbox 执行与规则数据的只读投影，不代表真实 ERP/仓库已经接入，也不把 M3-05 标记为完成。
 
+### 6.20 发布前确定性预检
+
+`POST /api/v1/executions/preflight` 复用 `Permission.EXECUTION_WRITE`、可信会话和既有写请求 CSRF 校验。`platform` 默认 `sandbox`，只允许 `sandbox` 或 `shopify`；`listing_task_ids` 接受 1 至 50 个非空、不重复且仅含 1 至 100 位字母、数字及 `._:-` 的任务编号，未知字段一律拒绝。接口自身不写业务数据，因此未批准的评审角色和只读审计角色仍返回 403；匿名请求返回 401，缺少或无效 CSRF 返回 403。参数校验失败返回 422，响应只保留白名单 `type`、`loc`、`msg` 和固定中文原因，不回显输入值、未知字段名、异常正文或完整请求体。
+
+预检按请求顺序逐项检查审核任务是否存在、是否处于已批准状态、批准版本是否仍为当前版本、同一定稿是否已有 `submitting`、`active`、`pausing`、`paused`、`resuming` 或 `reconciling` 有效执行，以及目标平台是否在当前进程显式装配可用适配器；`sandbox` 始终可用，`shopify` 仅在注入连接器时可用。通过上述门禁的当前批准定稿还要复用正式提交前的转换逻辑构造 `ApprovedListingPayload`，验证 SKU、标题、卖点、描述、搜索词和结构化属性白名单是否完整。不存在的任务按约定返回 HTTP 200，并在对应项中给出 `listing_task_not_found`，不中断其他任务检查。
+
+逐项问题代码和原因固定为：
+
+- `listing_task_not_found`：`审核任务不存在`
+- `listing_task_not_approved`：`审核任务尚未批准`
+- `approved_version_not_current`：`已批准版本不是当前版本`
+- `effective_execution_exists`：`该草稿已有有效执行任务`
+- `platform_unavailable`：`目标平台未装配可用适配器`
+- `approved_payload_invalid`：`定稿无法构造可提交的平台白名单载荷`
+
+响应的顶层 `submittable` 等于全部条目结论的逻辑与；每个条目按请求顺序返回任务编号、布尔结论和结构化问题列表。有效执行按同一定稿跨平台判定，只有 `failed` 不阻断；平台不可用和其他问题可以同时出现在同一条目中，前端固定优先展示完整、确定性的问题摘要。该接口不返回草稿文案、商品原文、事实依据、提示词、审核意见、执行编号、适配器配置、Authorization、Cookie、数据库 URL、密钥或完整请求体。
+
+预检严格只读：服务和存储层使用只读连接读取最小任务快照与有效执行编号，不创建或修改执行任务、动作、事件、审计或幂等键，不调用任何平台适配器方法，也不生成要提交给平台的内容。数据库文件不存在时按没有任务处理且不创建空文件；表或列缺失时只读降级，不建表、补列或执行迁移。任务查询只读取编号、状态、SKU、当前/批准版本和已批准草稿 JSON，不调用会加载原文、事实与审核历史的完整详情查询。
+
+前端 `preflightExecutions()` 只发送 `platform` 与 `listing_task_ids`；`executionPreflight.ts` 严格校验平台、数量、顺序、字段集合和布尔关系，丢弃后端自由文案并只展示前端固定中文，未知代码折叠为统一阻断项。单份执行中心在正式提交前展示预检结论，阻断时不生成幂等键、不调用提交接口；切换平台或任务会立即清除旧结论并忽略迟到响应。批量面板将所选任务按原顺序稳定拆为最多 50 项一片，全部预检完成后才进入既有五份并发正式提交，阻断项不会进入继续列表。预检网络或协议异常时零正式提交。
+
+正式提交接口的行为与幂等语义保持不变。只有客户端已保存旧幂等键，且再次预检的唯一问题是 `effective_execution_exists` 时，才允许继续调用原正式提交接口读回同一次尝试的结果；只要同时存在版本失效、审核状态或白名单等其他问题，就继续阻断并清除旧键。该能力不新增数据库迁移，也不改变库存、规则、库存同步或季节窗口逻辑。
+
 ## 7. 当前 API
 
 | 方法与路径 | 成功结果 | 常见错误 |
@@ -367,6 +392,7 @@ Alembic `20261231_0013` 为 `inventory_sync_runs` 增加可空 `retry_of_run_id`
 | `GET /api/v1/review-sla/notifications` | 200，按稳定顺序分页返回当前用户自己的提醒及全局未读数 | 401 未认证；422 `unread_only/limit/offset` 无效 |
 | `POST /api/v1/review-sla/notifications/{notification_id}/read` | 200，接收人幂等标记已读并返回提醒记录 | 401 未认证；403 角色权限不足或 CSRF 无效；404 提醒不存在或不属于当前用户 |
 | `POST /api/v1/executions/listings` | 200，提交后的执行任务；`platform` 支持 `sandbox` 和 `shopify`，默认 `sandbox` | 404 审核任务不存在；409 未批准、幂等键冲突或跨平台复用；422 请求无效；503 目标平台连接器未配置 |
+| `POST /api/v1/executions/preflight` | 200，只读返回按请求顺序排列的 1 至 50 项可提交结论、稳定问题代码与固定中文原因 | 401 未认证；403 缺 CSRF 或缺少 `execution:write`；422 平台、编号列表、重复/空编号或未知字段无效，错误不回显输入 |
 | `GET /api/v1/executions` | 200，按可选平台与状态筛选后的执行分页列表，`total` 为过滤后总数 | 401 未认证；403 缺少 `execution:read`；422 平台、状态、分页参数无效 |
 | `GET /api/v1/executions/{id}` | 200，执行详情 | 404 执行任务不存在 |
 | `GET /api/v1/executions/platforms` | 200，仅返回 sandbox 与 shopify 的平台标识和当前可用状态 | 401 未认证；403 缺少 `execution:read` |

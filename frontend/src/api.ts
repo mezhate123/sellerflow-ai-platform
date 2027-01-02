@@ -13,6 +13,7 @@ import type {
   ExecutionListResponse,
   ExecutionPlatform,
   ExecutionPlatformListResponse,
+  ExecutionPreflightResponse,
   ExecutionStatus,
   InventoryBatchItem,
   InventoryBatchResponse,
@@ -453,6 +454,20 @@ export function listExecutions(
 /** 查询当前进程已装配的平台能力, 仅返回平台标识和是否可用. */
 export function listExecutionPlatforms(): Promise<ExecutionPlatformListResponse> {
   return request<ExecutionPlatformListResponse>("/api/v1/executions/platforms");
+}
+
+/** 在正式发布前只读检查 1 至 50 份审核任务, 请求只发送平台和任务编号. */
+export function preflightExecutions(
+  platform: ExecutionPlatform,
+  listingTaskIds: string[],
+): Promise<ExecutionPreflightResponse> {
+  return request<ExecutionPreflightResponse>("/api/v1/executions/preflight", {
+    method: "POST",
+    body: JSON.stringify({
+      platform,
+      listing_task_ids: listingTaskIds,
+    }),
+  });
 }
 
 /** 查询库存健康全量摘要和当前问题分页, 避免前端逐页汇总执行记录. */

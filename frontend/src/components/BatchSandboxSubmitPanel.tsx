@@ -1,7 +1,12 @@
 // 批量 sandbox 提交面板: 选择多份已批准定稿, 逐项显示状态并按小批次安全停止.
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, getErrorMessage, submitListingToPlatform } from "../api";
+import {
+  ApiError,
+  getErrorMessage,
+  preflightExecutions,
+  submitListingToPlatform,
+} from "../api";
 import {
   BATCH_EXECUTION_CHUNK_SIZE,
   buildWaitingBatchItems,
@@ -12,7 +17,18 @@ import {
   type BatchExecutionItem,
   type BatchExecutionItemStatus,
 } from "../batchExecution";
-import type { ExecutionDetail, ListingTaskSummary } from "../types";
+import {
+  canReplayExistingExecution,
+  parseExecutionPreflightResponse,
+  preflightErrorMessage,
+  preflightIssueSummary,
+  splitPreflightTaskIds,
+} from "../executionPreflight";
+import type {
+  ExecutionDetail,
+  ListingTaskSummary,
+  SafeExecutionPreflightItem,
+} from "../types";
 
 interface BatchSandboxSubmitPanelProps {
   /** 已批准且当前没有有效执行任务的草稿, 由执行中心统一过滤. */
@@ -50,6 +66,7 @@ export default function BatchSandboxSubmitPanel({
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [preflightNotice, setPreflightNotice] = useState<string | null>(null);
   const itemsRef = useRef<BatchExecutionItem[]>([]);
   const runningRef = useRef(false);
   const stopRequestedRef = useRef(false);
@@ -191,9 +208,93 @@ export default function BatchSandboxSubmitPanel({
     setRunning(true);
     setStopping(false);
     setError(null);
+    setPreflightNotice(null);
     onRunningChange(true);
     try {
-      await runItems(baseItems, actor);
+      let eligibleItems: BatchExecutionItem[];
+      try {
+        // 所有不超过 50 项的分片均通过预检后, 才允许生成新键或发送正式提交.
+        // 只缓存经协议清洗后的安全项, 避免未经校验的后端文案进入界面.
+        const preflightItems = new Map<string, SafeExecutionPreflightItem>();
+        for (const chunk of splitPreflightTaskIds(baseItems.map((item) => item.taskId))) {
+          const rawPreflight = await preflightExecutions("sandbox", chunk);
+          const parsed = parseExecutionPreflightResponse(
+            rawPreflight,
+            "sandbox",
+            chunk,
+          );
+          for (const item of parsed.items) {
+            preflightItems.set(item.listing_task_id, item);
+          }
+        }
+        const decisions = baseItems.map((item) => {
+          const result = preflightItems.get(item.taskId);
+          if (!result) {
+            throw new Error(preflightErrorMessage(new Error("missing preflight item")));
+          }
+          const replayable = canReplayExistingExecution(
+            result,
+            item.idempotencyKey !== null,
+          );
+          return {
+            item,
+            allowed: result.submittable || replayable,
+            message: preflightIssueSummary(result),
+          };
+        });
+        const blockedByTask = new Map(
+          decisions
+            .filter((decision) => !decision.allowed)
+            .map((decision) => [decision.item.taskId, decision.message]),
+        );
+        eligibleItems = decisions
+          .filter((decision) => decision.allowed)
+          .map((decision) => decision.item);
+        updateItems((current) =>
+          current.map((currentItem) => {
+            const blockedMessage = blockedByTask.get(currentItem.taskId);
+            if (blockedMessage !== undefined) {
+              return {
+                ...currentItem,
+                status: "failed",
+                retryable: false,
+                // 普通阻断不能继续占用旧键, 避免后续误把已失效尝试读回为新提交.
+                idempotencyKey: null,
+                message: `发布前预检阻断：${blockedMessage}`,
+              };
+            }
+            if (eligibleItems.some((item) => item.taskId === currentItem.taskId)) {
+              return {
+                ...currentItem,
+                status: "waiting",
+                retryable: true,
+                message: "发布前预检通过，等待提交",
+              };
+            }
+            return currentItem;
+          }),
+        );
+        setPreflightNotice(
+          blockedByTask.size > 0
+            ? `发布前预检完成：可提交 ${eligibleItems.length} 份，阻断 ${blockedByTask.size} 份。`
+            : `发布前预检完成：可提交 ${eligibleItems.length} 份。`,
+        );
+      } catch (caught) {
+        setError(preflightErrorMessage(caught));
+        // 预检失败发生在正式提交和建键之前, 此时所有旧键仍保持原样.
+        return;
+      }
+      if (stopRequestedRef.current) {
+        updateItems((current) =>
+          current.map((item) =>
+            eligibleItems.some((target) => target.taskId === item.taskId)
+              ? { ...item, message: "已在预检阶段停止，等待继续" }
+              : item,
+          ),
+        );
+        return;
+      }
+      await runItems(eligibleItems, actor);
     } finally {
       try {
         // 先等待父级刷新服务端事实, 刷新完成前继续保持运行互斥, 防止重复提交.
@@ -318,6 +419,7 @@ export default function BatchSandboxSubmitPanel({
       </div>
 
       {error ? <div className="action-error" role="alert">{error}</div> : null}
+      {preflightNotice ? <div className="batch-preflight-notice" role="status">{preflightNotice}</div> : null}
       {items.length > 0 ? (
         <div className="batch-submit-results" aria-live="polite">
           <div className="batch-submit-progress" role="status">

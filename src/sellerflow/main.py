@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sellerflow import __version__
 from sellerflow.api.audit_events import create_audit_router
 from sellerflow.api.auth import create_auth_router, create_user_admin_router
+from sellerflow.api.execution_preflight import create_execution_preflight_router
 from sellerflow.api.executions import create_execution_router
 from sellerflow.api.inventory_health import create_inventory_health_router
 from sellerflow.api.inventory_rule_preview import create_inventory_rule_preview_router
@@ -101,6 +102,8 @@ def create_app(
         shopify_adapter=shopify_adapter,
     )
     application.include_router(create_execution_router(execution_service, access))
+    # 发布前预检只读任务与执行快照, 不写入执行意图、审计或幂等键, 也不调用平台适配器.
+    application.include_router(create_execution_preflight_router(execution_service, access))
     application.include_router(create_inventory_health_router(execution_service, access))
     application.include_router(create_inventory_rule_router(rule_store, access))
     # 预演只读取执行快照并模拟候选参数, 不写入规则版本、库存观察或执行动作。

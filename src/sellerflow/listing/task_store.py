@@ -4,6 +4,7 @@ import json
 import sqlite3
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
@@ -244,6 +245,18 @@ _PRIORITY_LABELS: dict[ListingTaskPriority, str] = {
 _SLA_ACTIVE_STATUSES = frozenset({ListingTaskStatus.NEEDS_REVIEW, ListingTaskStatus.RETURNED})
 
 
+@dataclass(frozen=True)
+class ListingTaskPreflightSnapshot:
+    """发布前预检所需的最小审核任务投影, 不包含原文、事实或审核资料."""
+
+    id: str
+    status: str
+    sku: str
+    current_version: int
+    approved_version: int | None
+    draft_json: str | None
+
+
 class TaskAssignmentPermissionError(Exception):
     """审核员尝试认领或释放不属于自己的任务时抛出, 对应 HTTP 403."""
 
@@ -338,6 +351,80 @@ class ReviewTaskStore:
         """在只读审计查询前初始化审核表, 避免数据库为空或尚未产生审核任务时查询失败."""
         with self._connection():
             pass
+
+    def get_preflight_snapshots(
+        self, task_ids: list[str]
+    ) -> dict[str, ListingTaskPreflightSnapshot]:
+        """只读批量读取预检所需字段, 缺表或缺列时不得顺带建表或迁移."""
+        unique_ids = tuple(dict.fromkeys(task_ids))
+        if not unique_ids:
+            return {}
+        # SQLite 连接即使开启 query_only 也可能创建空文件, 因此先确认已有数据库文件.
+        if (
+            not is_postgres_target(self._database_target)
+            and not Path(self._database_target).exists()
+        ):
+            return {}
+
+        placeholders = ", ".join("?" for _ in unique_ids)
+        # 仅拼接受限占位符数量, 所有值仍由参数绑定.
+        query = (
+            "SELECT t.id AS id, t.status AS status, t.sku AS sku, "  # noqa: S608
+            "t.current_version AS current_version, "
+            "t.approved_version AS approved_version, v.draft_json AS draft_json "
+            "FROM listing_tasks AS t "
+            "LEFT JOIN listing_task_versions AS v "
+            "ON v.task_id = t.id AND v.version = t.approved_version "
+            f"WHERE t.id IN ({placeholders})"
+        )
+        with database_connection(self._database_target, read_only=True) as connection:
+            task_columns = self._readonly_table_columns(connection, "listing_tasks")
+            required_task_columns = {
+                "id",
+                "status",
+                "sku",
+                "current_version",
+                "approved_version",
+            }
+            version_columns = self._readonly_table_columns(connection, "listing_task_versions")
+            # 任一必需表或列尚不存在都视为没有可预检任务, 不能借只读请求执行 DDL.
+            if not required_task_columns.issubset(task_columns):
+                return {}
+            if not {"task_id", "version", "draft_json"}.issubset(version_columns):
+                return {}
+            rows = connection.execute(query, unique_ids).fetchall()
+
+        snapshots: dict[str, ListingTaskPreflightSnapshot] = {}
+        for row in rows:
+            approved_version = (
+                int(row["approved_version"]) if row["approved_version"] is not None else None
+            )
+            snapshots[str(row["id"])] = ListingTaskPreflightSnapshot(
+                id=str(row["id"]),
+                status=str(row["status"]),
+                sku=str(row["sku"]),
+                current_version=int(row["current_version"]),
+                approved_version=approved_version,
+                draft_json=(str(row["draft_json"]) if row["draft_json"] is not None else None),
+            )
+        return snapshots
+
+    def _readonly_table_columns(self, connection: sqlite3.Connection, table_name: str) -> set[str]:
+        """只读取得固定业务表列名, 不执行任何建表、补列或迁移语句."""
+        if is_postgres_target(self._database_target):
+            rows = connection.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = ?",
+                (table_name,),
+            ).fetchall()
+            return {str(row["column_name"]) for row in rows}
+        if table_name == "listing_tasks":
+            rows = connection.execute("PRAGMA table_info(listing_tasks)").fetchall()
+        elif table_name == "listing_task_versions":
+            rows = connection.execute("PRAGMA table_info(listing_task_versions)").fetchall()
+        else:
+            return set()
+        return {str(row["name"]) for row in rows}
 
     @staticmethod
     def _ensure_sqlite_provenance_columns(connection: sqlite3.Connection) -> None:
