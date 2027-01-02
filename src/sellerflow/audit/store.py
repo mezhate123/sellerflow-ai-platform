@@ -259,6 +259,8 @@ SELECT
         WHEN 'user_updated' THEN '更新本地账号'
         WHEN 'password_changed' THEN '用户修改密码'
         WHEN 'password_reset' THEN '管理员重置密码'
+        WHEN 'session_revoked' THEN '撤销登录会话'
+        WHEN 'other_sessions_revoked' THEN '撤销其他登录会话'
         ELSE '认证事件'
     END AS summary,
     e.detail AS raw_detail,

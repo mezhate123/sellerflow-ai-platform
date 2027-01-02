@@ -2527,7 +2527,8 @@ button:disabled {
 @media (max-width: 760px) { .execution-retry-panel > button { width: 100%; } }
 
 /* 本地账号密码生命周期: 登录后入口、管理员重置表单和一次性结果提示. */
-.account-password-button {
+.account-password-button,
+.account-sessions-button {
   padding: 6px 9px;
   color: #dbeafe;
   font-size: 11px;
@@ -2537,7 +2538,8 @@ button:disabled {
   border-radius: 8px;
 }
 
-.account-password-button:hover {
+.account-password-button:hover,
+.account-sessions-button:hover {
   background: rgb(30 64 175 / 60%);
 }
 
@@ -2557,6 +2559,102 @@ button:disabled {
 
 .change-password-dialog {
   width: min(520px, 100%);
+}
+
+/* 登录会话弹窗: 展示创建/到期时间, 当前会话只读, 其他会话可单条或批量撤销. */
+.active-sessions-dialog {
+  width: min(620px, 100%);
+}
+
+.active-sessions-notice {
+  margin-bottom: 12px;
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #166534;
+  background: var(--green-soft);
+  border: 1px solid #bbf7d0;
+  border-radius: 9px;
+}
+
+.active-sessions-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.active-sessions-state {
+  padding: 22px 12px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+}
+
+.active-sessions-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.active-session {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.active-session.current {
+  background: var(--blue-soft);
+  border-color: #bfdbfe;
+}
+
+.active-session-meta {
+  min-width: 0;
+}
+
+.active-session-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 13px;
+}
+
+.active-session-chip {
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #1d4ed8;
+  background: #dbeafe;
+  border-radius: 999px;
+}
+
+.active-session-meta p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+@media (max-width: 560px) {
+  .active-session {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 }
 
 .login-notice {

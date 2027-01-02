@@ -26,6 +26,9 @@ const apiMocks = vi.hoisted(() => ({
   getListingVersion: vi.fn(),
   getMyWork: vi.fn(),
   changeOwnPassword: vi.fn(),
+  listActiveSessions: vi.fn(),
+  revokeActiveSession: vi.fn(),
+  revokeOtherActiveSessions: vi.fn(),
   assignListingTask: vi.fn(),
   updateListingPlan: vi.fn(),
   createListingSourceRevision: vi.fn(),
@@ -221,6 +224,19 @@ beforeEach(() => {
   });
   apiMocks.getMyWork.mockResolvedValue({ assigned_tasks: [], unresolved_mentions: [], unassigned_pending_tasks: 0, overdue_tasks: 0, urgent_tasks: 0 });
   apiMocks.changeOwnPassword.mockResolvedValue({ message: "密码已修改, 请使用新密码重新登录" });
+  apiMocks.listActiveSessions.mockResolvedValue([
+    {
+      session_id: "session-current",
+      created_at: "2026-12-30T08:00:00+00:00",
+      expires_at: "2026-12-31T08:00:00+00:00",
+      is_current: true,
+    },
+  ]);
+  apiMocks.revokeActiveSession.mockResolvedValue({ message: "登录会话已撤销", revoked_count: 1 });
+  apiMocks.revokeOtherActiveSessions.mockResolvedValue({
+    message: "已撤销其他全部活动会话",
+    revoked_count: 0,
+  });
 });
 
 afterEach(() => {
@@ -362,6 +378,22 @@ describe("运营审核工作台根组件", () => {
     ));
     expect(await screen.findByRole("heading", { name: "登录运营工作台" })).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("密码已修改, 请使用新密码重新登录");
+  });
+
+  /** 验证顶部入口打开登录会话弹窗, 读取当前账号会话且不泄露内存中的 CSRF 令牌. */
+  it("从顶部打开登录会话弹窗并读取当前账号的活动会话", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "运营总览" });
+
+    fireEvent.click(screen.getByRole("button", { name: "登录会话" }));
+
+    expect(await screen.findByRole("heading", { name: "登录会话" })).toBeInTheDocument();
+    await waitFor(() => expect(apiMocks.listActiveSessions).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("当前会话")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("csrf-test-token");
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭登录会话" }));
+    expect(screen.queryByRole("heading", { name: "登录会话" })).toBeNull();
   });
 
   /** 验证应用视图完整恢复八项条件、保留独立状态页签, 并在手动修改后取消当前标记. */

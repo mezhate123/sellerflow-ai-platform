@@ -11,15 +11,24 @@ from pathlib import Path
 from uuid import uuid4
 
 from sellerflow.auth.errors import (
+    CurrentSessionRevocationError,
     InvalidCredentialsError,
     InvalidCurrentPasswordError,
     LastAdminProtectionError,
     PasswordUnchangedError,
     SelfPasswordResetError,
+    SessionNotFoundError,
     UserAlreadyExistsError,
     UserNotFoundError,
 )
-from sellerflow.auth.models import Role, SessionGrant, SessionRecord, User, UserUpdateRequest
+from sellerflow.auth.models import (
+    ActiveSession,
+    Role,
+    SessionGrant,
+    SessionRecord,
+    User,
+    UserUpdateRequest,
+)
 from sellerflow.auth.password import hash_password, validate_password_strength, verify_password
 from sellerflow.database import DatabaseTarget, database_connection, is_postgres_target
 
@@ -75,6 +84,11 @@ def _now() -> datetime:
 def _digest(value: str) -> str:
     """只保存高熵会话与 CSRF 令牌的 SHA-256, 数据库泄露时不能直接复用令牌."""
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _public_session_id(token_hash: str) -> str:
+    """从数据库摘要二次派生稳定公开编号, 避免把会话摘要本身返回给前端."""
+    return hashlib.sha256(f"sellerflow:auth-session:{token_hash}".encode()).hexdigest()[:32]
 
 
 class AuthStore:
@@ -200,9 +214,10 @@ class AuthStore:
 
     def resolve_session(self, token: str) -> SessionRecord | None:
         """只返回未撤销、未过期且账号仍启用的会话, 否则统一视为未登录."""
-        with self._connection() as connection:
+        # 普通请求解析会话只读取既有表, 不在每次鉴权时执行建表或兼容迁移.
+        with database_connection(self._database_target, read_only=True) as connection:
             row = connection.execute(
-                "SELECT s.csrf_token, s.expires_at, u.* FROM auth_sessions s "
+                "SELECT s.token_hash, s.csrf_token, s.expires_at, u.* FROM auth_sessions s "
                 "JOIN auth_users u ON u.id = s.user_id WHERE s.token_hash = ? "
                 "AND s.revoked_at IS NULL",
                 (_digest(token),),
@@ -216,6 +231,7 @@ class AuthStore:
             user=self._build_user(row),
             csrf_token=str(row["csrf_token"]),
             expires_at=expires_at,
+            session_id=_public_session_id(str(row["token_hash"])),
         )
 
     def verify_csrf(self, record: SessionRecord, token: str) -> bool:
@@ -230,6 +246,141 @@ class AuthStore:
                 "AND revoked_at IS NULL",
                 (_now().isoformat(), _digest(token)),
             )
+
+    def list_active_sessions(
+        self, user_id: str, current_session_id: str | None
+    ) -> list[ActiveSession]:
+        """只读返回当前账号仍有效的会话, 按创建时间倒序再按公开编号正序稳定排序."""
+        now = _now()
+        # 会话列表绝不能触发建表或写入; 独立只读连接也防止误写认证证据.
+        with database_connection(self._database_target, read_only=True) as connection:
+            rows = connection.execute(
+                "SELECT token_hash, created_at, expires_at FROM auth_sessions "
+                "WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?",
+                (user_id, now.isoformat()),
+            ).fetchall()
+        sessions = [
+            ActiveSession(
+                session_id=_public_session_id(str(row["token_hash"])),
+                created_at=datetime.fromisoformat(str(row["created_at"])),
+                expires_at=datetime.fromisoformat(str(row["expires_at"])),
+                is_current=_public_session_id(str(row["token_hash"])) == current_session_id,
+            )
+            for row in rows
+        ]
+        # 公开编号由摘要派生, SQL 不直接具备相同列; 两次稳定排序保持约定顺序.
+        sessions.sort(key=lambda item: item.session_id)
+        sessions.sort(key=lambda item: item.created_at, reverse=True)
+        return sessions
+
+    def revoke_other_session(
+        self,
+        user_id: str,
+        current_session_id: str | None,
+        session_id: str,
+        actor: str,
+    ) -> None:
+        """撤销当前账号的一条其他有效会话, 并在同一事务写入固定原因审计."""
+        if current_session_id is not None and secrets.compare_digest(
+            current_session_id, session_id
+        ):
+            raise CurrentSessionRevocationError("当前会话不能在此撤销, 请使用退出登录")
+        now = _now()
+        now_text = now.isoformat()
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                account = connection.execute(
+                    "SELECT username, display_name FROM auth_users WHERE id = ?",
+                    (user_id,),
+                ).fetchone()
+                rows = connection.execute(
+                    "SELECT token_hash FROM auth_sessions "
+                    "WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?",
+                    (user_id, now_text),
+                ).fetchall()
+                target_hash = next(
+                    (
+                        str(row["token_hash"])
+                        for row in rows
+                        if _public_session_id(str(row["token_hash"])) == session_id
+                    ),
+                    None,
+                )
+                if account is None or target_hash is None:
+                    raise SessionNotFoundError("登录会话不存在")
+                updated = connection.execute(
+                    "UPDATE auth_sessions SET revoked_at = ? WHERE token_hash = ? "
+                    "AND user_id = ? AND revoked_at IS NULL AND expires_at > ?",
+                    (now_text, target_hash, user_id, now_text),
+                )
+                if updated.rowcount != 1:
+                    raise SessionNotFoundError("登录会话不存在")
+                self._insert_event(
+                    connection,
+                    "session_revoked",
+                    actor,
+                    user_id,
+                    str(account["username"]),
+                    str(account["display_name"]),
+                    "用户主动撤销指定登录会话",
+                )
+                connection.execute("COMMIT")
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+
+    def revoke_other_sessions(
+        self,
+        user_id: str,
+        current_session_id: str | None,
+        actor: str,
+    ) -> int:
+        """撤销当前账号除当前会话外全部有效会话; 零项变更不写审计并支持幂等重试."""
+        now_text = _now().isoformat()
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                account = connection.execute(
+                    "SELECT username, display_name FROM auth_users WHERE id = ?",
+                    (user_id,),
+                ).fetchone()
+                rows = connection.execute(
+                    "SELECT token_hash FROM auth_sessions "
+                    "WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?",
+                    (user_id, now_text),
+                ).fetchall()
+                revoked_count = 0
+                for row in rows:
+                    token_hash = str(row["token_hash"])
+                    if (
+                        current_session_id is not None
+                        and _public_session_id(token_hash) == current_session_id
+                    ):
+                        continue
+                    # 逐条执行以取得准确影响行数, 并发重复撤销时不会高估数量.
+                    updated = connection.execute(
+                        "UPDATE auth_sessions SET revoked_at = ? WHERE token_hash = ? "
+                        "AND user_id = ? AND revoked_at IS NULL AND expires_at > ?",
+                        (now_text, token_hash, user_id, now_text),
+                    )
+                    if updated.rowcount == 1:
+                        revoked_count += 1
+                if revoked_count > 0 and account is not None:
+                    self._insert_event(
+                        connection,
+                        "other_sessions_revoked",
+                        actor,
+                        user_id,
+                        str(account["username"]),
+                        str(account["display_name"]),
+                        "用户主动撤销其他全部登录会话",
+                    )
+                connection.execute("COMMIT")
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+        return revoked_count
 
     def list_users(self) -> list[User]:
         """按创建时间返回全部账号, 供管理员页面查看角色与启停状态."""

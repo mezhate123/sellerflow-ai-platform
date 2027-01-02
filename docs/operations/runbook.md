@@ -172,7 +172,32 @@ Invoke-WebRequest 'http://127.0.0.1:8000/api/v1/review-metrics/trends/export?sco
 - 管理员不能通过重置入口修改自己，也不能借改密绕过当前密码校验；管理员本人使用右上角“修改密码”。最后一名启用管理员仍受停用/降级保护。
 - `password_changed` 与 `password_reset` 进入统一认证审计且只记录可信操作人、目标账号、原因及会话/锁定处理说明；不要在任何原因或截图中填写密码、哈希或会话令牌。
 
-### 4.6 审核 SLA 站内提醒
+### 4.6 本人登录会话管理
+
+启用认证时，登录后点击页面顶部“登录会话”，应打开当前账号的活动会话弹窗。弹窗中的每一项只展示公开的会话编号、创建时间、过期时间和“当前会话/当前浏览器”标记；当前浏览器会话没有单条撤销按钮。验证前可在两个不同浏览器会话中登录同一账号，再确认列表按服务端顺序显示，并能通过 `GET /api/v1/auth/sessions` 读取相同结果：
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/auth/sessions' `
+  -WebSession $session
+```
+
+单条撤销和批量撤销都需要当前账号的 `auth:self` 权限、有效 Cookie 会话及写请求 CSRF 令牌。单条撤销只允许撤销其他有效会话；当前浏览器会话应返回 409，并提示使用退出登录。目标不存在、属于其他账号、已撤销或已过期时统一返回 404，不能据此探测其他账号的会话；公开会话编号不是 32 位小写十六进制时返回 422。成功撤销其他会话后弹窗应重新读取列表，单条响应中的 `revoked_count` 为 1，批量撤销响应返回实际撤销数量。再次批量撤销应保持幂等并返回 0，零项撤销不追加审计。
+
+```powershell
+Invoke-RestMethod -Method Delete `
+  -Uri 'http://127.0.0.1:8000/api/v1/auth/sessions/<公开会话编号>' `
+  -Headers @{ 'X-CSRF-Token' = $csrf } `
+  -WebSession $session
+
+Invoke-RestMethod -Method Post `
+  -Uri 'http://127.0.0.1:8000/api/v1/auth/sessions/revoke-others' `
+  -Headers @{ 'X-CSRF-Token' = $csrf } `
+  -WebSession $session
+```
+
+未登录调用列表或撤销接口应返回 401；缺少或错误 CSRF 的写请求应返回 403。会话列表只读，不调用任何平台适配器，也不写执行任务、动作、审计或幂等键；会话撤销只在同一事务中更新会话状态和追加固定认证审计。验证响应、页面、审计、日志和截图不得包含原始令牌、会话摘要、Cookie、Authorization、CSRF、数据库 URL 或完整请求体。未启用认证的本地模式下列表返回空数组、单条撤销返回 404、批量撤销返回 0 且不写审计。
+
+### 4.7 审核 SLA 站内提醒
 
 管理员登录并取得当前会话的 CSRF 令牌后，可手工触发一次幂等扫描：
 
@@ -207,7 +232,7 @@ Invoke-RestMethod -Method Post `
 
 重复标记同一提醒不会覆盖首次 `read_at`；提醒不存在或不属于当前用户时统一返回 404，不泄露其他接收人的归属。提醒和统一审计只保存固定模板中的 SKU、UTC 截止时间和提醒阶段，不得写入商品名称、商品原文、提示词正文、完整请求体、密钥或完整请求头。
 
-### 4.7 库存健康与补货待办只读查询
+### 4.8 库存健康与补货待办只读查询
 
 库存中心页面通过 `GET /api/v1/inventory-health` 读取当前 sandbox 规则基线、全量摘要和补货待办。手工验证：
 
@@ -238,7 +263,7 @@ uv run --no-sync pyright
 uv run --no-sync pytest -q
 ```
 
-截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `309 passed, 2 skipped`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0013`、库存同步幂等闭环、密码重置与会话/锁定处理、完整业务以及降级/再升级。
+截至本手册更新时，后端应得到 Ruff 通过、Pyright `0 errors`、pytest `316 passed, 2 skipped`；其中 2 项 PostgreSQL 集成测试在未提供独立测试库时按设计跳过。使用独立隔离 PostgreSQL 测试库时，两项集成测试应全部通过，包括 Alembic 空库升级到 `20261231_0013`、库存同步幂等闭环、密码重置与会话/锁定处理、完整业务以及降级/再升级。
 
 ### 5.2 前端
 
@@ -249,7 +274,7 @@ npm test -- --run
 npm run build
 ```
 
-截至本手册更新时，前端应得到 TypeScript 通过、Vitest `151 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
+截至本手册更新时，前端应得到 TypeScript 通过、Vitest `163 passed`、Vite 生产构建成功。`frontend/dist/` 为可重新生成的构建产物，当前已被 Git 忽略。
 
 ## 6. 数据位置、备份与恢复
 

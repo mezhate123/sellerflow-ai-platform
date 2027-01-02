@@ -12,6 +12,7 @@ import {
   listExecutions,
   listExecutionPlatforms,
   getReviewQualityTrends,
+  listActiveSessions,
   listListingTasks,
   listReviewSlaNotifications,
   loginSession,
@@ -19,6 +20,8 @@ import {
   pauseExecution,
   reconcileExecution,
   resetAuthUserPassword,
+  revokeActiveSession,
+  revokeOtherActiveSessions,
   retryExecution,
   saveListingDraft,
   scanReviewSla,
@@ -152,6 +155,83 @@ describe("审核工作台 API 客户端", () => {
       current_password: "current-password-123",
       new_password: "new-password-123",
     });
+  });
+
+  it("读取活动登录会话使用只读 GET 且不携带写请求 CSRF", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([
+      {
+        session_id: "session-current",
+        created_at: "2026-12-31T00:00:00+00:00",
+        expires_at: "2026-12-31T12:00:00+00:00",
+        is_current: true,
+      },
+    ]), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const sessions = await listActiveSessions();
+
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.session_id).toBe("session-current");
+    const call = fetchMock.mock.calls[0] as [string, RequestInit | undefined];
+    expect(call[0]).toBe("/api/v1/auth/sessions");
+    expect(call[1]?.method).toBeUndefined();
+    expect((call[1]?.headers as Headers | undefined)?.get("X-CSRF-Token")).toBeNull();
+  });
+
+  it("撤销单条会话对编号进行 URL 编码并提交 DELETE 与当前 CSRF", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        user: { id: "u1", username: "reviewer", display_name: "审核员", role: "reviewer", active: true, created_at: "2026-12-31T00:00:00+00:00" },
+        csrf_token: "csrf-session-token",
+        expires_at: "2026-12-31T12:00:00+00:00",
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(
+        JSON.stringify({ message: "登录会话已撤销", revoked_count: 1 }),
+        { status: 200 },
+      ));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await loginSession("reviewer", "current-password-123");
+    const result = await revokeActiveSession("session/one two");
+
+    expect(result).toEqual({ message: "登录会话已撤销", revoked_count: 1 });
+    const call = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(call[0]).toBe("/api/v1/auth/sessions/session%2Fone%20two");
+    expect(call[1].method).toBe("DELETE");
+    expect((call[1].headers as Headers).get("X-CSRF-Token")).toBe("csrf-session-token");
+    expect(call[1].body).toBeUndefined();
+  });
+
+  it("撤销其他全部会话使用 POST 且成功后保留内存 CSRF 供后续写请求复用", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        user: { id: "u1", username: "reviewer", display_name: "审核员", role: "reviewer", active: true, created_at: "2026-12-31T00:00:00+00:00" },
+        csrf_token: "csrf-keep-token",
+        expires_at: "2026-12-31T12:00:00+00:00",
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(
+        JSON.stringify({ message: "已撤销其他全部活动会话", revoked_count: 2 }),
+        { status: 200 },
+      ))
+      .mockResolvedValueOnce(new Response(
+        JSON.stringify({ message: "已撤销其他全部活动会话", revoked_count: 0 }),
+        { status: 200 },
+      ));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await loginSession("reviewer", "current-password-123");
+    const first = await revokeOtherActiveSessions();
+    const second = await revokeOtherActiveSessions();
+
+    expect(first).toEqual({ message: "已撤销其他全部活动会话", revoked_count: 2 });
+    expect(second.revoked_count).toBe(0);
+    const firstCall = fetchMock.mock.calls[1] as [string, RequestInit];
+    const secondCall = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(firstCall[0]).toBe("/api/v1/auth/sessions/revoke-others");
+    expect(firstCall[1].method).toBe("POST");
+    expect((firstCall[1].headers as Headers).get("X-CSRF-Token")).toBe("csrf-keep-token");
+    // 第二次写请求仍带同一 CSRF, 说明撤销其他会话不会清除当前浏览器内存令牌.
+    expect((secondCall[1].headers as Headers).get("X-CSRF-Token")).toBe("csrf-keep-token");
   });
 
   it("管理员重置密码使用目标路径并提交新密码、原因和 CSRF", async () => {

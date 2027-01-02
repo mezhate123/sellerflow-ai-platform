@@ -34,6 +34,7 @@ import RuleConfiguration from "./components/RuleConfiguration";
 import RuleFeedbackCenter from "./components/RuleFeedbackCenter";
 import LoginPage from "./components/LoginPage";
 import AccountManagement from "./components/AccountManagement";
+import ActiveSessionsDialog from "./components/ActiveSessionsDialog";
 import ChangePasswordDialog from "./components/ChangePasswordDialog";
 import QueueSidebar, {
   EMPTY_QUEUE_CONTROLS,
@@ -164,6 +165,7 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [batchTaskOpen, setBatchTaskOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [activeSessionsOpen, setActiveSessionsOpen] = useState(false);
 
   // 队列加载: 筛选条件或刷新标记变化时重新请求, 并在可能时保持当前选中任务.
   useEffect(() => {
@@ -881,6 +883,7 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
           <span className="environment-chip">
             <i aria-hidden="true" /> {session.user.display_name} · {session.user.role}
           </span>
+          <button className="account-sessions-button" type="button" onClick={() => setActiveSessionsOpen(true)}>登录会话</button>
           <button className="account-password-button" type="button" onClick={() => setChangePasswordOpen(true)}>修改密码</button>
           <button className="logout-button" type="button" onClick={onLogout}>退出登录</button>
         </div>
@@ -1002,6 +1005,7 @@ function Workbench({ session, onLogout, onCredentialsChanged }: WorkbenchProps) 
       {newTaskOpen ? <NewTaskDialog onClose={() => setNewTaskOpen(false)} onCreate={handleCreate} /> : null}
       {batchTaskOpen ? <BatchTaskDialog onClose={() => setBatchTaskOpen(false)} onComplete={(result: BatchImportResponse) => { setNotice(`批量导入完成：成功 ${result.created_count} 条，失败 ${result.failed_count} 条。`); setFilter("needs_review"); setQueuePage(0); setRefreshKey((value) => value + 1); }} /> : null}
       {changePasswordOpen ? <ChangePasswordDialog onClose={() => setChangePasswordOpen(false)} onChanged={onCredentialsChanged} /> : null}
+      {activeSessionsOpen ? <ActiveSessionsDialog onClose={() => setActiveSessionsOpen(false)} /> : null}
     </div>
   );
 }

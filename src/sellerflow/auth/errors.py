@@ -27,3 +27,11 @@ class PasswordUnchangedError(Exception):
 
 class SelfPasswordResetError(Exception):
     """管理员试图通过重置入口修改自己的密码时抛出, 必须走验证当前密码的自助入口."""
+
+
+class SessionNotFoundError(Exception):
+    """目标会话不存在、不属于当前账号、已撤销或已过期时统一抛出."""
+
+
+class CurrentSessionRevocationError(Exception):
+    """当前浏览器会话禁止通过会话管理接口撤销, 必须使用退出登录."""
