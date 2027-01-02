@@ -30,6 +30,7 @@ from sellerflow.execution.shopify_simulator import (
 )
 from sellerflow.execution.store import ExecutionStore
 from sellerflow.inventory_sync.service import InventorySyncService
+from sellerflow.inventory_sync.simulator import InventorySimulator
 from sellerflow.inventory_sync.source import InventorySourceAdapter
 from sellerflow.inventory_sync.store import InventorySyncStore
 from sellerflow.listing.provider import (
@@ -173,6 +174,28 @@ def create_shopify_simulator_app(
         auth_enabled=auth_enabled,
         cookie_secure=cookie_secure,
         shopify_adapter=create_shopify_simulator_adapter(simulator),
+    )
+
+
+def create_inventory_simulator_app(
+    *,
+    task_store: ReviewTaskStore | None = None,
+    auth_enabled: bool = True,
+    cookie_secure: bool = False,
+    simulator: InventorySimulator | None = None,
+) -> FastAPI:
+    """显式启用本地库存源模拟入口, 不读取真实 ERP、仓库或模型配置.
+
+    该入口复用正式库存同步服务、持久化、幂等与规则执行链, 只把库存源替换成
+    进程内确定性场景. 默认先返回零库存再返回补货结果, 便于本地跑通暂停和
+    恢复; 可选参数只用于测试注入, 不提供任何 HTTP 故障控制面.
+    """
+    return create_app(
+        generator=LocalListingGenerator(),
+        task_store=task_store,
+        auth_enabled=auth_enabled,
+        cookie_secure=cookie_secure,
+        inventory_source_adapter=(simulator if simulator is not None else InventorySimulator()),
     )
 
 

@@ -19,10 +19,12 @@ from sellerflow.inventory_sync.models import (
     InventorySyncRunSummary,
 )
 from sellerflow.inventory_sync.service import InventorySyncService
+from sellerflow.inventory_sync.simulator import InventorySimulator
 from sellerflow.inventory_sync.source import InventorySourceAdapter
 from sellerflow.inventory_sync.store import InventorySyncStore
 
 __all__ = [
+    "InventorySimulator",
     "InventorySourceAdapter",
     "InventorySourceItem",
     "InventorySourceUnavailableError",
