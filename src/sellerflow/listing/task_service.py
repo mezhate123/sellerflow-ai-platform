@@ -11,6 +11,8 @@ from sellerflow.listing.provider import ListingGenerator
 from sellerflow.listing.review import find_unknown_field_references, review_listing
 from sellerflow.listing.service import ListingDraftService
 from sellerflow.listing.task_models import (
+    BatchReopenRequest,
+    BatchReopenResponse,
     BatchTaskAssignmentRequest,
     BatchTaskAssignmentResponse,
     DraftEditRequest,
@@ -322,6 +324,11 @@ class ListingTaskService:
     ) -> ListingTaskDetail:
         """用可信操作人重新打开退回任务, 让原版本进入可修订状态并保留退回历史."""
         return self._store.reopen_returned_task(task_id, request.reason, actor)
+
+    def reopen_returned_tasks(self, request: BatchReopenRequest, actor: str) -> BatchReopenResponse:
+        """把整批已退回任务交给存储层单事务重开, 成功后按请求顺序返回详情."""
+        items = self._store.reopen_returned_tasks(request, actor)
+        return BatchReopenResponse(updated_count=len(items), items=items)
 
     def resolve_issue(
         self, task_id: str, issue_id: str, request: IssueResolutionRequest, actor: str

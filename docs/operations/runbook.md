@@ -157,6 +157,7 @@ Invoke-WebRequest 'http://127.0.0.1:8000/api/v1/review-metrics/trends/export?sco
 - 保存修改：`PATCH /api/v1/listing-drafts/{task_id}`，提交 `editor_name` 和完整 `draft`；
 - 通过或退回：`POST /api/v1/listing-drafts/{task_id}/review`，提交 `action`（`approve`/`return`）、`reviewer_name`、`comment`。退回时 `comment` 必填。
 - 重新打开退回任务：`POST /api/v1/listing-drafts/{task_id}/reopen`，提交至少两个字符的 `reason`。只有 `returned` 状态可重开；任务回到待审核队列，当前版本不变，原退回意见仍保留，操作人来自认证会话。
+- 批量重新打开退回任务：`POST /api/v1/listing-drafts/batch-reopen`，提交 `task_ids`（去首尾空白后 1 至 50 个非空、不重复任务）和至少两个字符的 `reason`。服务端先确认整批任务都存在且全部为 `returned`，再在单事务中把状态改为待审核、清空当前退回元数据并逐项追加 `reopened` 事件；任一不存在返回 404，任一状态不符返回 409，参数非法或携带未知字段返回 422，且不产生部分更新。成功响应按请求顺序返回 `updated_count` 和完整任务详情，草稿版本与原退回历史保持不变，操作人来自认证会话。
 - 下载已批准定稿：`GET /api/v1/listing-drafts/{task_id}/export?format=json`，将 `format` 改为 `csv` 可下载表格版。只有 `approved` 且当前版本等于定稿版本时成功；文件只含页面内容和必要审核元数据，不含供应商原文或内部历史。CSV 以 UTF-8 BOM 打开并已转义公式起始字符。
 - 批量下载定稿：`POST /api/v1/listing-drafts/batch-export`，提交 `task_ids`（1 至 100 个且不重复）和 `export_format`（`csv` 或 `json`）。工作台在“已通过”队列提供跨页勾选和批量按钮；任一任务不存在或未批准时整批拒绝，不生成缺少商品的半份文件。
 - 商品资料更新派生：在任意状态任务详情点击“用更新商品资料派生任务”，至少修改商品名称或商品原文中的一项，填写至少两个字符的原因，可选填写新 SKU；也可调用 `POST /api/v1/listing-drafts/{task_id}/source-revisions`。服务端继承目标站点、数据来源和试用批次，重新生成并保存新的待审核任务，原任务完全不变；新任务详情顶部显示来源任务与版本并可跳回。名称和原文都未变化、超长或非法输入返回 422；模型失败返回 502/503 且不创建任务。生成期间按钮会禁用，若页面提示失败需先修正再提交；接口没有幂等键，不要并发重复提交同一份资料。

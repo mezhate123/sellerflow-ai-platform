@@ -79,6 +79,7 @@ M0 的完成条件是 M0-03 至 M0-07 全部完成并通过验证。当前 M0-03
 | M1-32 | 商品资料更新派生任务与谱系 | 已完成 | PR #64 支持从待审核、已退回或已批准任务提交修正/补充资料派生新待审核任务，可提供新 SKU 并强制填写原因；继承来源归属，重新调用模型和执行当前规则，成功后原子创建 v1，原任务不变。事件记录来源任务/版本、派生类型、改动字段和原因，前端显示谱系与跳转入口。无迁移；重复提交可能创建独立派生任务，当前没有幂等键；分支验证后端 122 passed、2 skipped，前端 22 个测试文件 114 项通过 |
 | M1-33 | 审核质量趋势与 CSV 导出 | 已完成 | PR #65 在 `/api/v1/review-metrics` 增加默认 `real_trial`、可选 `internal/all` 的 UTC 日/周趋势分页与完整范围 CSV 导出；周桶从周一 00:00 UTC 开始，严格校验时间跨度、分桶、分页和 366 桶导出上限。复用现有指标口径并聚合任务、人工编辑、有效问题/误报、漏报线索及规则反馈处置；无样本返回 `null`/`no_samples`。CSV 含 UTF-8 BOM、中文表头、安全文件名和公式注入防护，不输出商品原文、提示词、完整反馈理由或凭据。当前统一审计只读，导出暂不追加访问审计事件；分支验证 131 passed、2 skipped |
 | M1-34 | 审核洞察工作台 | 已完成 | PR #71 新增审核洞察页面，默认查询 `real_trial` 最近 30 个完整 UTC 日，支持 `real_trial`、`internal`、`all`、日桶/周一 00:00 UTC 周桶、730 天范围校验、趋势分页和当前完整范围 CSV 导出；空样本显示空状态而不解释为 0% 误报率或趋势改善。页面同时展示当前登录用户的 SLA 提醒、未读筛选、分页与已读操作，管理员可触发幂等扫描，`operator` 与 `auditor` 保持只读。复用现有后端接口，无后端、数据库迁移或 ADR；分支验证前端 23 个测试文件 132 项通过，未执行真实浏览器端到端下载联调 |
+| M1-35 | 审核任务受控批量重开 | 进行中 | 当前 `feat/review-batch-reopen` 分支已实现 `POST /api/v1/listing-drafts/batch-reopen`：去空白后校验 1 至 50 个非空且不重复任务和 2 至 2000 字符原因，复用 `listing:review`、CSRF 与可信会话操作人；先确认整批任务存在且全部为 `returned`，再在单事务中更新状态、清空当前退回元数据并逐项追加 `reopened` 事件，任一失败整体回滚。响应按请求顺序返回 `updated_count` 与完整详情，草稿版本和原退回历史不变；无迁移、模型或平台调用。分支定向 57 passed、完整 314 passed（2 skipped），等待 PR/CI 合入后再更新当前快照 |
 
 ## M2 执行底座任务看板
 
@@ -115,6 +116,7 @@ M0 的完成条件是 M0-03 至 M0-07 全部完成并通过验证。当前 M0-03
 
 | 检查 | 结果 | 说明 |
 | --- | --- | --- |
+| 审核任务受控批量重开分支检查（`feat/review-batch-reopen`） | 通过（待 PR/CI） | `uv run --no-sync ruff format --check .`、`uv run --no-sync ruff check .`、`uv run --no-sync pyright` 通过；`uv run --no-sync pytest -q tests/test_listing_tasks_api.py tests/test_auth_permissions.py`：57 passed；`uv run --no-sync pytest -q`：314 passed、2 skipped。覆盖成功重开与请求顺序、版本和退回历史保留、统一审计、50 项边界、422/404/409 整批拒绝、事件写入故障整批回滚、认证/CSRF/角色权限与伪造操作人；2 项跳过均因本机未配置 `SELLERFLOW_TEST_DATABASE_URL` |
 | #69 收口前完整门禁（`develop` `a45c703` 对应代码状态） | 通过 | `uv run --no-sync ruff format --check .`：126 个文件符合格式；Ruff 无问题；Pyright `0 errors, 0 warnings, 0 informations`；`uv run --no-sync pytest -q`：309 passed、2 skipped；前端 `npm run typecheck`、25 个测试文件 151 项测试与 Vite 生产构建通过。2 项跳过均因本机未设置 `SELLERFLOW_TEST_DATABASE_URL`，不是失败；容器检查由 PR #72 托管 CI 的 Container build smoke check 验证 |
 | GitHub Actions run `53148286953`（PR #72） | 通过 | Python、Frontend、Container 三项必需检查通过；Squash 提交 `a45c703 feat(inventory): 增加库存健康与补货待办只读视图 (#72)`；变基后完整 pytest 309 passed、2 skipped，前端 25 个测试文件 151 项通过，库存健康定向 15 passed；覆盖五类问题标签、叠加筛选、摘要与稳定分页、严格白名单、规则缺失与旧 SQLite 降级、空库无写入、非法参数及认证权限。无新增数据库迁移，未连接真实 ERP/仓库 |
 | GitHub Actions run `53147168072`（PR #71） | 通过 | Python、Frontend、Container 三项必需检查通过；Squash 提交 `2580953 feat(review): 增加审核洞察工作台 (#71)`；分支验证后端 pytest 220 passed、2 skipped，前端类型检查、23 个测试文件 132 项测试与生产构建通过；覆盖来源与时间范围校验、UTC 日/周桶、无样本语义、分页、完整范围 CSV 字节级 BOM 与安全文件名、SLA 权限和 API 错误路径。仅修改前端与文档，未执行真实浏览器端到端下载联调 |

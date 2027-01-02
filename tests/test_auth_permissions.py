@@ -1279,6 +1279,99 @@ async def test_batch_assignment_validates_bounds_and_rolls_back_rejected_batches
     await admin.aclose()
 
 
+async def test_batch_reopen_requires_review_permission_csrf_and_trusted_actor(
+    tmp_path: Path,
+) -> None:
+    """匿名、无审核权限、缺 CSRF 和伪造操作人均被拒绝, 成功时记录可信账号."""
+    app = build_secure_app(tmp_path)
+    anonymous = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    )
+    admin, admin_csrf = await login_client(app, "admin")
+    reviewer, reviewer_csrf = await login_client(app, "reviewer1")
+    operator, operator_csrf = await login_client(app, "operator")
+    auditor, auditor_csrf = await login_client(app, "auditor")
+
+    returned_tasks: list[dict[str, Any]] = []
+    for sku in ("AUTH-REOPEN-01", "AUTH-REOPEN-02", "AUTH-REOPEN-03"):
+        created = await create_secure_task(admin, admin_csrf, sku)
+        returned = await admin.post(
+            f"/api/v1/listing-drafts/{created['id']}/review",
+            json={
+                "action": "return",
+                "reviewer_name": "管理员",
+                "comment": "等待批量重开权限验证",
+            },
+            headers={"X-CSRF-Token": admin_csrf},
+        )
+        assert returned.status_code == 200
+        returned_tasks.append(returned.json())
+
+    payload = {
+        "task_ids": [returned_tasks[0]["id"], returned_tasks[1]["id"]],
+        "reason": "复核资料后重新修订",
+    }
+    anonymous_response = await anonymous.post("/api/v1/listing-drafts/batch-reopen", json=payload)
+    assert anonymous_response.status_code == 401
+
+    operator_response = await operator.post(
+        "/api/v1/listing-drafts/batch-reopen",
+        json=payload,
+        headers={"X-CSRF-Token": operator_csrf},
+    )
+    auditor_response = await auditor.post(
+        "/api/v1/listing-drafts/batch-reopen",
+        json=payload,
+        headers={"X-CSRF-Token": auditor_csrf},
+    )
+    assert operator_response.status_code == 403
+    assert auditor_response.status_code == 403
+
+    missing_csrf = await reviewer.post("/api/v1/listing-drafts/batch-reopen", json=payload)
+    assert missing_csrf.status_code == 403
+    assert missing_csrf.json()["detail"] == "CSRF 校验失败, 请刷新会话后重试"
+
+    forged_actor = await reviewer.post(
+        "/api/v1/listing-drafts/batch-reopen",
+        json={**payload, "actor": "伪造管理员"},
+        headers={"X-CSRF-Token": reviewer_csrf},
+    )
+    assert forged_actor.status_code == 422
+
+    unchanged = await admin.get(f"/api/v1/listing-drafts/{returned_tasks[0]['id']}")
+    assert unchanged.json()["status"] == "returned"
+    assert unchanged.json()["history"] == returned_tasks[0]["history"]
+
+    reviewer_reopened = await reviewer.post(
+        "/api/v1/listing-drafts/batch-reopen",
+        json=payload,
+        headers={"X-CSRF-Token": reviewer_csrf},
+    )
+    assert reviewer_reopened.status_code == 200
+    reviewer_body = reviewer_reopened.json()
+    assert reviewer_body["updated_count"] == 2
+    assert [item["id"] for item in reviewer_body["items"]] == payload["task_ids"]
+    assert all(
+        item["history"][-1]["actor"] == "审核一号 (reviewer1)"
+        and item["history"][-1]["event_type"] == "reopened"
+        for item in reviewer_body["items"]
+    )
+
+    admin_reopened = await admin.post(
+        "/api/v1/listing-drafts/batch-reopen",
+        json={
+            "task_ids": [returned_tasks[2]["id"]],
+            "reason": "管理员补充复核",
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert admin_reopened.status_code == 200
+    assert admin_reopened.json()["items"][0]["history"][-1]["actor"] == ("平台管理员 (admin)")
+
+    for client in (anonymous, admin, reviewer, operator, auditor):
+        await client.aclose()
+
+
 async def test_task_plan_requires_reviewer_permission_and_uses_trusted_actor(
     tmp_path: Path,
 ) -> None:

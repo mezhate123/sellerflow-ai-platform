@@ -36,6 +36,7 @@ from sellerflow.listing.rule_feedback_models import (
     RuleFeedbackListResponse,
 )
 from sellerflow.listing.task_models import (
+    BatchReopenRequest,
     BatchTaskAssignmentRequest,
     IssueAccuracyFeedbackRecord,
     ListingTaskDetail,
@@ -1161,6 +1162,62 @@ class ReviewTaskStore:
                 ),
             )
         return self.get_task(task_id)
+
+    def reopen_returned_tasks(
+        self, request: BatchReopenRequest, actor: str
+    ) -> list[ListingTaskDetail]:
+        """在单一事务中校验并重开整批退回任务, 任一项失败都不留下部分更新或事件."""
+        now = _utc_now().isoformat()
+        with self._transaction() as connection:
+            rows: list[sqlite3.Row] = []
+            for task_id in request.task_ids:
+                # 先按请求顺序读齐全部任务, 让不存在的任务稳定返回 404.
+                rows.append(self._fetch_task_row(connection, task_id))
+
+            # 写入前验证全批状态, 避免批次中混入非退回任务时出现部分更新.
+            for row in rows:
+                if str(row["status"]) != ListingTaskStatus.RETURNED.value:
+                    raise InvalidTaskStateError(
+                        f"审核任务 {row['id']} 当前状态为 {row['status']}, "
+                        "只有已退回任务可以重新打开修订"
+                    )
+
+            for row in rows:
+                task_id = str(row["id"])
+                version = int(row["current_version"])
+                # 当前展示的退回元数据清空, 原意见仍留在 returned 与 reopened 事件中.
+                connection.execute(
+                    """
+                    UPDATE listing_tasks
+                    SET status = ?, approved_version = NULL, reviewer_name = NULL,
+                        reviewed_at = NULL, review_comment = NULL, updated_at = ?
+                    WHERE id = ? AND status = ?
+                    """,
+                    (
+                        ListingTaskStatus.NEEDS_REVIEW.value,
+                        now,
+                        task_id,
+                        ListingTaskStatus.RETURNED.value,
+                    ),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO listing_task_events (
+                        task_id, event_type, actor, version, occurred_at, details_json
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        task_id,
+                        ReviewEventType.REOPENED.value,
+                        actor,
+                        version,
+                        now,
+                        json.dumps({"comment": request.reason}, ensure_ascii=False),
+                    ),
+                )
+
+        # 事务提交后再读取完整详情, 调用方看到的每项历史都恰好包含本次一条事件.
+        return [self.get_task(task_id) for task_id in request.task_ids]
 
     def assign_task(
         self,

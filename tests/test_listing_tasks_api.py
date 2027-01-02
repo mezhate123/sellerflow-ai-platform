@@ -23,7 +23,7 @@ from sellerflow.listing.models import (
     ListingFact,
     ProductSource,
 )
-from sellerflow.listing.task_models import BatchTaskAssignmentRequest
+from sellerflow.listing.task_models import BatchReopenRequest, BatchTaskAssignmentRequest
 from sellerflow.listing.task_store import ReviewTaskStore
 from sellerflow.main import create_app
 
@@ -110,6 +110,43 @@ async def create_task(client: httpx.AsyncClient) -> dict[str, Any]:
     assert response.status_code == 200
     result: dict[str, Any] = response.json()
     return result
+
+
+async def create_returned_task(
+    client: httpx.AsyncClient, sku: str, comment: str = "请补充商品资料后修订"
+) -> dict[str, Any]:
+    """创建并退回一个审核任务, 供批量重开成功与失败路径复用."""
+    created = await client.post(
+        "/api/v1/listing-drafts",
+        json={**SOURCE_PAYLOAD, "sku": sku},
+    )
+    assert created.status_code == 200
+    task_id = created.json()["id"]
+    returned = await client.post(
+        f"/api/v1/listing-drafts/{task_id}/review",
+        json={"action": "return", "reviewer_name": "退回审核员", "comment": comment},
+    )
+    assert returned.status_code == 200
+    result: dict[str, Any] = returned.json()
+    return result
+
+
+def task_reopen_snapshot(detail: dict[str, Any]) -> dict[str, Any]:
+    """提取批量重开失败时不得改变的业务字段和历史快照."""
+    return {
+        key: deepcopy(detail[key])
+        for key in (
+            "status",
+            "current_version",
+            "approved_version",
+            "reviewer_name",
+            "reviewed_at",
+            "review_comment",
+            "updated_at",
+            "draft",
+            "history",
+        )
+    }
 
 
 async def test_batch_create_keeps_successes_when_one_model_call_fails(tmp_path: Path) -> None:
@@ -383,6 +420,195 @@ async def test_batch_assignment_rolls_back_first_update_when_second_event_insert
         assert after.current_version == before.current_version
         assert after.priority == before.priority
         assert after.status == before.status
+
+
+async def test_batch_reopen_restores_returned_tasks_in_requested_order(
+    client: httpx.AsyncClient,
+) -> None:
+    """多个退回任务可整批重开, 保持请求顺序、版本和历史并写入可信操作人."""
+    first = await create_returned_task(client, "BATCH-REOPEN-FIRST", "首项退回原因")
+    second = await create_returned_task(client, "BATCH-REOPEN-SECOND", "次项退回原因")
+    reason = "供应商已补齐资料, 统一重新修订"
+
+    response = await client.post(
+        "/api/v1/listing-drafts/batch-reopen",
+        json={
+            "task_ids": [f"  {second['id']}  ", first["id"]],
+            "reason": f"  {reason}  ",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["updated_count"] == 2
+    assert [item["id"] for item in body["items"]] == [second["id"], first["id"]]
+    for item, before in zip(body["items"], (second, first), strict=True):
+        assert item["status"] == "needs_review"
+        assert item["current_version"] == before["current_version"]
+        assert item["approved_version"] is None
+        assert item["reviewer_name"] is None
+        assert item["reviewed_at"] is None
+        assert item["review_comment"] is None
+        assert item["draft"] == before["draft"]
+        assert len(item["history"]) == len(before["history"]) + 1
+        assert [event["event_type"] for event in item["history"][-2:]] == [
+            "returned",
+            "reopened",
+        ]
+        event = item["history"][-1]
+        assert event["actor"] == "当前审核人"
+        assert event["version"] == before["current_version"]
+        assert event["comment"] == reason
+
+    audit = await client.get("/api/v1/audit-events", params={"event_type": "reopened"})
+    assert audit.status_code == 200
+    assert audit.json()["total"] == 2
+
+
+async def test_batch_reopen_validates_payload_and_rejects_all_or_nothing(
+    client: httpx.AsyncClient,
+) -> None:
+    """空值、重复、超量、未知字段返回 422, 缺失与状态冲突整批拒绝且不部分更新."""
+    returned = await create_returned_task(client, "BATCH-REOPEN-VALID")
+    returned_second = await create_returned_task(client, "BATCH-REOPEN-VALID-2")
+    pending = await create_task(client)
+    approved = await create_task(client)
+    approved_response = await client.post(
+        f"/api/v1/listing-drafts/{approved['id']}/review",
+        json={"action": "approve", "reviewer_name": "批准审核员"},
+    )
+    assert approved_response.status_code == 200
+    approved_detail = approved_response.json()
+
+    invalid_payloads: list[dict[str, Any]] = [
+        {"task_ids": [], "reason": "缺少任务"},
+        {"task_ids": ["missing"] * 51, "reason": "超过上限"},
+        {"task_ids": [returned["id"], returned["id"]], "reason": "重复任务"},
+        {"task_ids": ["   "], "reason": "空白任务"},
+        {"task_ids": "not-a-list", "reason": "错误类型"},
+        {"task_ids": [returned["id"]], "reason": " "},
+        {"task_ids": [returned["id"]], "reason": "超长原因" * 501},
+        {
+            "task_ids": [returned["id"]],
+            "reason": "伪造操作人",
+            "actor": "伪造管理员",
+        },
+    ]
+    returned_before = task_reopen_snapshot(returned)
+    for payload in invalid_payloads:
+        response = await client.post("/api/v1/listing-drafts/batch-reopen", json=payload)
+        assert response.status_code == 422, payload
+
+    after_invalid = await client.get(f"/api/v1/listing-drafts/{returned['id']}")
+    assert task_reopen_snapshot(after_invalid.json()) == returned_before
+
+    first_before = task_reopen_snapshot(returned)
+    missing = await client.post(
+        "/api/v1/listing-drafts/batch-reopen",
+        json={
+            "task_ids": [returned["id"], "missing-batch-reopen-task"],
+            "reason": "混入不存在任务",
+        },
+    )
+    assert missing.status_code == 404
+    first_after_missing = await client.get(f"/api/v1/listing-drafts/{returned['id']}")
+    assert task_reopen_snapshot(first_after_missing.json()) == first_before
+
+    second_before = task_reopen_snapshot(returned_second)
+    pending_before = task_reopen_snapshot(pending)
+    approved_before = task_reopen_snapshot(approved_detail)
+    mixed_pending = await client.post(
+        "/api/v1/listing-drafts/batch-reopen",
+        json={
+            "task_ids": [returned_second["id"], pending["id"]],
+            "reason": "混入待审核任务",
+        },
+    )
+    mixed_approved = await client.post(
+        "/api/v1/listing-drafts/batch-reopen",
+        json={
+            "task_ids": [returned_second["id"], approved["id"]],
+            "reason": "混入已批准任务",
+        },
+    )
+    assert mixed_pending.status_code == 409
+    assert mixed_approved.status_code == 409
+
+    for task_id, expected in (
+        (returned_second["id"], second_before),
+        (pending["id"], pending_before),
+        (approved["id"], approved_before),
+    ):
+        current = await client.get(f"/api/v1/listing-drafts/{task_id}")
+        assert task_reopen_snapshot(current.json()) == expected
+
+
+async def test_batch_reopen_rolls_back_when_second_event_insert_fails(
+    task_store: ReviewTaskStore,
+    client: httpx.AsyncClient,
+) -> None:
+    """第二项事件写入故障时必须回滚整批, 第一项状态和事件也不能残留."""
+    first = await create_returned_task(client, "REOPEN-ROLLBACK-FIRST")
+    second = await create_returned_task(client, "REOPEN-ROLLBACK-SECOND")
+    first_before = task_store.get_task(first["id"])
+    second_before = task_store.get_task(second["id"])
+
+    connection = sqlite3.connect(task_store.database_path)
+    connection.execute(
+        """
+        CREATE TRIGGER fail_second_batch_reopen
+        BEFORE INSERT ON listing_task_events
+        WHEN NEW.task_id = (
+            SELECT id FROM listing_tasks WHERE sku = 'REOPEN-ROLLBACK-SECOND'
+        ) AND NEW.event_type = 'reopened'
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated batch reopen failure');
+        END
+        """
+    )
+    connection.commit()
+    connection.close()
+
+    request = BatchReopenRequest(
+        task_ids=[first["id"], second["id"]],
+        reason="事务回滚故障注入",
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="simulated batch reopen failure"):
+        task_store.reopen_returned_tasks(request, "审核员回滚测试")
+
+    for task_id, before in ((first["id"], first_before), (second["id"], second_before)):
+        after = task_store.get_task(task_id)
+        assert after.status == before.status
+        assert after.current_version == before.current_version
+        assert after.approved_version == before.approved_version
+        assert after.reviewer_name == before.reviewer_name
+        assert after.reviewed_at == before.reviewed_at
+        assert after.review_comment == before.review_comment
+        assert after.updated_at == before.updated_at
+        assert after.history == before.history
+        assert after.draft == before.draft
+
+
+async def test_batch_reopen_accepts_fifty_returned_tasks(
+    client: httpx.AsyncClient,
+) -> None:
+    """50 项恰好达到批量上限, 响应按请求顺序返回全部重开后的任务."""
+    task_ids: list[str] = []
+    for index in range(50):
+        returned = await create_returned_task(client, f"BATCH-REOPEN-LIMIT-{index:02d}")
+        task_ids.append(returned["id"])
+    requested_order = list(reversed(task_ids))
+
+    response = await client.post(
+        "/api/v1/listing-drafts/batch-reopen",
+        json={"task_ids": requested_order, "reason": "批量上限边界验证"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["updated_count"] == 50
+    assert [item["id"] for item in body["items"]] == requested_order
+    assert all(item["status"] == "needs_review" for item in body["items"])
 
 
 async def test_approved_final_can_start_a_new_linked_revision_task(

@@ -172,6 +172,26 @@ class BatchTaskAssignmentRequest(BaseModel):
         return normalized
 
 
+class BatchReopenRequest(BaseModel):
+    """一次重新打开 1 至 50 个不重复的已退回审核任务."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    task_ids: list[str] = Field(min_length=1, max_length=50)
+    reason: str = Field(min_length=2, max_length=2000)
+
+    @field_validator("task_ids")
+    @classmethod
+    def validate_unique_task_ids(cls, value: list[str]) -> list[str]:
+        """拒绝空白或重复任务编号, 防止同一任务在批次中被重复重开和留痕."""
+        normalized = [item.strip() for item in value]
+        if any(not item for item in normalized):
+            raise ValueError("任务编号不能为空")
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("批量重开不能包含重复任务")
+        return normalized
+
+
 class TaskPlanUpdateRequest(BaseModel):
     """调整待审核或已退回任务的优先级与截止时间; 显式提交空 due_at 表示取消截止."""
 
@@ -508,6 +528,13 @@ class ListingTaskDetail(BaseModel):
 
 class BatchTaskAssignmentResponse(BaseModel):
     """返回整批成功后的变更数量和按请求顺序排列的最新任务详情."""
+
+    updated_count: int = Field(ge=0)
+    items: list[ListingTaskDetail]
+
+
+class BatchReopenResponse(BaseModel):
+    """返回整批重开成功后的数量和按请求顺序排列的最新任务详情."""
 
     updated_count: int = Field(ge=0)
     items: list[ListingTaskDetail]

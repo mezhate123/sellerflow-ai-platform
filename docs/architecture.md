@@ -51,15 +51,15 @@ flowchart LR
 | --- | --- |
 | `main.py` | 创建 FastAPI 应用并注入模型、存储和平台适配器；普通 `app` 只装配 sandbox，显式 `create_shopify_simulator_app()` 创建本地 Shopify 协议模拟器，`create_shopify_dev_app()` 创建真实开发测试店连接器 |
 | `observability.py` | 为每个请求校验或生成 `X-Request-ID`、输出固定白名单字段的 JSON 访问日志，并在 500 响应中复用已验证编号 |
-| `api/listing_drafts.py` | 提供草稿生成、任务查询、人工修改、审核结论、问题处理和试用反馈等 HTTP 入口，并把业务异常映射为 404/409/422/502/503 |
+| `api/listing_drafts.py` | 提供草稿生成、任务查询、人工修改、审核结论、单条与批量重开、问题处理和试用反馈等 HTTP 入口，并把业务异常映射为 404/409/422/502/503 |
 | `listing/models.py` | 定义商品输入、事实、依据引用、草稿、检查结果和生成响应模型 |
 | `listing/prompts.py` | 构造发给模型的系统提示与商品数据，要求只提取原文事实、输出固定 JSON 并避免无依据宣传 |
 | `listing/provider.py` | 封装 DeepSeek `/chat/completions` 调用、JSON 模式、响应解析和模型错误转换；另提供不读凭据、不访问网络的 `LocalListingGenerator` 供本地协议模拟闭环使用 |
 | `listing/review.py` | 核对 evidence 是否存在于原文、文案是否只引用已提取事实，并执行缺失字段和风险表达规则 |
 | `listing/service.py` | 串联模型生成、原文依据核对和确定性检查，模型结果不能绕过本地校验 |
-| `listing/task_models.py` | 定义审核任务状态、优先级、计划更新请求、人工修改请求、审核请求、摘要、详情和操作事件模型 |
-| `listing/task_service.py` | 编排任务生成、计划调整、人工修改、风险重算和审核结论提交 |
-| `listing/task_store.py` | 通过统一数据库连接保存任务、不可变版本、操作事件、问题处理和试用反馈，并实现事务、列表筛选和读取 |
+| `listing/task_models.py` | 定义审核任务状态、优先级、计划更新请求、人工修改请求、审核请求、单条与批量重开请求、摘要、详情和操作事件模型 |
+| `listing/task_service.py` | 编排任务生成、计划调整、人工修改、风险重算、审核结论提交和受控批量重开 |
+| `listing/task_store.py` | 通过统一数据库连接保存任务、不可变版本、操作事件、问题处理和试用反馈，并实现事务、批量重开、列表筛选和读取 |
 | `listing/review_sla_models.py` | 定义 SLA 扫描阈值、三阶段提醒类型、个人分页结果和固定模板文案边界 |
 | `listing/review_sla_store.py` | 扫描活动任务、解析接收人、按任务/类型/截止时间/接收人幂等写入提醒，并处理个人查询和已读 |
 | `listing/errors.py` | 定义模型生成和审核任务的业务异常，供接口层统一转换 HTTP 错误 |
@@ -176,6 +176,7 @@ stateDiagram-v2
 - 规则准确性反馈和漏报报告只追加、不修改草稿或审核结论；误报标记不会直接解除阻断门禁，漏报在规则复核前不视为已确认违规。
 - 新任务的来源只能是真实试用、构造样例或测试；真实试用必须有非空批次，另外两类不得带批次。迁移前任务统一为历史未分类，不自动计入真实指标。
 - 只有 `returned` 任务可以重开，重开原因至少两个字符；状态更新和 `reopened` 事件在同一事务完成，避免任务已回到队列却没有审计记录。
+- 批量重开先去首尾空白并校验 1 至 50 个非空且不重复的任务；先读取全批并验证全部为 `returned`，任一任务不存在或状态不符时整批返回 404/409 且不写入。状态、退回元数据清理和每项 `reopened` 事件在同一事务提交，任一项失败全部回滚。
 - 优先级只允许 `low/normal/high/urgent`，新任务默认 `normal`；截止时间允许为空，非空输入必须带时区并统一转换为 UTC，新设置或修改值必须晚于服务端当前时间。
 - 计划和对应 `plan_updated` 事件在同一事务提交；已批准任务拒绝调整。`is_overdue` 不作为持久化字段，而由服务端用当前 UTC 时间计算，仅待审核/已退回且截止时间已过的任务为逾期，计算不会修改审核状态。
 - SLA 扫描只追加 `review_sla_notifications`，不修改任务状态、负责人、优先级、截止时间或草稿版本；每个任务在一次扫描中最多命中即将到期、逾期或逾期升级一个阶段。
@@ -200,6 +201,8 @@ stateDiagram-v2
 `POST /api/v1/listing-drafts/{task_id}/review` 只接受 `needs_review` 任务。`approve` 记录 `approved_version`；`return` 必须先填写非空原因。接口更新任务状态并追加 `approved` 或 `returned` 事件。该动作不调用任何电商平台。
 
 退回后，具备审核权限的用户调用 `POST /api/v1/listing-drafts/{task_id}/reopen` 并填写原因，任务状态在同一事务内改为 `needs_review`，当前展示的退回元数据清空，`reopened` 事件保存可信操作人、原当前版本、时间和原因。原 `returned` 事件不会被覆盖；重开任务可继续保存新版本，再进入正常审核门禁。
+
+同一审核人可通过 `POST /api/v1/listing-drafts/batch-reopen` 提交 `task_ids` 和 `reason`，一次处理 1 至 50 个不重复的已退回任务。服务端先校验整批存在且状态全部为 `returned`，再在同一事务内更新全部任务并逐项追加 `reopened` 事件；顺序保留为请求顺序，草稿版本不变，退回历史不删除。接口复用 `listing:review` 权限、CSRF 校验和可信会话操作人，不接受客户端伪造操作人或未知字段。
 
 ### 6.4 试用反馈与规则质量
 
@@ -356,6 +359,7 @@ Alembic `20261231_0013` 为 `inventory_sync_runs` 增加可空 `retry_of_run_id`
 | `PATCH /api/v1/listing-drafts/{task_id}` | 200，更新后的任务详情 | 404；409 已关闭；422 草稿或事实引用无效 |
 | `POST /api/v1/listing-drafts/{task_id}/review` | 200，通过或退回后的任务详情 | 404；409 重复审核；422 退回原因缺失 |
 | `POST /api/v1/listing-drafts/{task_id}/reopen` | 200，重开后的待审核任务详情 | 404；409 任务不是已退回状态；422 原因无效 |
+| `POST /api/v1/listing-drafts/batch-reopen` | 200，按请求顺序返回 `updated_count` 和 1 至 50 个已重开任务详情 | 401 未认证；403 权限不足或 CSRF 无效；404 任一批次任务不存在；409 任一任务不是已退回状态；422 空/重复/超量、原因或未知字段无效 |
 | `GET /api/v1/listing-drafts/{task_id}/export?format=json` | 200，已批准定稿的 JSON 或 CSV 附件 | 404；409 未批准或定稿版本不一致；422 格式无效 |
 | `POST /api/v1/listing-drafts/batch-export` | 200，1 至 100 个已批准定稿的批量 CSV/JSON 附件 | 404 有任务不存在；409 有任务未批准；422 空/重复/超量/格式无效 |
 | `POST /api/v1/listing-drafts/{task_id}/feedback/issues` | 200，追加有效问题或误报判断后的任务详情 | 404；409 当前版本无此问题；422 请求无效 |
