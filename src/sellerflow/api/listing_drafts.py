@@ -29,6 +29,8 @@ from sellerflow.listing.task_models import (
     BatchListingCreateRequest,
     BatchListingCreateResponse,
     BatchListingCreateResult,
+    BatchReopenRequest,
+    BatchReopenResponse,
     BatchTaskAssignmentRequest,
     BatchTaskAssignmentResponse,
     DraftEditRequest,
@@ -574,6 +576,23 @@ def create_listing_draft_router(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
             ) from exc
+
+    @router.post(
+        "/batch-reopen",
+        response_model=BatchReopenResponse,
+        summary="批量重新打开已退回审核任务继续修订",
+    )
+    def reopen_listing_tasks(
+        request: BatchReopenRequest,
+        user: Annotated[User, Depends(access.require(Permission.LISTING_REVIEW))],
+    ) -> BatchReopenResponse:
+        """在单事务中重开整批已退回任务; 操作人来自认证会话, 不修改草稿版本."""
+        try:
+            return service.reopen_returned_tasks(request, actor_for(user, "当前审核人"))
+        except ListingTaskNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidTaskStateError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     @router.post(
         "/{task_id}/review",
