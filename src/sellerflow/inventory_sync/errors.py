@@ -19,3 +19,7 @@ class InventorySyncNotRetryableError(InventorySyncError):
 
 class InventorySourceUnavailableError(InventorySyncError):
     """尚未装配真实库存源适配器, 对应 HTTP 503."""
+
+
+class InventorySyncExportTooLargeError(InventorySyncError):
+    """库存同步运行数量超过单次导出上限, 对应 HTTP 422."""

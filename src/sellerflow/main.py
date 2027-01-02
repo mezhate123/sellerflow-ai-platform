@@ -14,6 +14,7 @@ from sellerflow.api.inventory_health import create_inventory_health_router
 from sellerflow.api.inventory_rule_preview import create_inventory_rule_preview_router
 from sellerflow.api.inventory_rules import create_inventory_rule_router
 from sellerflow.api.inventory_sync import create_inventory_sync_router
+from sellerflow.api.inventory_sync_export import create_inventory_sync_export_router
 from sellerflow.api.listing_drafts import create_listing_draft_router
 from sellerflow.api.review_metrics import create_review_metrics_router
 from sellerflow.api.review_sla import create_review_sla_router
@@ -117,6 +118,8 @@ def create_app(
         inventory_store,
         inventory_source_adapter,
     )
+    # 静态导出路径必须先于动态 /runs/{run_id} 注册, 避免 export 被误当成运行编号.
+    application.include_router(create_inventory_sync_export_router(inventory_store, access))
     application.include_router(create_inventory_sync_router(inventory_service, access))
     # 审计中心读取各领域既有不可变记录, 自身只提供只读查询和导出, 不创建第二套影子日志.
     audit_service = AuditService(
