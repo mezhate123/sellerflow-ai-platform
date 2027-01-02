@@ -429,6 +429,34 @@ uv run --no-sync pytest tests/test_inventory_health.py -q
 
 需要确认无副作用时，使用全新的临时 SQLite 文件启动独立后端，先调用库存健康接口，再检查该文件只保留应用初始化已有的表；健康接口本身不得新增 `platform_executions`、`inventory_rule_versions` 或默认规则记录。不要手工修改业务表来制造测试状态。
 
+## 6.6 平台执行发布前确定性预检验证
+
+预检接口为 `POST /api/v1/executions/preflight`，请求正文只能包含目标平台和审核任务编号数组，编号保持 1 至 50 个、非空、不重复，且每个编号只含 1 至 100 位字母、数字及 `._:-`。最小请求示例：
+
+```json
+{
+  "platform": "sandbox",
+  "listing_task_ids": ["TASK_ID_1", "TASK_ID_2"]
+}
+```
+
+`platform` 默认 `sandbox`，生产普通入口未显式装配 Shopify 连接器时应检查其预检结果为 `platform_unavailable`，不要通过预检请求传入店铺域名、令牌或适配器配置。启用认证时，匿名请求返回 401；运营和管理员会话必须携带登录接口发放的 CSRF 令牌，缺少令牌返回 403；评审和只读审计角色即使携带有效 CSRF 也因缺少 `execution:write` 返回 403。预检虽然不写业务数据，仍按写接口防止跨站触发。
+
+响应按请求顺序返回每个任务编号、`submittable` 和 `issues`。不存在的任务仍返回 HTTP 200，并以 `listing_task_not_found` 标明“审核任务不存在”，其余任务继续检查；未批准为 `listing_task_not_approved`，批准版本不是当前版本为 `approved_version_not_current`，已有非 `failed` 有效执行为 `effective_execution_exists`，目标平台未装配适配器为 `platform_unavailable`，无法构造现有 `ApprovedListingPayload` 白名单为 `approved_payload_invalid`。逐项原因只使用这些固定中文，顶层 `submittable` 仅在全部条目都通过时为 `true`。编码、重复编号、空数组、超过 50 项、越界平台或未知字段返回 422，错误结构不包含原始值、未知字段名、完整请求体或异常正文。
+
+专项自动化检查：
+
+```powershell
+uv run --no-sync pytest tests/test_execution_preflight.py tests/test_platform_execution.py tests/test_shopify_execution.py -q
+npm --prefix frontend test -- --run src/test/executionPreflight.test.ts src/test/ExecutionPreflightCenter.test.tsx src/test/BatchSandboxSubmitPanel.test.tsx
+```
+
+只读验证应在隔离数据库中准备已批准、未批准和已有有效执行的任务，分别记录调用前后所有业务表行数与 schema 版本，再使用记录调用次数的测试适配器调用预检；业务表行数、schema、适配器调用数都必须不变。使用不存在的数据库文件直接调用服务时，文件不得因预检而创建；旧 SQLite 缺表或缺列时只读降级，不自动建表、补列或迁移。响应和页面不得出现商品原文、事实依据、草稿文案、提示词、Authorization、Cookie、数据库 URL、密钥或完整请求体。
+
+执行中心会在单份正式提交前调用预检并展示“发布前预检通过”或固定中文阻断原因；平台与任务选择变化后旧结论立即清除。批量区域先按所选顺序稳定拆为最多 50 项一片的预检请求，全部完成后才进入既有每五份并发的正式提交，预检阻断项不会提交也不会进入继续列表。预检网络或协议异常时保持零正式提交。只有正式提交网络失败后仍保留旧幂等键，且下一次预检的唯一问题是 `effective_execution_exists` 时，页面才允许复用原键调用正式提交接口读回原结果；若同时存在版本失效等其他问题，应继续阻断并清除旧键。正常通过时的提交、幂等重放和五份并发行为保持不变。
+
+不要通过手工改表模拟已批准版本或有效执行；使用正常创建、审核、提交流程或隔离测试夹具。预检不新增数据库迁移，也不代表库存同步、库存规则或季节窗口能力发生变化。
+
 ## 7. 常见故障处理
 
 | 现象 | 可能原因 | 处理 |
@@ -454,6 +482,13 @@ uv run --no-sync pytest tests/test_inventory_health.py -q
 | 库存同步重试返回 503 | 当前进程未注入库存源适配器 | 503 发生在写入重试前，原运行和幂等键均未被消耗；等待适配器装配后再使用同一重试请求 |
 | 库存同步运行显示 `partial_failed` 或 `failed` | 快照超量、适配器失败、条目非法、重复 SKU 或规则异常 | 先查看运行详情的逐项固定说明并修复库存源数据；修复后从失败运行调用受控重试接口创建带谱系的新运行，或使用新幂等键重新发起，重放旧键不会重新拉取或重跑规则 |
 | 库存同步标识返回 422 | 来源含非法字符/超长，幂等键为空/含空格/超长，或操作人含控制字符 | 来源只用字母数字及 `._-`，幂等键只用字母数字及 `._:-`，均不得携带 URL、令牌或换行 |
+| 发布前预检返回 401 或 403 | 未登录、缺少/过期 CSRF、角色不是运营或管理员，或请求使用 GET | 使用启用运营或管理员会话并携带 CSRF 调用 `POST /api/v1/executions/preflight`；评审与只读审计角色无权调用，不要绕过权限 |
+| 发布前预检返回 422 | 平台非法、任务编号数组为空或超过 50 项、含空/重复/非法编号，或请求携带未知字段 | 只提交 `platform` 与 `listing_task_ids`；修正数组后重试，不要为排错把未知字段值、密钥或完整请求体粘贴到问题单 |
+| 预检项出现 `platform_unavailable` | 目标为未显式装配连接器的 `shopify`，或当前普通入口只装配 sandbox | 核对 `GET /api/v1/executions/platforms`；仅在合规开发测试店入口使用 Shopify，普通入口改用 sandbox，不要伪造配置 |
+| 预检项出现 `listing_task_not_found`、`listing_task_not_approved` 或 `approved_version_not_current` | 任务不存在、尚未批准、批准版本缺失，或当前版本已变化 | 从审核队列重新核对任务与当前批准版本；该问题按逐项结果返回，不应期待 HTTP 404，也不要在失效版本上继续提交 |
+| 预检项出现 `effective_execution_exists` | 该定稿已有非 `failed` 有效执行任务 | 先到执行中心核对现有任务状态和平台结果；只有客户端仍有旧幂等键且这是唯一问题时才可读回原结果，否则不要换新键重复提交 |
+| 预检项出现 `approved_payload_invalid` | 当前批准版本的草稿无法构造 `ApprovedListingPayload` 白名单载荷，或持久化内容已损坏 | 阻止正式提交并回到审核流程修正或重新生成草稿；不要把损坏 JSON、商品原文或内部异常复制到界面或问题单 |
+| 页面提示发布前预检响应格式异常或暂时不可用 | 后端返回非白名单结构、网络中断或服务异常 | 页面会在零正式提交状态阻断并展示固定中文；检查后端健康与接口响应契约后重试，不要绕过预检直接调用提交接口 |
 | 库存规则预演返回 403 | 已登录但缺少或过期的 CSRF 令牌，或当前角色不具备 `RULE_WRITE` | 刷新管理员会话和 CSRF；不要绕过认证或复用其他会话的令牌 |
 | 库存规则预演返回 422 | 清单为空或超过 500 条、阈值/数量越界、SKU 含控制字符，或出现未知字段 | 按接口约束修正批量输入；响应故意不回显原始字段名和值，不要为排错把密钥或库存原文粘贴到问题单 |
 | 季节计划应用返回 422 | 计划编号为空、超长或含非法字符，执行编号为空/重复/超 100 项，时间无时区或结束不晚于开始 | 计划编号只用 1 至 64 位字母数字及 `._:-`；执行编号保持唯一且最多 100 项；提交带时区且严格递增的窗口 |

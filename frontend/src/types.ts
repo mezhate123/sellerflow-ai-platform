@@ -510,6 +510,60 @@ export interface ExecutionPlatformListResponse {
   items: ExecutionPlatformCapability[];
 }
 
+/** 发布前确定性预检的稳定问题代码, 与后端枚举一一对应. */
+export type ExecutionPreflightIssueCode =
+  | "listing_task_not_found"
+  | "listing_task_not_approved"
+  | "approved_version_not_current"
+  | "effective_execution_exists"
+  | "platform_unavailable"
+  | "approved_payload_invalid";
+
+/** 单条只读预检问题; 页面仍会丢弃后端文案并改用固定中文映射. */
+export interface ExecutionPreflightIssue {
+  code: ExecutionPreflightIssueCode;
+  message: string;
+}
+
+/** 按请求顺序返回的单个审核任务预检结论. */
+export interface ExecutionPreflightItem {
+  listing_task_id: string;
+  submittable: boolean;
+  issues: ExecutionPreflightIssue[];
+}
+
+/** 发布前预检响应, 不包含商品原文、事实依据或平台适配器细节. */
+export interface ExecutionPreflightResponse {
+  platform: ExecutionPlatform;
+  submittable: boolean;
+  items: ExecutionPreflightItem[];
+}
+
+/** 前端清洗后的问题代码; 未知代码统一折叠为不可识别的阻断项. */
+export type SafeExecutionPreflightIssueCode =
+  | ExecutionPreflightIssueCode
+  | "unknown_preflight_issue";
+
+/** 供页面展示的安全预检问题, 原因只能来自前端固定映射. */
+export interface SafeExecutionPreflightIssue {
+  code: SafeExecutionPreflightIssueCode;
+  message: string;
+}
+
+/** 供页面使用的单条安全预检结论. */
+export interface SafeExecutionPreflightItem {
+  listing_task_id: string;
+  submittable: boolean;
+  issues: SafeExecutionPreflightIssue[];
+}
+
+/** 经前端协议校验和文案清洗后的预检结果. */
+export interface SafeExecutionPreflightResult {
+  platform: ExecutionPlatform;
+  submittable: boolean;
+  items: SafeExecutionPreflightItem[];
+}
+
 export interface SubmitListingRequest {
   listing_task_id: string;
   platform: ExecutionPlatform;

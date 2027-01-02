@@ -3,12 +3,18 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../api";
-import type { ExecutionDetail, ExecutionPlatform, ListingTaskSummary } from "../types";
+import type {
+  ExecutionDetail,
+  ExecutionPlatform,
+  ExecutionPreflightResponse,
+  ListingTaskSummary,
+} from "../types";
 
 const apiMocks = vi.hoisted(() => ({
   listExecutions: vi.fn(),
   listExecutionPlatforms: vi.fn(),
   listListingTasks: vi.fn(),
+  preflightExecutions: vi.fn(),
   submitListingToPlatform: vi.fn(),
 }));
 
@@ -47,6 +53,22 @@ function execution(platform: ExecutionPlatform): ExecutionDetail {
   };
 }
 
+/** 构造按请求顺序全部可提交的预检响应, 让平台选择用例进入正式提交分支. */
+function preflightResponse(
+  platform: ExecutionPlatform,
+  taskIds: string[],
+): ExecutionPreflightResponse {
+  return {
+    platform,
+    submittable: true,
+    items: taskIds.map((taskId) => ({
+      listing_task_id: taskId,
+      submittable: true,
+      issues: [],
+    })),
+  };
+}
+
 beforeEach(() => {
   apiMocks.listExecutions.mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 });
   apiMocks.listExecutionPlatforms.mockResolvedValue({
@@ -61,6 +83,10 @@ beforeEach(() => {
     limit: 50,
     offset: 0,
   });
+  apiMocks.preflightExecutions.mockImplementation(
+    async (platform: ExecutionPlatform, taskIds: string[]) =>
+      preflightResponse(platform, taskIds),
+  );
   apiMocks.submitListingToPlatform.mockImplementation(
     async (_taskId: string, _key: string, _actor: string, platform: ExecutionPlatform) =>
       execution(platform),

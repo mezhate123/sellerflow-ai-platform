@@ -17,6 +17,7 @@ import {
   loginSession,
   markReviewSlaNotificationRead,
   pauseExecution,
+  preflightExecutions,
   reconcileExecution,
   resetAuthUserPassword,
   retryExecution,
@@ -338,6 +339,48 @@ describe("审核工作台 API 客户端", () => {
       platform: "shopify",
       idempotency_key: "submit-shopify-key",
       actor: "运营小王",
+    });
+  });
+
+  it("发布前预检只发送平台和任务编号并携带会话 CSRF", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        user: {
+          id: "u1",
+          username: "reviewer",
+          display_name: "审核员",
+          role: "reviewer",
+          active: true,
+          created_at: "2027-01-01T00:00:00Z",
+        },
+        csrf_token: "csrf-preflight-token",
+        expires_at: "2027-01-16T00:00:00Z",
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        platform: "shopify",
+        submittable: true,
+        items: [
+          { listing_task_id: "task-a", submittable: true, issues: [] },
+          { listing_task_id: "task-b", submittable: true, issues: [] },
+        ],
+      }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await loginSession("reviewer", "test-password-123");
+    const result = await preflightExecutions("shopify", ["task-a", "task-b"]);
+
+    expect(result.submittable).toBe(true);
+    const call = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(call[0]).toBe("/api/v1/executions/preflight");
+    expect(call[1].method).toBe("POST");
+    const headers = call[1].headers as Headers;
+    expect(headers.get("Content-Type")).toContain("application/json");
+    expect(headers.get("X-CSRF-Token")).toBe("csrf-preflight-token");
+    expect(headers.get("Authorization")).toBeNull();
+    expect(headers.get("Cookie")).toBeNull();
+    expect(JSON.parse(String(call[1].body))).toEqual({
+      platform: "shopify",
+      listing_task_ids: ["task-a", "task-b"],
     });
   });
 

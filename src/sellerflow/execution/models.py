@@ -40,6 +40,17 @@ class ExecutionActionStatus(StrEnum):
     UNKNOWN = "unknown"
 
 
+class ExecutionPreflightIssueCode(StrEnum):
+    """发布前确定性预检的稳定阻断问题代码."""
+
+    LISTING_TASK_NOT_FOUND = "listing_task_not_found"
+    LISTING_TASK_NOT_APPROVED = "listing_task_not_approved"
+    APPROVED_VERSION_NOT_CURRENT = "approved_version_not_current"
+    EFFECTIVE_EXECUTION_EXISTS = "effective_execution_exists"
+    PLATFORM_UNAVAILABLE = "platform_unavailable"
+    APPROVED_PAYLOAD_INVALID = "approved_payload_invalid"
+
+
 class SeasonalSchedulePhase(StrEnum):
     """服务端当前 UTC 时间相对季节计划窗口所处阶段."""
 
@@ -68,6 +79,50 @@ class SubmitListingRequest(BaseModel):
     platform: ExecutionPlatform = "sandbox"
     idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
     actor: str = Field(min_length=1, max_length=100)
+
+
+class ExecutionPreflightRequest(BaseModel):
+    """在正式提交前批量检查审核任务是否满足发布条件."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    platform: ExecutionPlatform = "sandbox"
+    listing_task_ids: list[str] = Field(min_length=1, max_length=50)
+
+    @field_validator("listing_task_ids")
+    @classmethod
+    def validate_listing_task_ids(cls, value: list[str]) -> list[str]:
+        """编号必须非空、字符受限且不重复, 避免批量查询出现歧义或重复项."""
+        normalized = [item.strip() for item in value]
+        pattern = r"^[A-Za-z0-9._:-]{1,100}$"
+        if any(re.fullmatch(pattern, item) is None for item in normalized):
+            raise ValueError("审核任务编号只能包含 1 至 100 位字母、数字及 ._:-")
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("审核任务编号不能重复")
+        return normalized
+
+
+class ExecutionPreflightIssue(BaseModel):
+    """预检发现的一项确定性问题, 原因固定为中文且不携带内部异常."""
+
+    code: ExecutionPreflightIssueCode
+    message: str
+
+
+class ExecutionPreflightItem(BaseModel):
+    """按请求顺序返回的单个审核任务预检结论."""
+
+    listing_task_id: str
+    submittable: bool
+    issues: list[ExecutionPreflightIssue]
+
+
+class ExecutionPreflightResponse(BaseModel):
+    """一次发布前预检的总体结论与逐项阻断原因."""
+
+    platform: ExecutionPlatform
+    submittable: bool
+    items: list[ExecutionPreflightItem]
 
 
 class ApprovedListingAttribute(BaseModel):

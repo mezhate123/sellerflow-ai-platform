@@ -244,6 +244,37 @@ class ExecutionStore:
             ).fetchone()
         return row is not None
 
+    def find_effective_listing_task_ids(self, listing_task_ids: Sequence[str]) -> set[str]:
+        """只读返回已有跨平台有效执行的审核任务编号集合, 失败记录不算有效执行."""
+        unique_ids = tuple(dict.fromkeys(listing_task_ids))
+        if not unique_ids:
+            return set()
+        # 无数据库文件时不能通过只读连接创建一个空 SQLite 文件.
+        if (
+            not is_postgres_target(self._database_target)
+            and not Path(self._database_target).exists()
+        ):
+            return set()
+
+        placeholders = ", ".join("?" for _ in unique_ids)
+        # 仅拼接受限占位符数量, 所有值仍由参数绑定.
+        query = (
+            "SELECT DISTINCT listing_task_id FROM platform_executions "  # noqa: S608
+            f"WHERE listing_task_id IN ({placeholders}) AND status != ?"
+        )
+        with database_connection(self._database_target, read_only=True) as connection:
+            if not self._execution_table_exists(connection):
+                return set()
+            columns = self._execution_columns(connection)
+            # 旧库缺少判定列时按没有可确认的有效执行处理, 禁止预检顺手执行迁移.
+            if not {"listing_task_id", "status"}.issubset(columns):
+                return set()
+            rows = connection.execute(
+                query,
+                (*unique_ids, ExecutionStatus.FAILED.value),
+            ).fetchall()
+        return {str(row["listing_task_id"]) for row in rows}
+
     def record_inventory(
         self, execution_id: str, quantity: int, idempotency_key: str, actor: str
     ) -> bool:
