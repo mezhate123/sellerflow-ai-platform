@@ -421,16 +421,28 @@ class InventorySyncStore:
         items = [self._build_item(item) for item in item_rows]
         return InventorySyncRunDetail(**summary.model_dump(), items=items)
 
-    def list_runs(self, limit: int, offset: int) -> InventorySyncRunListResponse:
-        """按最近更新时间分页返回库存同步运行摘要."""
+    def list_runs(
+        self,
+        limit: int,
+        offset: int,
+        *,
+        source: str | None = None,
+        status: InventorySyncRunStatus | None = None,
+        retry_only: bool | None = None,
+    ) -> InventorySyncRunListResponse:
+        """按可选来源、状态和重试谱系筛选后, 稳定分页返回同步运行摘要."""
+        where_sql, params = self._run_filters(source, status, retry_only)
         with self._connection() as connection:
             count_row = connection.execute(
-                "SELECT COUNT(*) AS total FROM inventory_sync_runs"
+                # where_sql 只由固定列名条件拼接, 所有外部筛选值均通过参数绑定传入.
+                f"SELECT COUNT(*) AS total FROM inventory_sync_runs{where_sql}",  # noqa: S608
+                params,
             ).fetchone()
             rows = connection.execute(
-                "SELECT * FROM inventory_sync_runs "
+                # 同一筛选条件同时用于总数和列表, 避免分页总数与条目口径漂移.
+                f"SELECT * FROM inventory_sync_runs{where_sql} "  # noqa: S608
                 "ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
-                (limit, offset),
+                (*params, limit, offset),
             ).fetchall()
         total = int(count_row["total"]) if count_row is not None else 0
         return InventorySyncRunListResponse(
@@ -439,6 +451,30 @@ class InventorySyncStore:
             limit=limit,
             offset=offset,
         )
+
+    @staticmethod
+    def _run_filters(
+        source: str | None,
+        status: InventorySyncRunStatus | None,
+        retry_only: bool | None,
+    ) -> tuple[str, tuple[str, ...]]:
+        """构造参数化运行筛选条件, 供列表和总数查询复用同一口径."""
+        clauses: list[str] = []
+        params: list[str] = []
+        # 来源和状态值只进入占位符参数, 不拼接到 SQL 文本中.
+        if source is not None:
+            clauses.append("source = ?")
+            params.append(source)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+        # true 只查重试运行, false 只查非重试运行; 省略时不限制谱系.
+        if retry_only is not None:
+            clauses.append(
+                "retry_of_run_id IS NOT NULL" if retry_only else "retry_of_run_id IS NULL"
+            )
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_sql, tuple(params)
 
     @staticmethod
     def _fetch_run_row(connection: sqlite3.Connection, run_id: str) -> sqlite3.Row:

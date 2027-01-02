@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sellerflow.execution.models import ExecutionStatus
 
 InventorySyncDecision = Literal["auto_paused", "auto_resumed", "unchanged", "skipped"]
+INVENTORY_SOURCE_MAX_LENGTH = 64
+INVENTORY_SOURCE_PATTERN = r"^[A-Za-z0-9._-]+$"
 
 
 class InventorySourceItem(BaseModel):
@@ -41,8 +43,8 @@ class InventorySyncRunRequest(BaseModel):
     source: str = Field(
         default="default",
         min_length=1,
-        max_length=64,
-        pattern=r"^[A-Za-z0-9._-]+$",
+        max_length=INVENTORY_SOURCE_MAX_LENGTH,
+        pattern=INVENTORY_SOURCE_PATTERN,
     )
 
     @field_validator("actor")
