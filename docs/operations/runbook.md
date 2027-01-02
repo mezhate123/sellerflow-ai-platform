@@ -385,6 +385,14 @@ uv run --frozen uvicorn sellerflow.main:create_shopify_dev_app --factory --reloa
 8. 对 `completed`、`pending` 或 `running` 运行发起重试应返回 409；原运行不存在返回 404；缺少适配器返回 503 且不消耗重试幂等键。重试编号跨原运行、操作人或普通同步请求复用返回 409，非法编号、操作人、原因或额外 `source` 字段返回 422。
 9. 重试审计按 `domain=inventory&event_type=inventory_sync_retry_requested` 查询，应只显示固定摘要“库存同步受控重试”；原因、来源标识、幂等键、底层异常和完整快照不得出现在响应、数据库或审计中。
 
+没有真实 ERP 或仓库时，可用显式本地模拟入口手动跑通同步闭环：
+
+```powershell
+uv run --frozen uvicorn sellerflow.main:create_inventory_simulator_app --factory --reload
+```
+
+该入口只替换库存源为进程内确定性模拟器和本地草稿生成器，复用正式库存同步服务、持久化、幂等、规则执行和统一审计；不读取 `SELLERFLOW_DATABASE_URL`、`DEEPSEEK_API_KEY`、ERP/仓库地址或令牌，不访问外部网络。入口默认开启认证，新数据库首次启动前需按 README 创建本地账号，例如执行 `uv run python -m sellerflow.auth.cli create-user --username simulator-admin --display-name "模拟管理员" --role admin`，密码由隐藏输入读取。启动后先确认普通 `sellerflow.main:app` 调用 `POST /api/v1/inventory-sync/runs` 仍返回中文 503；在模拟入口下为 `SIM-BTL-001` 创建草稿、人工批准并提交 sandbox 执行，然后连续发起两次同步：第一次应使该执行任务自动暂停，第二次补货后应自动恢复，而 `SIM-BTL-002` 保持跳过。相同幂等键、来源和可信操作人重放应返回同一运行且不重复读取模拟快照。模拟器没有 HTTP 故障开关，模拟结果不代表真实 ERP/仓库连接器或 M3-05 已完成。
+
 这些验证只证明协议、持久化、幂等和脱敏边界，不代表真实 ERP/仓库已经接入。M3-05、真实账号授权、接口字段映射和生产库存同步仍需在取得真实系统资料后单独实现和验证。
 
 ## 6.4 季节性暂停/恢复规则验证

@@ -49,7 +49,7 @@ flowchart LR
 
 | 位置 | 职责 |
 | --- | --- |
-| `main.py` | 创建 FastAPI 应用并注入模型、存储和平台适配器；普通 `app` 只装配 sandbox，显式 `create_shopify_simulator_app()` 创建本地 Shopify 协议模拟器，`create_shopify_dev_app()` 创建真实开发测试店连接器 |
+| `main.py` | 创建 FastAPI 应用并注入模型、存储、平台和库存源适配器；普通 `app` 只装配 sandbox 且不注入库存源，显式 `create_shopify_simulator_app()` 创建本地 Shopify 协议模拟器，`create_shopify_dev_app()` 创建真实开发测试店连接器，`create_inventory_simulator_app()` 创建本地库存同步模拟入口 |
 | `observability.py` | 为每个请求校验或生成 `X-Request-ID`、输出固定白名单字段的 JSON 访问日志，并在 500 响应中复用已验证编号 |
 | `api/listing_drafts.py` | 提供草稿生成、任务查询、人工修改、审核结论、问题处理和试用反馈等 HTTP 入口，并把业务异常映射为 404/409/422/502/503 |
 | `listing/models.py` | 定义商品输入、事实、依据引用、草稿、检查结果和生成响应模型 |
@@ -79,6 +79,7 @@ flowchart LR
 | `inventory_sync/models.py`、`inventory_sync/source.py` | 定义库存源条目、同步运行与逐项结果模型，以及可替换库存源适配器协议；当前不包含真实 ERP/仓库连接器 |
 | `inventory_sync/store.py` | 使用统一数据库连接保存同步运行、逐项结果、失败重试谱系和不可变事件，执行幂等校验与原子状态收口 |
 | `inventory_sync/service.py` | 编排持久化意图、失败运行受控重试、快照拉取、逐项隔离并复用现有库存规则；未注入适配器时拒绝执行 |
+| `inventory_sync/simulator.py` | 提供进程内确定性库存源模拟器，按场景返回合成 SKU 与数量并支持隔离的读取失败注入；不读取环境变量、不访问网络、不保留请求或外部响应 |
 | `api/inventory_sync.py` | 提供库存同步运行创建、失败重试、列表和详情接口，并复用执行写/读权限与可信操作人 |
 | `audit/models.py` | 定义统一审计领域、筛选条件、事件和分页响应模型 |
 | `audit/store.py` | 使用只读连接统一查询审核、执行、库存上报和库存同步运行事件，并转成稳定摘要 |
@@ -306,6 +307,8 @@ Alembic `20261231_0010` 为 `auth_login_attempts` 增加可空规范化 `usernam
 `POST /api/v1/inventory-sync/runs/{run_id}/retry` 允许把 `failed` 或 `partial_failed` 运行作为原运行，以 `idempotency_key`、`actor` 和 `reason` 请求受控重试。其他状态返回 409，原运行不存在返回 404；非法标识、控制字符、空白原因或额外字段返回 422，尤其是客户端不能指定或改写来源。启用认证时可信会话覆盖请求操作人。`reason` 只校验至少两个非空白字符和控制字符边界，不写入运行、事件、审计或响应。
 
 重试不会改写原运行、逐项结果或不可变事件，而是创建一条 `pending` 新运行并把 `retry_of_run_id` 指向原运行；新运行继承原运行的 `source`，重新读取完整库存快照并复用既有规则执行链。相同重试幂等键、原运行和可信操作人的重放返回同一新运行，不再次调用适配器；同一键跨原运行、操作人或普通同步请求复用返回 409。未注入适配器时在写入重试前返回 503，不消耗幂等键。适配器和规则异常继续只产生固定中文说明，重试审计只展示固定摘要。
+
+无真实 ERP 或仓库时，可通过 `create_inventory_simulator_app()` 显式启用进程内 `InventorySimulator` 跑通同一同步服务链。默认场景先返回 `SIM-BTL-001` 零库存再返回其补货数量，用于本地验证自动暂停与恢复；也支持注入自定义快照和 Python 侧一次性读取失败。该模拟入口同时装配 `LocalListingGenerator`，不读取进程环境或 `.env` 中的真实数据库、模型、ERP 或仓库配置，不访问外部网络，也不提供 HTTP 故障控制面；普通 `app` 与 `create_app()` 默认入口仍未注入任何库存源，继续返回固定 503。模拟器只证明同步编排、幂等、规则衔接与脱敏边界，不代表真实 ERP/仓库连接器或 M3-05 已完成。
 
 Alembic `20261231_0013` 为 `inventory_sync_runs` 增加可空 `retry_of_run_id` 自引用外键及索引，不修改既有运行、逐项结果或事件；降级移除该索引、外键和列。`20261231_0012` 创建的库存同步运行、逐项结果和不可变事件表仍保持兼容，既有库存观察、规则版本和平台执行记录不受影响。
 
